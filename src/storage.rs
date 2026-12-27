@@ -227,7 +227,50 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn refresh_admins(&self, chat: i64, admins: &[Value], now: i64) -> Result<()> {
+        ensure!(
+            chat < 0 && !admins.is_empty(),
+            "Telegram не вернул список администраторов."
+        );
+        let tx = self.write()?;
+        tx.execute(
+            "DELETE FROM management_chats WHERE chat=?1 AND actor NOT IN
+          (SELECT id FROM members WHERE chat=?1 AND role='cofounder' AND membership!=-1)",
+            [chat],
+        )?;
+        for entry in admins {
+            let user = &entry["user"];
+            let uid = user["id"].as_i64().unwrap_or_default();
+            ensure!(
+                uid > 0 && matches!(entry["status"].as_str(), Some("creator" | "administrator")),
+                "Получен неполный список администраторов."
+            );
+            if user["is_bot"] != true {
+                tx.execute(
+                    "INSERT OR IGNORE INTO management_chats(actor,chat) VALUES (?1,?2)",
+                    [uid, chat],
+                )?;
+            }
+            Self::observe_in(&tx, chat, user, now, "seen")?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn observe(&self, chat: i64, user: &Value, now: i64, event: &str) -> Result<Value> {
+        let tx = self.write()?;
+        let member = Self::observe_in(&tx, chat, user, now, event)?;
+        tx.commit()?;
+        Ok(member)
+    }
+
+    fn observe_in(
+        tx: &Transaction<'_>,
+        chat: i64,
+        user: &Value,
+        now: i64,
+        event: &str,
+    ) -> Result<Value> {
         ensure!(
             matches!(event, "join" | "leave" | "message" | "seen" | "command"),
             "Неизвестное событие"
@@ -242,7 +285,6 @@ impl Store {
         let talking = sent || event == "command";
         let join = event == "join";
         let leave = event == "leave";
-        let tx = self.write()?;
         // A service message and a chat_member update can describe the same
         // change. Count it once, while still recording the first real join
         // after a prior /info lookup or admin roster refresh.
@@ -301,7 +343,6 @@ impl Store {
                 tx.execute("INSERT INTO arrivals(chat,at) VALUES (?1,?2)", [chat, now])?;
             }
         }
-        tx.commit()?;
         Ok(member)
     }
 

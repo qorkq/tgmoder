@@ -10,6 +10,33 @@ fn key(user: i64) -> String {
 }
 
 impl App {
+    pub(crate) async fn reload_group(&self, ctx: &crate::app::Context<'_>) -> Result<()> {
+        if !ctx.allowed("reload") {
+            ctx.send("У вас нет прав на эту команду.", json!({}))
+                .await?;
+            return Ok(());
+        }
+        ctx.require_authority("reload").await?;
+        let group = ctx.group();
+        let roster = self
+            .api
+            .call("getChatAdministrators", json!({"chat_id":group}))
+            .await?;
+        let admins = roster
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("Список администраторов недоступен."))?;
+        self.store.refresh_admins(group, admins, ctx.now)?;
+        // Reinitialize just this group, using the same routine as startup.
+        // Never restart the process or move other groups' deadlines.
+        self.schedule_repeats(group, &self.config(group)?, ctx.now)?;
+        ctx.send(
+            "✅ Бот перезапущен\n✅ Список администраторов обновлён",
+            json!({}),
+        )
+        .await?;
+        Ok(())
+    }
+
     pub(crate) async fn my_groups(&self, user: i64, page: i64, now: i64) -> Result<Value> {
         ensure!(
             user > 0 && (0..=100_000).contains(&page),
@@ -38,7 +65,7 @@ impl App {
         let body = if en {
             "<b>Group settings</b>\n👉🏻 Choose a group to manage.\n\nIf a group is missing, send /reload in the group and try again. Alternatively, send /settings there and select “Open in private chat”."
         } else {
-            "<b>Настройки Группы</b>\n👉🏻 Выберите группу, настройки которой вы хотите изменить.\n\nЕсли группа, в которой вы <b>являетесь администратором</b>, не отображается здесь, выполните одно из двух действий.\n • Отправьте /reload в группу и повторите попытку.\n • Отправьте /settings в группе, а затем нажмите «Открыть в личке бота»."
+            "<b>Настройки Группы</b>\n👉🏻 <u>Выберите группу</u>, настройки которой вы хотите изменить.\n\nЕсли группа, в которой вы <b>являетесь администратором</b>, не отображается здесь, выполните одно из двух действий.\n • Отправьте /reload в группу и повторите попытку.\n • Отправьте /settings в группе, а затем нажмите «Открыть в личке бота»."
         };
         let mut nav = Vec::new();
         if page > 0 {

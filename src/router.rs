@@ -539,6 +539,9 @@ impl App {
                 .await?;
             }
             true
+        } else if name == "reload" {
+            self.reload_group(&ctx).await?;
+            true
         } else if name == "backup" {
             self.create_backup(&ctx).await?;
             true

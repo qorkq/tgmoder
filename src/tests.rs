@@ -3923,3 +3923,79 @@ async fn unconfigured_rules_use_the_reference_heading_and_no_extra_markup() -> R
     assert!(rules["reply_markup"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn missing_target_is_private_and_keeps_the_typed_bot_handle() -> Result<()> {
+    let f = Fixture::new()?;
+    for (mid, cmd) in [
+        "/info@ExampleBot",
+        "/infopvt",
+        "!варны",
+        "/warn",
+        "/mute@EXAMPLEBOT",
+    ]
+    .iter()
+    .enumerate()
+    {
+        f.message(-1001, 10, mid as i64 + 1, cmd).await?;
+        let messages = f.requests("sendMessage");
+        let m = messages.last().unwrap();
+        assert_eq!(
+            m["ephemeral_message_parameters"]["receiver_user_id"], 10,
+            "{cmd} {m}"
+        );
+        let body = app::text(&m["text"]);
+        assert!(
+            body.contains("<b><u>Пользователь не найден</u></b>")
+                && body.contains(&format!("Команда {cmd} ")),
+            "{body}"
+        );
+    }
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert_eq!(f.app.store.member(-1001, 10)?["warns"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reload_replaces_only_current_admins_and_preserves_local_cofounders() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let response = base(method, body)?;
+        Ok(if method == "getChatAdministrators" {
+            json!([{"status":"creator","user":{"id":11,"username":"founder","first_name":"Owner"}},
+                   {"status":"administrator","user":{"id":10,"first_name":"Test"}},
+                   {"status":"administrator","user":{"id":999,"is_bot":true,"first_name":"Bot"}}])
+        } else {
+            response
+        })
+    }));
+    let db = &f.app.store;
+    db.remember_group(-1001, 12)?;
+    db.remember_group(-2002, 12)?;
+    db.set_role(-1001, 13, "cofounder")?;
+    f.message(-1001, 10, 1, "/reload@ExampleBot").await?;
+    assert_eq!(db.management_groups(12, 10, 0)?, [-2002]);
+    assert_eq!(db.management_groups(13, 10, 0)?, [-1001]);
+    assert_eq!(db.management_groups(11, 10, 0)?, [-1001]);
+    assert_eq!(db.by_username(-1001, "founder")?["id"], 11);
+    assert!(db.management_groups(999, 10, 0)?.is_empty());
+    assert_eq!(
+        f.requests("sendMessage").last().unwrap()["text"],
+        "✅ Бот перезапущен\n✅ Список администраторов обновлён"
+    );
+    assert!(
+        db.refresh_admins(
+            -1001,
+            &[
+                json!({"status":"administrator","user":{"id":23}}),
+                json!({})
+            ],
+            101
+        )
+        .is_err()
+    );
+    assert!(db.member(-1001, 23)?.is_null());
+    assert_eq!(db.management_groups(11, 10, 0)?, [-1001]);
+    Ok(())
+}

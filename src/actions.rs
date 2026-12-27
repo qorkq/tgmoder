@@ -265,8 +265,17 @@ impl Context<'_> {
 
     async fn operation_error(&self, name: &str, missing: bool) -> Result<()> {
         let body = if missing {
+            let typed = text(&self.message["text"])
+                .split_whitespace()
+                .next()
+                .unwrap_or_default();
+            let command = if typed.starts_with(['/', '!', '.']) && typed.chars().count() <= 66 {
+                crate::moderation::escape(typed)
+            } else {
+                format!("/{name}")
+            };
             format!(
-                "<b>Пользователь не найден</b>\nКоманда /{name} должна использоваться с указанием пользователя username/id/упоминание или ответа на одно из его сообщений."
+                "<b><u>Пользователь не найден</u></b>\nКоманда {command} должна использоваться с указанием пользователя <b>username/id/упоминание или ответа</b> на одно из его сообщений."
             )
         } else {
             format!(
@@ -343,8 +352,6 @@ impl Context<'_> {
             num(&self
                 .store
                 .by_username(chat, &username.to_ascii_lowercase())?["id"])
-        } else if matches!(name, "info" | "infopvt" | "warns") && text(&cmd["args"]).is_empty() {
-            num(&self.user["id"])
         } else {
             target.parse().unwrap_or(0)
         };
@@ -463,24 +470,6 @@ impl Context<'_> {
                 .await;
         }
         let admins = self.live_admins().await?;
-        if name == "reload" {
-            // Refresh names for @username lookups. Telegram itself remains the
-            // authority for admin rights, so demotions take effect immediately.
-            for entry in &admins {
-                if entry["user"]["is_bot"] != true {
-                    self.store
-                        .remember_group(self.group(), num(&entry["user"]["id"]))?;
-                }
-                self.store
-                    .observe(num(&self.chat["id"]), &entry["user"], self.now, "seen")?;
-            }
-            return self
-                .action_reply(&format!(
-                    "✅ Список администраторов обновлён. Права проверены у {}.",
-                    admins.len()
-                ))
-                .await;
-        }
         let mut people = self.store.list(num(&self.chat["id"]))?;
         merge_admins(&mut people, &admins);
         people.retain(|p| flag(&p["active"]) && !flag(&p["is_bot"]));
@@ -637,7 +626,6 @@ impl Context<'_> {
                     | "repin"
                     | "pinned"
                     | "unpin"
-                    | "reload"
                     | "info"
                     | "infopvt"
                     | "me"
@@ -669,7 +657,7 @@ impl Context<'_> {
             "pin" | "npin" | "spin" | "editpin" | "delpin" | "repin" | "pinned" | "unpin"
             | "unpinall" => self.pinned_command(name, args).await?,
             "listroles" => self.roster_command("list", "roles").await?,
-            "reload" | "staff" | "list" => self.roster_command(name, args).await?,
+            "staff" | "list" => self.roster_command(name, args).await?,
             "me" => self.my_profile().await?,
             "send" => self.send_as_bot(args).await?,
             "log" => {
