@@ -72,6 +72,8 @@ enum Condition<'a> {
 
 pub struct Notice {
     pub body: String,
+    /// Part of the command failed. Do not hide this from the moderator.
+    pub incomplete: bool,
     pub target: i64,
     pub state: Value,
 }
@@ -325,6 +327,7 @@ impl Context<'_> {
         let offset = num(&self.config["timezone"]);
         let mut state;
         let mut summary = String::new();
+        let mut incomplete = false;
         let mut until = 0;
         let mut body = if matches!(action, "warn" | "unwarn") {
             let limit = num(&self.config["warnLimit"]).max(1);
@@ -358,6 +361,7 @@ impl Context<'_> {
                             summary.push_str(&format!(" · {}", action_label(escalation)));
                         }
                         Err(e) => {
+                            incomplete = true;
                             eprintln!("Не удалось применить наказание за предупреждения: {e}");
                             answer.push_str(
                                 "\n⚠️ Не удалось применить наказание. Предупреждения сохранены.",
@@ -422,6 +426,7 @@ impl Context<'_> {
         }
         Ok(Some(Notice {
             body,
+            incomplete,
             target: id,
             state,
         }))

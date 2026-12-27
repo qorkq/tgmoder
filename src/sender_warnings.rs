@@ -210,6 +210,7 @@ impl Context<'_> {
             let _ = write!(body, "\n• <b>Причина:</b> {}", escape(&why));
         }
         let mut applied = None;
+        let mut incomplete = false;
         if threshold {
             let action = self
                 .apply_sender(
@@ -227,6 +228,7 @@ impl Context<'_> {
                     applied = Some(receipt);
                 }
                 Err(error) => {
+                    incomplete = true;
                     eprintln!("Не удалось применить ограничение канала: {error}");
                     body.push_str("\n⚠️ Ограничение не применено. Предупреждения сохранены.");
                 }
@@ -254,12 +256,13 @@ impl Context<'_> {
                 .await
                 .is_err()
         {
+            incomplete = true;
             body.push_str("\n⚠️ Удалить сообщение не удалось.");
         }
         if silent {
             return Ok(());
         }
-        let data = if let Some(receipt) = applied {
+        let mut data = if let Some(receipt) = applied {
             let _ = write!(
                 body,
                 "\n{}",
@@ -269,6 +272,8 @@ impl Context<'_> {
         } else {
             json!({"stage":"warning","item":item,"seq":seq,"expires":until})
         };
+        data["automatic"] = json!(automatic);
+        data["incomplete"] = json!(incomplete);
         self.sender_card(data, &body, edit).await
     }
 }

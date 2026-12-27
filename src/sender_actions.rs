@@ -65,7 +65,18 @@ impl Context<'_> {
             self.api.call("editMessageText", payload).await?;
             (num(&m["chat"]["id"]), num(&m["message_id"]))
         } else {
+            let penalty = matches!(stage, "undo" | "done" | "warning");
+            let automatic = data["automatic"] == true;
+            let dest = self.message["chat"]["id"]
+                .as_i64()
+                .unwrap_or_else(|| self.group());
+            if penalty && !automatic && self.hide_manual_reply(dest) && data["incomplete"] != true {
+                return Ok(());
+            }
             let sent = self.send(body, payload).await?;
+            if penalty {
+                self.track_penalty_reply(dest, &sent, automatic);
+            }
             (num(&sent["chat"]["id"]), num(&sent["message_id"]))
         };
         if live && mid > 0 && (dest == self.group() || (dest > 0 && dest == self.actor())) {
@@ -107,7 +118,8 @@ impl Context<'_> {
         }
         body.push_str(warning);
         self.sender_card(
-            json!({"stage":if undo{"undo"}else{"done"},"item":state}),
+            json!({"stage":if undo{"undo"}else{"done"},"item":state,
+                "automatic":state["moderator"]==state["id"], "incomplete":!warning.is_empty()}),
             &body,
             edit,
         )

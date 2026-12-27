@@ -359,6 +359,7 @@ impl Context<'_> {
         self.send_notice(
             Notice {
                 body,
+                incomplete: false,
                 target: id,
                 state: receipt,
             },

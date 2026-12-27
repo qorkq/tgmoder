@@ -181,7 +181,7 @@ fn edit_page<'a>(field: &str, page: &'a str) -> &'a str {
         "notifyMentions" => "mentions",
         "mentions" | "maxMentions" => "mention_filter",
         "deleteCommands" => "delete_commands",
-        "silent" if page == "warnings" => "delete_silent",
+        "silent" if page == "warnings" => "delete_automatic",
         "deleteService" => "delete_service",
         "keepMessages" => "delete_auto",
         _ => page,

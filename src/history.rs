@@ -5,7 +5,44 @@ use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
+pub struct DeletionTimer {
+    pub message: i64,
+    pub author: i64,
+    pub staff: bool,
+    pub notice: bool,
+}
+
 impl Store {
+    pub fn track_notice(
+        &self,
+        chat: i64,
+        mid: i64,
+        sent: i64,
+        seconds: i64,
+        automatic: bool,
+    ) -> Result<()> {
+        ensure!(
+            chat < 0 && mid > 0 && sent > 0 && (1..=172790).contains(&seconds),
+            "Некорректный таймер ответа."
+        );
+        let kind = if automatic {
+            "autoNoticeAfter"
+        } else {
+            "manualNoticeAfter"
+        };
+        // Re-read the live settings. A reply still in flight when timers are
+        // cancelled must not reintroduce a task after that cancellation.
+        self.0
+            .prepare_cached(
+                "INSERT INTO deletion_queue(chat,message_id,sent,due,kind)
+            SELECT ?1,?2,?3,?3+?4,?5 FROM settings WHERE chat=?1
+            AND min(172790,json_extract(config,'$.'||?5))=?4
+            ON CONFLICT(chat,message_id) DO NOTHING",
+            )?
+            .execute(params![chat, mid, sent, seconds, kind])?;
+        Ok(())
+    }
+
     pub(super) fn init_history(&self) -> Result<()> {
         let tx = self.write()?;
         let has_topic: bool = tx.query_row(
@@ -43,23 +80,24 @@ impl Store {
 
     // Recheck the queue after the Telegram request and before each deletion
     // batch. A cancelled timer must never come back via a network retry.
-    pub fn pending_timers(
-        &self,
-        chat: i64,
-        ids: &[i64],
-        now: i64,
-    ) -> Result<Vec<(i64, i64, bool)>> {
+    pub fn pending_timers(&self, chat: i64, ids: &[i64], now: i64) -> Result<Vec<DeletionTimer>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT d.message_id, coalesce(d.author,0),
                 (coalesce(m.role,'user')!='user' OR EXISTS (
                  SELECT 1 FROM named_grants AS g WHERE g.chat=d.chat AND g.member=d.author
-                 AND (g.expires=0 OR g.expires>?3)))
+                 AND (g.expires=0 OR g.expires>?3))),
+                coalesce(d.kind IN ('manualNoticeAfter','autoNoticeAfter'),0)
              FROM deletion_queue AS d LEFT JOIN members AS m ON m.chat=d.chat AND m.id=d.author
              WHERE d.chat=?1 AND d.message_id IN (SELECT value FROM json_each(?2))
                AND d.due>0 AND d.due<=?3 AND d.sent>?3-172800 ORDER BY d.due,d.seq",
         )?;
         let rows = stmt.query_map(params![chat, serde_json::to_string(ids)?, now], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            Ok(DeletionTimer {
+                message: r.get(0)?,
+                author: r.get(1)?,
+                staff: r.get(2)?,
+                notice: r.get(3)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

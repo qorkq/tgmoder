@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use tgmoderator::settings::TIMER_KINDS;
 
+#[path = "notice_timers.rs"]
+mod notice_timers;
 #[path = "range_cleanup.rs"]
 mod range_cleanup;
 
@@ -97,15 +99,9 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             tr(en, "🗑 Удалять команды", "🗑 Delete commands"),
             "deleteCommands",
         ),
-        "delete_silent" => simple(
-            tr(
-                en,
-                "🔕 <b>Уведомления о наказаниях</b>\n\nБот продолжит модерировать группу без уведомлений об автоматических наказаниях.",
-                "🔕 <b>Penalty notices</b>\n\nKeep moderating without posting automatic penalties to the group.",
-            ),
-            tr(en, "🔕 Скрывать уведомления", "🔕 Hide notices"),
-            "silent",
-        ),
+        "delete_silent" | "delete_manual" | "delete_automatic" => {
+            notice_timers::panel(chat, config, page)
+        }
         "delete_edited" => simple(
             tr(
                 en,
@@ -440,7 +436,14 @@ impl App {
         for (chat, ids) in groups {
             let mut admins = None;
             for batch in ids.chunks(100) {
-                if self.config(chat)?["timerProtectStaff"] == true && admins.is_none() {
+                if self.config(chat)?["timerProtectStaff"] == true
+                    && admins.is_none()
+                    && self
+                        .store
+                        .pending_timers(chat, batch, now)?
+                        .iter()
+                        .any(|t| !t.notice)
+                {
                     match self.timer_admins(chat).await {
                         Ok(list) => admins = Some(list),
                         Err(error) => {
@@ -465,15 +468,16 @@ impl App {
                 let protect = self.config(chat)?["timerProtectStaff"] == true;
                 let mut skip = vec![];
                 let mut remove = vec![];
-                for (id, author, staff) in self.store.pending_timers(chat, batch, now)? {
-                    if protect
-                        && (author == 0
-                            || staff
-                            || admins.as_ref().is_none_or(|a| a.contains(&author)))
+                for timer in self.store.pending_timers(chat, batch, now)? {
+                    if !timer.notice
+                        && protect
+                        && (timer.author == 0
+                            || timer.staff
+                            || admins.as_ref().is_none_or(|a| a.contains(&timer.author)))
                     {
-                        skip.push(id);
+                        skip.push(timer.message);
                     } else {
-                        remove.push(id);
+                        remove.push(timer.message);
                     }
                 }
                 if !skip.is_empty() {

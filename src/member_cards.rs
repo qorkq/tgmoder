@@ -78,7 +78,18 @@ impl Card {
                     payload["message_thread_id"] = ctx.message["message_thread_id"].clone();
                 }
             }
-            num(&ctx.api.send(dest, payload).await?["message_id"])
+            if self.state["penalty"] == true
+                && !automatic
+                && ctx.hide_manual_reply(dest)
+                && self.state["incomplete"] != true
+            {
+                return Ok(());
+            }
+            let sent = ctx.api.send(dest, payload).await?;
+            if self.state["penalty"] == true && !self.state["subscription"].is_object() {
+                ctx.track_penalty_reply(dest, &sent, automatic);
+            }
+            num(&sent["message_id"])
         };
         if !self.rows.is_empty() && mid > 0 {
             self.state["group"] = json!(ctx.group());
@@ -97,6 +108,8 @@ impl Card {
 impl Context<'_> {
     fn notice_card(&self, notice: Notice) -> Result<Card> {
         let mut card = Card::new(notice.target, notice.body, notice.state);
+        card.state["penalty"] = json!(true);
+        card.state["incomplete"] = json!(notice.incomplete);
         let action = text(&card.state["operation"]["action"]).to_owned();
         if matches!(action.as_str(), "mute" | "ban") {
             card.state["original"] = json!(card.body);
@@ -349,7 +362,7 @@ impl App {
                 "more" | "less" => {
                     let result = ctx.punish(id, command, 0, "").await?;
                     if !matches!(text(&result.state["action"]), "warn" | "warns")
-                        || result.body.contains('⚠')
+                        || result.incomplete
                     {
                         notice = Some(result);
                     }

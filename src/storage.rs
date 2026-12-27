@@ -13,6 +13,7 @@ mod admission_stats;
 pub use admission_stats::{AdmissionEvent, AdmissionStats};
 #[path = "history.rs"]
 mod history;
+pub use history::DeletionTimer;
 #[path = "list_enforcement.rs"]
 mod list_enforcement;
 pub use list_enforcement::{ListResult, ListTask};
@@ -447,9 +448,19 @@ impl Store {
              WHERE s.chat=?1 AND r.type='object')",
             [chat],
         )?;
+        for key in ["manualNoticeAfter", "autoNoticeAfter"] {
+            if config[key].as_i64().unwrap_or_default() <= 0 {
+                tx.execute(
+                    "UPDATE deletion_queue SET due=0,kind=NULL,author=NULL
+                    WHERE chat=?1 AND due>0 AND kind=?2",
+                    params![chat, key],
+                )?;
+            }
+        }
         if config["deleteAfter"].as_i64().unwrap_or_default() == 0 {
             tx.execute(
-                "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0",
+                "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0
+                    AND coalesce(kind,'') NOT IN ('manualNoticeAfter','autoNoticeAfter')",
                 [chat],
             )?;
         } else {
@@ -458,6 +469,7 @@ impl Store {
             if ignore.is_some() || channels {
                 tx.execute(
                     "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0
+                     AND coalesce(kind,'') NOT IN ('manualNoticeAfter','autoNoticeAfter')
                      AND (kind IS NULL OR (?2 AND author<0) OR kind IN (SELECT value FROM json_each(?3)))",
                     params![chat,channels,serde_json::to_string(&ignore)?],
                 )?;

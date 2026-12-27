@@ -457,6 +457,7 @@ impl Context<'_> {
             Err(error) => return Err(error),
         };
         if name != action && self.api.call("deleteMessage", deletion).await.is_err() {
+            result.incomplete = true;
             result.body.push_str("\n⚠️ Удалить сообщение не удалось.");
         }
         self.send_notice(result, false).await

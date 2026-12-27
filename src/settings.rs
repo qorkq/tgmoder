@@ -925,6 +925,27 @@ const FIELDS: &[Field] = &[
         number(0, 0, 172800),
     ),
     field(
+        "delete_manual",
+        "manualNoticeAfter",
+        "Таймер ответа на команду, сек.",
+        "Manual penalty timer, seconds",
+        number(0, 0, 172800),
+    ),
+    field(
+        "delete_manual",
+        "manualSilent",
+        "Скрывать ответы на ручные наказания",
+        "Hide manual penalty notices",
+        Toggle(false),
+    ),
+    field(
+        "delete_automatic",
+        "autoNoticeAfter",
+        "Таймер автоматического уведомления, сек.",
+        "Automatic penalty timer, seconds",
+        number(0, 0, 172800),
+    ),
+    field(
         "delete_bulk",
         "deleteLimit",
         "Количество сообщений",
@@ -1291,6 +1312,9 @@ pub fn prompt(key: &str, config: &Value) -> Option<String> {
     }
     let f = find(key)?;
     let l = Lang(config["lang"] == "en");
+    if matches!(key, "autoNoticeAfter" | "manualNoticeAfter") {
+        return Some(l.pick("Через какое время удалить ответ бота? Укажите от 1 секунды до 48 часов, например 10, 5м или 2ч. Введите 0, чтобы оставлять ответы в чате. Для отмены — /cancel.","When should the bot delete the notice? Choose between 1 second and 48 hours, e.g. 10, 5m or 2h. Send 0 to keep notices or /cancel to go back.").into());
+    }
     let hint = f.hint(l)?;
     let clear = if f.kind.clearable() {
         l.pick(" Для очистки отправьте «-».", " Send “-” to clear.")
@@ -1340,7 +1364,15 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         {
             json!(n.parse::<i64>().unwrap())
         }
-        (Some(raw), None, Number { .. }) if id == "deleteAfter" => {
+        (None, Some(n), Number { .. })
+            if matches!(id, "manualNoticeAfter" | "autoNoticeAfter")
+                && matches!(n, "0" | "5" | "15" | "30" | "60" | "300" | "3600") =>
+        {
+            json!(n.parse::<i64>().unwrap())
+        }
+        (Some(raw), None, Number { .. })
+            if matches!(id, "deleteAfter" | "manualNoticeAfter" | "autoNoticeAfter") =>
+        {
             let seconds = raw.trim().parse::<i64>().ok()
                 .or_else(|| crate::commands::duration_seconds(raw))
                 .filter(|n| (0..=172800).contains(n))
@@ -1403,6 +1435,17 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     }
     let mut result = config.as_object().cloned().ok_or(BAD)?;
     result.insert(id.into(), next.clone());
+    if matches!(id, "manualNoticeAfter" | "autoNoticeAfter") {
+        result.insert(
+            if id == "autoNoticeAfter" {
+                "silent"
+            } else {
+                "manualSilent"
+            }
+            .into(),
+            json!(false),
+        );
+    }
     if id == "reportTo" {
         result.insert("reports".into(), json!(next != "off"));
     }
