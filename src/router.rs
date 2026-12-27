@@ -182,6 +182,7 @@ impl App {
                     self.store.forget_group(id, None)?;
                     self.store.remove(&format!("population:{id}"))?;
                     self.stop_repeats(id, now)?;
+                    self.store.revoke_channel_grants(id)?;
                 }
             }
             if id < 0
@@ -470,6 +471,12 @@ impl App {
         let config = self.config(id)?;
         if id < 0 && !edited {
             self.track_message(m, &config, now)?;
+        }
+        if by_channel && !edited && id < 0 && m["text"].is_string() {
+            let channel_cmd = mapped_command(m, &config, &self.bot);
+            if self.channel_action(m, &channel_cmd, &config, now).await? {
+                return Ok(());
+            }
         }
         let cmd = if by_channel || edited {
             Value::Null

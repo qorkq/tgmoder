@@ -316,6 +316,12 @@ impl Context<'_> {
         }
         let source = if self.actor() == id {
             "Автомодерация".to_string()
+        } else if self.actor() < 0 && self.user["type"] == "channel" {
+            format!(
+                "От имени канала {} [{}]",
+                text(&self.user["title"]),
+                self.actor()
+            )
         } else {
             format!("Модератор {}", self.actor())
         };

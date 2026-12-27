@@ -434,6 +434,9 @@ impl App {
         if data.starts_with("trial:") {
             return self.trial_button(q, now).await;
         }
+        if data.starts_with("chrole:") {
+            return self.confirm_channel_role(q, now).await;
+        }
         if data.starts_with("counter:") {
             return self.counter_button(q, now).await;
         }

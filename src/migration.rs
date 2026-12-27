@@ -155,6 +155,7 @@ fn state(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
         "repeat",
         "population",
         "post-delay",
+        "channel-role",
     ] {
         let suffix = if matches!(family, "population" | "post-delay") {
             ""

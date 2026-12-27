@@ -10,6 +10,7 @@ mod backup;
 mod blacklists;
 mod blocked_media;
 mod challenges;
+mod channel_roles;
 mod cleanup;
 mod dispatch;
 mod games;

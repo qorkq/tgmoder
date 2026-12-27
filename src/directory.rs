@@ -35,7 +35,7 @@ fn staff(people: &[Value], hide: bool) -> Vec<String> {
             .iter()
             .filter(|p| {
                 p["role"] == key
-                    && num(&p["id"]) > 0
+                    && (num(&p["id"]) > 0 || p["channel"] == true && num(&p["id"]) < 0)
                     && !flag(&p["anonymous"])
                     && !flag(&p["is_bot"])
             })
@@ -52,11 +52,15 @@ fn staff(people: &[Value], hide: bool) -> Vec<String> {
         let count = members.len();
         for (index, person) in members.into_iter().enumerate() {
             let mark = if index + 1 == count { '└' } else { '├' };
-            let line = format!(
-                "\n {mark} <a href=\"tg://user?id={}\">{}</a>",
-                num(&person["id"]),
-                display(person)
-            );
+            let line = if person["channel"] == true {
+                format!("\n {mark} 📢 {}", display(person))
+            } else {
+                format!(
+                    "\n {mark} <a href=\"tg://user?id={}\">{}</a>",
+                    num(&person["id"]),
+                    display(person)
+                )
+            };
             if links == 65 || body.len() + head.len() + line.len() > 3900 {
                 out.push(body);
                 body = TITLE.to_owned();

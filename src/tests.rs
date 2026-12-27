@@ -5568,3 +5568,161 @@ async fn a_counter_is_cancelled_if_access_protection_or_the_source_changed() -> 
     }
     Ok(())
 }
+
+fn channel_message(command: &str) -> Value {
+    json!({"chat":chat_info(-1001),"message_id":19,"date":100,
+        "from":{"id":136817688,"is_bot":true},
+        "sender_chat":{"id":-882,"type":"channel","title":"Новости <три>"},
+        "text":command})
+}
+impl Fixture {
+    async fn channel_role_preview(&self, command: &str) -> Result<Value> {
+        self.app.update(&json!({"message":{"chat":chat_info(-1001),"from":{"id":10},
+             "message_id":20,"date":100,"text":command,"reply_to_message":channel_message("Отчёт")}}),100).await?;
+        Ok(self.requests("sendMessage").pop().unwrap())
+    }
+    async fn grant_channel_role(&self, command: &str) -> Result<()> {
+        let prompt = self.channel_role_preview(command).await?;
+        self.click(-1001, 10, &callback_for(&prompt, "✔️ Назначить"))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn channel_roles_check_the_issuer_group_current_grant_and_revision() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    let prompt = f.channel_role_preview("/mod 2ч дежурство <1>").await?;
+    let body = text(&prompt["text"]);
+    assert!(body.contains("Новости &lt;три&gt;") && body.contains("дежурство &lt;1&gt;"));
+    let ok = callback_for(&prompt, "✔️ Назначить");
+    f.click(-1001, 11, &ok).await?;
+    f.click(-1002, 10, &ok).await?;
+    f.admin.set(false);
+    f.click(-1001, 10, &ok).await?;
+    assert!(f.app.store.channel_staff(-1001, 100)?.is_empty());
+    f.admin.set(true);
+    let obsolete = f.channel_role_preview("/mod 1д").await?;
+    f.click(-1001, 10, &ok).await?;
+    f.click(-1001, 10, &callback_for(&obsolete, "✔️ Назначить"))
+        .await?;
+    let roles = f.app.store.channel_staff(-1001, 100)?;
+    assert_eq!(roles.len(), 1);
+    assert_eq!(roles[0]["expires"], 7300);
+    assert!(f.app.store.channel_staff(-1001, 7300)?.is_empty());
+    f.app
+        .update(&json!({"message":channel_message("/mute 42 5м")}), 101)
+        .await?;
+    assert_eq!(live.borrow()["status"], "restricted");
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    f.app
+        .update(&json!({"message":channel_message("/warn 42 спам")}), 102)
+        .await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    f.message(-1001, 10, 31, "/unmod -882").await?;
+    f.click(-1001, 10, &ok).await?;
+    assert!(f.app.store.channel_staff(-1001, 100)?.is_empty());
+    f.app
+        .update(&json!({"message":channel_message("/ban 42")}), 103)
+        .await?;
+    assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn channel_commands_are_direct_group_posts_with_narrow_scopes() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let _live = f.track_target(42);
+    f.grant_channel_role("/helper").await?;
+    f.app
+        .update(&json!({"message":channel_message("/mute 42 1ч")}), 101)
+        .await?;
+    f.grant_channel_role("/muter 1м").await?;
+    for (field, val) in [
+        ("via_bot", json!({"id":8})),
+        ("forward_origin", json!({"type":"user"})),
+        ("forward_date", json!(10)),
+        ("edit_date", json!(102)),
+        ("is_automatic_forward", json!(true)),
+        (
+            "sender_chat",
+            json!({"id":-884,"type":"channel","title":"Новости <три>"}),
+        ),
+        ("chat", chat_info(-1002)),
+        ("chat", json!({"id":-1001,"type":"channel"})),
+    ] {
+        let mut m = channel_message("/mute 42 1ч");
+        m[field] = val;
+        f.app.update(&json!({"message":m}), 102).await?;
+    }
+    f.app
+        .update(
+            &json!({"edited_message":channel_message("/mute 42 1ч")}),
+            102,
+        )
+        .await?;
+    for cmd in [
+        "/ban 42",
+        "/settings",
+        "/mod 42",
+        "/admin 42",
+        "/mute@OtherBot 42 1ч",
+        "/warn 42",
+    ] {
+        f.app
+            .update(&json!({"message":channel_message(cmd)}), 102)
+            .await?;
+    }
+    f.app
+        .store
+        .save(-1001, &json!({"adminOnly":["mute"]}), 102)?;
+    f.app
+        .update(&json!({"message":channel_message("/mute 42 1ч")}), 103)
+        .await?;
+    f.app.store.save(-1001, &json!({}), 104)?;
+    f.app
+        .update(&json!({"message":channel_message("/mute 42 1ч")}), 161)
+        .await?;
+    assert_eq!(num(&f.app.store.member(-1001, 42)?["warns"]), 0);
+    assert!(f.app.store.roles(-1001, 42)?.is_empty());
+    for op in ["restrictChatMember", "banChatMember", "promoteChatMember"] {
+        assert!(f.requests(op).is_empty(), "{op}");
+    }
+    f.grant_channel_role("/mod 2ч").await?;
+    f.app
+        .update(&json!({"message":channel_message("/ban 42")}), 162)
+        .await?;
+    assert_eq!(f.requests("banChatMember").len(), 1);
+    let pending = f.channel_role_preview("/cleaner").await?;
+    f.app.update(&json!({"my_chat_member":{"chat":chat_info(-1001),"new_chat_member":{"status":"kicked"}}}),167).await?;
+    f.click(-1001, 10, &callback_for(&pending, "✔️ Назначить"))
+        .await?;
+    assert!(f.app.store.channel_staff(-1001, 168)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn staff_lists_channels_without_linking_or_counting_them_as_people() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        Ok(if method == "getChatAdministrators" {
+            json!([{"status":"creator","user":{"id":10,"first_name":"Имя"}}])
+        } else {
+            v
+        })
+    }));
+    f.grant_channel_role("/helper 1ч").await?;
+    f.message(-1001, 10, 40, "/staff").await?;
+    let staff = f.requests("sendMessage").pop().unwrap();
+    let body = text(&staff["text"]);
+    assert!(body.contains("📢 Новости &lt;три&gt;"), "{body}");
+    assert!(!body.contains("user?id=-"));
+    f.message(-1001, 10, 41, "/listroles").await?;
+    assert!(f.requests("sendMessage").iter().any(|m| m["chat_id"] == 10
+        && text(&m["text"]).contains("Новости <три> (-882)")
+        && text(&m["text"]).contains("UTC")));
+    assert!(!f.app.store.list(-1001)?.iter().any(|u| num(&u["id"]) < 0));
+    Ok(())
+}

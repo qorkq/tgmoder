@@ -51,10 +51,15 @@ fn display_name(person: &Value) -> String {
         text(&person["first_name"]),
         text(&person["last_name"])
     );
-    let name = [text(&person["name"]), full.trim(), "Участник"]
-        .into_iter()
-        .find(|s| !s.is_empty())
-        .unwrap_or("Участник");
+    let name = [
+        text(&person["name"]),
+        text(&person["title"]),
+        full.trim(),
+        "Участник",
+    ]
+    .into_iter()
+    .find(|s| !s.is_empty())
+    .unwrap_or("Участник");
     name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -476,7 +481,13 @@ impl Context<'_> {
         let mut people = self.store.list(num(&self.chat["id"]))?;
         merge_admins(&mut people, &admins);
         people.retain(|p| flag(&p["active"]) && !flag(&p["is_bot"]));
+        let channels = if roles || name == "staff" {
+            self.store.channel_staff(self.group(), self.now)?
+        } else {
+            vec![]
+        };
         if name == "staff" {
+            people.extend(channels);
             return self.send_staff(&people).await;
         }
         if roles {
@@ -506,7 +517,24 @@ impl Context<'_> {
                 p["id"]
             );
         }
-        if people.is_empty() {
+        if !channels.is_empty() {
+            output.push_str("\n\n📢 Каналы");
+            for channel in &channels {
+                let until = num(&channel["expires"]);
+                let deadline = chrono::DateTime::from_timestamp(until, 0)
+                    .filter(|_| until > 0)
+                    .map(|t| format!(" до {} UTC", t.format("%d.%m.%Y %H:%M")))
+                    .unwrap_or_default();
+                let _ = write!(
+                    output,
+                    "\n{} ({}) — {}{deadline}",
+                    display_name(channel),
+                    channel["id"],
+                    label(text(&channel["role"]))
+                );
+            }
+        }
+        if people.is_empty() && channels.is_empty() {
             output.push_str("\nСписок пока пуст.")
         }
         self.private_report(&output, None).await
@@ -656,6 +684,9 @@ impl Context<'_> {
             return Ok(true);
         }
         self.require_authority(name).await?;
+        if self.channel_grant(cmd).await? {
+            return Ok(true);
+        }
         match name {
             "pin" | "npin" | "spin" | "editpin" | "delpin" | "repin" | "pinned" | "unpin"
             | "unpinall" => self.pinned_command(name, args).await?,

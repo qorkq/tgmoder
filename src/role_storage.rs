@@ -51,6 +51,22 @@ impl Store {
         self.edit_roles(chat, id, &roles, Some((role, 0)))
     }
 
+    pub fn channel_staff(&self, chat: i64, now: i64) -> Result<Vec<Value>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT value FROM state WHERE key GLOB ?1 AND (expires=0 OR expires>?2) ORDER BY key",
+        )?;
+        let rows = stmt.query_map(params![format!("channel-role:{chat}:*"), now], |r| {
+            r.get::<_, String>(0)
+        })?;
+        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+
+    pub fn revoke_channel_grants(&self, chat: i64) -> Result<()> {
+        self.0.execute("DELETE FROM state WHERE key GLOB ?1 OR (key GLOB 'chrole:*' AND json_extract(value,'$.group')=?2)",
+            params![format!("channel-role:{chat}:*"),chat])?;
+        Ok(())
+    }
+
     pub fn roles(&self, chat: i64, id: i64) -> Result<Vec<String>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT role FROM members WHERE chat=?1 AND id=?2 AND role!='user'
