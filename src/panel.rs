@@ -194,17 +194,17 @@ pub(crate) fn pending(chat: i64, user: i64) -> String {
 
 pub fn choose(chat: i64, bot: &Value) -> Value {
     let username = text(&bot["username"]);
-    json!({"text":"Где вы хотите открыть меню настроек?", "reply_markup":{"inline_keyboard":[
-        [{"text":"👥 Открыть здесь","callback_data":format!("s:{chat}:main")}],
-        [{"text":"👤 Открыть в личке бота","url":format!("https://t.me/{username}?start=settings_{chat}")}]
+    json!({"text":"Где вам удобнее настроить группу?\nВ общем чате меню увидят все участники.", "reply_markup":{"inline_keyboard":[
+        [{"text":"👥 Настроить в группе","callback_data":format!("s:{chat}:main")}],
+        [{"text":"💬 Перейти в личный чат","url":format!("https://t.me/{username}?start=settings_{chat}")}]
     ]}})
 }
 
 pub fn intro(id: i64) -> Value {
-    json!({"text":"Чтобы настроить меня, используйте команду /settings или нажмите соответствующую кнопку.",
+    json!({"text":"Я в группе. В /settings можно выбрать, как встречать новичков, что считать спамом и кому отправлять жалобы.",
       "reply_markup":{"inline_keyboard":[[
-        {"text":"🇷🇺 Languages","callback_data":format!("s:{id}:lang")},
-        {"text":"⚙ Настройки","callback_data":format!("s:{id}:choose")}
+        {"text":"🌐 Язык","callback_data":format!("s:{id}:lang")},
+        {"text":"⚙️ Настроить группу","callback_data":format!("s:{id}:choose")}
     ]]}})
 }
 

@@ -149,8 +149,15 @@ impl Context<'_> {
         let destination = if to_staff {
             let staff = num(&config["staffChat"]);
             if staff >= 0 || staff == group {
-                self.send(local(en, "Администратору нужно указать отдельную группу персонала в /settings → @Admin.",
-                    "An administrator needs to set a separate staff chat in /settings → @Admin."), json!({})).await?;
+                self.send(
+                    local(
+                        en,
+                        "Сначала выберите чат модераторов в /settings → Жалобы.",
+                        "Choose a staff chat in /settings → Reports first.",
+                    ),
+                    json!({}),
+                )
+                .await?;
                 return Ok(());
             }
             staff

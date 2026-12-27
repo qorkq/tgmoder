@@ -8,7 +8,7 @@ const ACCESS: &[(&str, &str, &str, &str)] = &[
         "staff",
         "accessStaff",
         "all",
-        "Показывает список сотрудников группы.",
+        "Кто может помочь с модерацией чата.",
     ),
     (
         "rules",
@@ -46,7 +46,7 @@ fn supports(command: &str, mode: &str) -> bool {
 
 fn permissions(chat: i64, config: &Value, selected: Option<&str>) -> Value {
     let mut body = String::from(
-        "🕹 <b>Права на Команды</b>\n\n✖️ = Никто | 👥 = Все\n🤖 = Все, в приватном чате\n👮🏻 = Администраторы и модераторы\n",
+        "<b>Доступ к командам</b>\n\nНажмите на команду, чтобы увидеть её назначение. Значки справа меняют доступ.\n\n✖️ Выключена  ·  👥 Все участники\n🤖 Ответ в личном чате\n👮🏻 Администраторы и модераторы\n",
     );
     let mut rows = Rows::new();
     for &(command, key, initial, description) in ACCESS {
@@ -56,7 +56,7 @@ fn permissions(chat: i64, config: &Value, selected: Option<&str>) -> Value {
             .find(|(name, _)| *name == saved && supports(command, name))
             .or_else(|| MODES.iter().find(|(name, _)| *name == initial))
             .unwrap();
-        let _ = write!(body, "\n/{command} = {}", mode.1);
+        let _ = write!(body, "\n{}  /{command}", mode.1);
         let target = if selected == Some(command) {
             let _ = write!(body, "  <i>{description}</i>");
             "command_access".to_owned()
@@ -84,7 +84,7 @@ fn permissions(chat: i64, config: &Value, selected: Option<&str>) -> Value {
 
 pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
     let en = config["lang"] == "en";
-    if en && !matches!(page, "access" | "permissions") {
+    if en && !matches!(page, "access" | "permissions" | "channels") {
         return None;
     }
     let go = |label: &str, dest: &str| button(label, format!("s:{chat}:{dest}"));
@@ -132,7 +132,7 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                     option("✖️ Отключить", "off"),
                     option("📌 Удалить из закрепленных", "unpin"),
                     option("🗑 Удалять сообщения", "delete"),
-                    vec![go("🪧 Первый комментарий 🆕", "comment")],
+                    vec![go("🪧 Первый комментарий", "comment")],
                     back("more"),
                 ],
             )
@@ -175,13 +175,19 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                 ],
             )
         }
-        "channels" => screen(
-            "📢 <b>Управление каналами</b>\n\nДля управления публикациями в канале можно воспользоваться отдельным ботом @chelpbot. Настройки модерации этой группы останутся здесь.",
-            vec![
-                vec![json!({"text":"📢 Открыть @chelpbot","url":"https://t.me/chelpbot"})],
-                back("more"),
-            ],
-        ),
+        "channels" => {
+            let l = super::Lang(en);
+            screen(l.pick(
+                "<b>Каналы</b>\n\nВыберите, как связать канал с группой. Можно проверять подписку, следить за комментариями или отправлять события модерации в закрытый канал.",
+                "<b>Channels</b>\n\nChoose how channels work with this group. Check subscriptions, moderate comments or send moderation events to a private channel.",
+            ), vec![
+                vec![go(l.pick("📌 Обязательная подписка", "📌 Required subscriptions"), "subscriptions")],
+                vec![go(l.pick("💬 Обсуждение публикаций", "💬 Channel discussions"), "discussion")],
+                vec![go(l.pick("🎭 Сообщения от имени каналов", "🎭 Posting as a channel"), "hidden")],
+                vec![go(l.pick("🔍 Канал событий", "🔍 Log channel"), "log")],
+                vec![go(l.pick("‹ Назад", "‹ Back"), "more")],
+            ])
+        }
         "permissions" if en => screen(
             "🔏 <b>Permissions</b>\n\nChoose who can run commands and change the group settings.",
             vec![
@@ -198,7 +204,7 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                 vec![go("🕹 Права на команды", "command_access")],
                 vec![go("👻 Анонимный администратор", "anonymous")],
                 vec![go("⚙️ Изменение настроек", "access")],
-                vec![go("🧰 Свои роли 🆕", "named")],
+                vec![go("🧰 Свои роли", "named")],
                 back("more"),
             ],
         ),
@@ -326,6 +332,20 @@ mod tests {
         let rows = keyboard(&json!({}), "comment");
         assert_eq!(rows[1][0]["callback_data"], "s:-1001:edit_commentText");
         assert_eq!(rows[2][0]["callback_data"], "s:-1001:discussion");
+    }
+
+    #[test]
+    fn channel_tools_open_group_settings_without_leaving_the_bot() {
+        for lang in ["ru", "en"] {
+            let rows = keyboard(&json!({"lang":lang}), "channels");
+            for (i, key) in ["subscriptions", "discussion", "hidden", "log", "more"]
+                .iter()
+                .enumerate()
+            {
+                assert_eq!(rows[i][0]["callback_data"], format!("s:-1001:{key}"));
+                assert!(rows[i][0].get("url").is_none());
+            }
+        }
     }
 
     #[test]

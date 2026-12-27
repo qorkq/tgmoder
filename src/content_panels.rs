@@ -388,7 +388,7 @@ fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
             )]);
         } else {
             rows.push(vec![button(
-                "2️⃣ Запрещенные слова 🆕",
+                "2️⃣ Запрещенные слова",
                 format!("s:{chat}:words2"),
             )]);
         }

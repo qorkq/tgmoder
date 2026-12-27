@@ -30,7 +30,7 @@ impl App {
         // Never restart the process or move other groups' deadlines.
         self.schedule_repeats(group, &self.config(group)?, ctx.now)?;
         ctx.send(
-            "✅ Бот перезапущен\n✅ Список администраторов обновлён",
+            "✅ Список администраторов и расписание группы обновлены.",
             json!({}),
         )
         .await?;
@@ -62,10 +62,19 @@ impl App {
                 json!({"text":title,"callback_data":format!("s:{chat}:main")}),
             ]);
         }
-        let body = if en {
-            "<b>Group settings</b>\n👉🏻 Choose a group to manage.\n\nIf a group is missing, send /reload in the group and try again. Alternatively, send /settings there and select “Open in private chat”."
-        } else {
-            "<b>Настройки Группы</b>\n👉🏻 <u>Выберите группу</u>, настройки которой вы хотите изменить.\n\nЕсли группа, в которой вы <b>являетесь администратором</b>, не отображается здесь, выполните одно из двух действий.\n • Отправьте /reload в группу и повторите попытку.\n • Отправьте /settings в группе, а затем нажмите «Открыть в личке бота»."
+        let body = match (en, rows.is_empty()) {
+            (false, true) => {
+                "<b>Мои группы</b>\n\nЗдесь появятся чаты, в которых вы можете менять настройки.\n\nДобавьте меня в группу и назначьте администратором. Если я уже там, отправьте в группе /reload и снова откройте /settings. Можно также выбрать чат вручную."
+            }
+            (false, false) => {
+                "<b>Мои группы</b>\n\nВыберите чат. Изменения будут действовать только в нём.\n\n<i>Не хватает группы? Отправьте в ней /reload или выберите её вручную.</i>"
+            }
+            (true, true) => {
+                "<b>My groups</b>\n\nGroups you can manage will appear here.\n\nAdd me as an administrator. If I’m already in the group, send /reload there and reopen /settings. You can also select a group manually."
+            }
+            (true, false) => {
+                "<b>My groups</b>\n\nChoose a chat. Any changes will apply to that group only.\n\n<i>Missing a group? Send /reload there or select it manually.</i>"
+            }
         };
         let mut nav = Vec::new();
         if page > 0 {

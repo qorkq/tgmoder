@@ -32,65 +32,61 @@ const MAIN: &[&[Item]] = &[
     ],
     &[
         ("goodbye", "👋🏻 Прощание", "👋🏻 Goodbye"),
-        ("alphabet", "🕉 Алфавиты", "🕉 Alphabets"),
+        ("alphabet", "🔤 Алфавиты", "🔤 Alphabets"),
     ],
     &[
         ("captcha", "🧠 Капча", "🧠 Captcha"),
-        ("checks", "🔦 Проверки", "🔦 Checks"),
+        ("checks", "🔎 Профиль", "🔎 Profile checks"),
     ],
     &[
-        ("admin", "🆘 @Admin", "🆘 @Admin"),
+        ("admin", "🚩 Жалобы", "🚩 Reports"),
         ("block", "🔐 Блокировки", "🔐 Blocks"),
     ],
     &[
-        ("media", "📸 Медиа", "📸 Media"),
-        ("porn", "🔞 Фильтр порно", "🔞 Adult content"),
+        ("media", "📎 Медиафайлы", "📎 Media"),
+        ("porn", "🔞 Контент 18+", "🔞 Adult content"),
     ],
     &[
         ("warnings", "❗️ Предупреждения", "❗️ Warnings"),
         ("night", "🌒 Ночной режим", "🌒 Night mode"),
     ],
     &[
-        ("mentions", "🛎 Упоминание", "🛎 Mentions"),
+        ("mentions", "🛎 Упоминания", "🛎 Mentions"),
         ("link", "🔗 Ссылка группы", "🔗 Group link"),
     ],
-    &[("guard", "🕵🏻 Бот-страж 🆕", "🕵🏻 Guard bot 🆕")],
-    &[("approval", "📬 Режим одобрения", "📬 Approval mode")],
+    &[("guard", "🛡 Бот-страж", "🛡 Guard bot")],
+    &[("approval", "📬 Заявки на вход", "📬 Join requests")],
     &[("delete", "🗑 Удаление сообщений", "🗑 Delete messages")],
 ];
 const MORE: &[&[Item]] = &[
     &[("topics", "🗂 Темы", "🗂 Topics")],
-    &[("words", "🔤 Запрещенные слова", "🔤 Banned words")],
+    &[("words", "🔤 Запрещённые слова", "🔤 Banned words")],
+    &[("repeat", "🗓 Публикации по расписанию", "🗓 Scheduled posts")],
+    &[("users", "👥 Участники и роли", "👥 Members and roles")],
     &[(
-        "repeat",
-        "🕑 Повторяющиеся сообщения",
-        "🕑 Recurring messages",
+        "hidden",
+        "🎭 Сообщения от имени каналов",
+        "🎭 Posting as a channel",
     )],
-    &[(
-        "users",
-        "👥 Управление пользователями",
-        "👥 User management",
-    )],
-    &[("hidden", "🐣 Скрытые пользователи", "🐣 Hidden users")],
     &[(
         "discussion",
-        "📣 Группа обсуждения 🆕",
-        "📣 Discussion group 🆕",
+        "💬 Обсуждение публикаций",
+        "💬 Channel discussions",
     )],
-    &[("custom", "📱 Персональные команды", "📱 Custom commands")],
+    &[(
+        "custom",
+        "💬 Команды и автоответы",
+        "💬 Commands and replies",
+    )],
     &[(
         "magic",
-        "🎭 Волшебные Стикеры и GIF",
-        "🎭 Magic stickers and GIFs",
+        "🎨 Стикеры и GIF как команды",
+        "🎨 Sticker and GIF commands",
     )],
     &[("length", "📏 Длина сообщения", "📏 Message length")],
-    &[(
-        "channels",
-        "📢 Управление каналами 🆕",
-        "📢 Channel management 🆕",
-    )],
+    &[("channels", "📢 Каналы", "📢 Channels")],
     &[
-        ("permissions", "🖋 Разрешения", "🖋 Permissions"),
+        ("permissions", "🗝 Права доступа", "🗝 Permissions"),
         ("log", "🔍 Канал событий", "🔍 Log channel"),
     ],
 ];
@@ -210,7 +206,7 @@ const ACCESS: &[Item] = &[
 const REPORT_TO: &[Item] = &[
     ("off", "Никто", "Nobody"),
     ("owner", "Владелец", "Owner"),
-    ("staff", "Группа персонала", "Staff chat"),
+    ("staff", "Чат модераторов", "Staff chat"),
 ];
 const DISCUSSION: &[Item] = &[
     ("off", "Выкл", "Off"),
@@ -649,7 +645,7 @@ const FIELDS: &[Field] = &[
         "Receive reports",
         Toggle(true),
     ),
-    field("admin", "staffChat", "Группа персонала", "Staff chat", Chat),
+    field("admin", "staffChat", "Чат модераторов", "Staff chat", Chat),
     field("block", "blacklist", "Чёрный список", "Blacklist", Ids),
     field(
         "block",
@@ -1660,22 +1656,44 @@ impl Menu<'_> {
                     .collect()
             })
             .collect();
-        let lang = self.go(l.pick("🇷🇺 Lang", "🇬🇧 Lang"), "lang");
+        let lang = self.go(l.pick("🌐 Язык", "🌐 Language"), "lang");
         rows.push(if more {
             vec![self.back("main"), self.close(), lang]
         } else {
             vec![
                 lang,
                 self.close(),
-                self.go(l.pick("▶️ Другие", "▶️ More"), "more"),
+                self.go(l.pick("Ещё ›", "More ›"), "more"),
             ]
         });
-        let title = self.header(l.pick("ПАРАМЕТРЫ", "SETTINGS"));
-        let instruction = l.pick(
-            "Выберите один из параметров, который вы хотите изменить.",
-            "Choose a setting you would like to change.",
-        );
-        screen(&format!("{title}\n\n<i>{instruction}</i>"), rows)
+        let title = self.header(if more {
+            l.pick("Другие настройки", "More settings")
+        } else {
+            l.pick("Настройки чата", "Chat settings")
+        });
+        let state = |key: &str| {
+            if self.config[key] == true {
+                "✅"
+            } else {
+                "○"
+            }
+        };
+        let details = if more {
+            l.pick(
+                "Здесь можно распределить права, задать расписание и подключить канал событий.",
+                "Manage access, schedule posts and connect a log channel.",
+            )
+            .to_owned()
+        } else {
+            format!(
+                "{} {}   ·   {} {}",
+                state("captcha"),
+                l.pick("Капча", "Captcha"),
+                state("botGuard"),
+                l.pick("Бот-страж", "Guard bot")
+            )
+        };
+        screen(&format!("{title}\n\n{details}"), rows)
     }
 
     fn choices(&self, key: &str, choices: &[Item], current: &Value) -> Rows {
@@ -1915,9 +1933,9 @@ impl Menu<'_> {
         }
         if page == "users" {
             rows.push(vec![
-                self.go(l.pick("🖋 Разрешения", "🖋 Permissions"), "permissions"),
+                self.go(l.pick("🗝 Права доступа", "🗝 Permissions"), "permissions"),
                 self.go(
-                    l.pick("🐣 Скрытые пользователи", "🐣 Hidden users"),
+                    l.pick("🎭 Сообщения от имени каналов", "🎭 Posting as a channel"),
                     "hidden",
                 ),
             ]);
@@ -1937,7 +1955,7 @@ pub fn settings(chat: &Value, config: &Value, page: &str) -> Value {
         .as_str()
         .map(escape)
         .unwrap_or_else(|| chat_id.to_string());
-    let group = format!("<b>{}</b>: {title}", lang.pick("Группа", "Group"));
+    let group = format!("💬 {title}");
     if let Some(view) = penalties::render(chat_id, config, page) {
         return view;
     }

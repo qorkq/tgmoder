@@ -666,7 +666,7 @@ impl App {
             if ctx.allowed("settings") {
                 self.private_panel(uid, id, now).await?;
                 ctx.send(
-                    "<i>Меню настроек отправлено в личный чат</i>",
+                    "<i>Отправил настройки в наш личный чат.</i>",
                     json!({"parse_mode":"HTML"}),
                 )
                 .await?;
@@ -831,7 +831,7 @@ impl Context<'_> {
                     ("support", true) => ("Support", "support_en"),
                     ("support", false) => ("Помощь с ботом", "support"),
                     (_, true) => ("Command reference", "help_en"),
-                    (_, false) => ("Объяснение команд", "help"),
+                    (_, false) => ("Справочник команд и примеры", "help"),
                 };
                 self.send(
                     &format!(
@@ -920,10 +920,14 @@ impl Context<'_> {
                     && rules.article.is_none()
                 {
                     let protected = rules.protected;
-                    let label = if en {
-                        "Group rules:"
-                    } else {
-                        "Правила группы:"
+                    let linked = self.config["buttons"]["rules"]
+                        .as_array()
+                        .is_some_and(|rows| !rows.is_empty());
+                    let label = match (en, linked) {
+                        (true, true) => "Group rules",
+                        (true, false) => "No rules have been published yet.",
+                        (false, true) => "Правила чата",
+                        (false, false) => "Правила пока не опубликованы.",
                     };
                     rules = crate::rich_text::RichText::stored(
                         label,

@@ -1398,6 +1398,7 @@ async fn private_settings_lists_only_groups_the_user_can_still_manage() -> Resul
     f.message(-1001, 10, 1, "/config").await?;
     f.message(10, 10, 2, "/settings").await?;
     let my_groups = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&my_groups["text"]).contains("Выберите чат"));
     assert_eq!(callback_for(&my_groups, "Группа"), "s:-1001:main");
     assert_eq!(
         callback_for(&my_groups, "🔎 Выбрать группу"),
@@ -1415,6 +1416,8 @@ async fn private_settings_lists_only_groups_the_user_can_still_manage() -> Resul
     f.click(10, 10, "h:groups.0").await?;
     let unavailable = f.requests("editMessageText").pop().unwrap();
     assert!(!unavailable.to_string().contains("-1001"));
+    assert!(text(&unavailable["text"]).contains("Добавьте меня в группу"));
+    assert!(text(&unavailable["text"]).contains("/reload"));
     f.click(10, 10, "s:-1001:main").await?;
     assert_eq!(f.requests("editMessageText").len(), 1);
     f.admin.set(true);
@@ -3868,7 +3871,7 @@ async fn group_help_opens_the_bots_own_private_command_reference() -> Result<()>
     f.message(22, 22, 3, "/help").await?;
     let sent = f.requests("sendMessage");
     assert!(text(&sent[0]["text"]).contains("https://t.me/ExampleBot?start=help"));
-    assert!(text(&sent[0]["text"]).contains("Объяснение команд"));
+    assert!(text(&sent[0]["text"]).contains("Справочник команд и примеры"));
     assert_eq!(sent[1], sent[2]);
     Ok(())
 }
@@ -3949,7 +3952,7 @@ async fn unconfigured_rules_use_the_reference_heading_and_no_extra_markup() -> R
     let f = Fixture::new()?;
     f.message(-1001, 10, 1, "/rules").await?;
     let rules = f.requests("sendMessage").pop().unwrap();
-    assert_eq!(rules["text"], "Правила группы:");
+    assert_eq!(rules["text"], "Правила пока не опубликованы.");
     assert_eq!(rules["entities"][0]["type"], "bold");
     assert!(rules["reply_markup"].is_null());
     Ok(())
@@ -4013,7 +4016,7 @@ async fn reload_replaces_only_current_admins_and_preserves_local_cofounders() ->
     assert!(db.management_groups(999, 10, 0)?.is_empty());
     assert_eq!(
         f.requests("sendMessage").last().unwrap()["text"],
-        "✅ Бот перезапущен\n✅ Список администраторов обновлён"
+        "✅ Список администраторов и расписание группы обновлены."
     );
     assert!(
         db.refresh_admins(

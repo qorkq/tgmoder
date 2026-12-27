@@ -258,7 +258,7 @@ impl Menu<'_> {
             )]);
         }
         rows.push(vec![self.button("try", "captcha", "🧪 Проверить на себе")]);
-        rows.push(vec![self.go("cap_topic", "🗂 Выбрать Тему 🆕")]);
+        rows.push(vec![self.go("cap_topic", "🗂 Выбрать Тему")]);
         rows.push(vec![self.set(
             "captchaDeleteService",
             &format!(

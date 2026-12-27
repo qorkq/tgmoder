@@ -15,19 +15,16 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
         "admin" => {
             let off = l.pick("✖️ Никто", "✖️ Nobody");
             let owner = l.pick("👑 Владелец", "👑 Owner");
-            let staff = l.pick("👥 Группа персонала", "👥 Staff group");
+            let staff = l.pick("👥 Чат модераторов", "👥 Staff chat");
             let destination = match (config["reports"].as_bool(), config["reportTo"].as_str()) {
                 (Some(false), _) | (_, Some("off")) => off,
                 (_, Some("staff")) => staff,
                 _ => owner,
             };
-            let mut body = format!(
-                "🆘 <b>@Admin</b>\n\n{}\n\n<i>{}</i>\n\n<b>{}</b> {destination}",
-                l.pick("Команда @admin позволяет участникам группы привлечь внимание персонала к нарушениям правил.",
-                       "Members can use @admin to draw the staff’s attention to rule violations."),
-                l.pick("Команда не работает у администраторов с правом блокировать участников и у модераторов.",
-                       "Administrators who can ban members and moderators cannot use this command."),
-                l.pick("Уведомление:", "Notification:")
+            let mut body = format!("{}\n\n<b>{}</b> {destination}",
+                l.pick("<b>Жалобы</b>\n\nЧтобы позвать модераторов, участник может ответить на сообщение командой /report или написать @admin с пояснением.\n\nВыберите получателя жалоб. Отдельно можно включить упоминания в самой группе.",
+                       "<b>Reports</b>\n\nMembers can reply with /report or mention @admin and describe the problem.\n\nChoose where reports go. You can also mention staff in the group."),
+                l.pick("Кому отправлять", "Send reports to")
             );
             let mut rows = vec![
                 vec![set(off, "reportTo.off"), set(owner, "reportTo.owner")],
@@ -36,29 +33,29 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             if destination == staff {
                 let id = config["staffChat"].as_i64().filter(|id| *id < 0);
                 if id.is_none() {
-                    body.push_str(l.pick("\n\nУкажите группу персонала для получения жалоб.", "\n\nChoose a staff group to receive reports."));
+                    body.push_str(l.pick("\n\nДобавьте меня в отдельный чат модераторов и пришлите его ID. Узнать ID можно командой /chatid.", "\n\nChoose a staff group to receive reports."));
                 }
                 let label = match id {
-                    Some(id) => format!("✍🏻 {} · {id}",l.pick("Группа персонала","Staff group")),
-                    None => l.pick("✍🏻 Установить группу персонала", "✍🏻 Set staff group").to_owned(),
+                    Some(id) => format!("✍🏻 {} · {id}",l.pick("Чат модераторов","Staff chat")),
+                    None => l.pick("✍️ Выбрать чат модераторов", "✍️ Choose staff chat").to_owned(),
                 };
                 rows.push(vec![button(&label,format!("e:{chat}:staffChat"))]);
             }
             rows.extend([
-                toggle("🔔 Уведомить Владелец", "🔔 Notify owner", "notifyOwner"),
-                toggle("🔔 Уведомить Администраторов", "🔔 Notify administrators", "notifyAdmins"),
-                vec![go(l.pick("🛠 Расширенные настройки 🆕", "🛠 Advanced settings 🆕"),"admin_more")],
+                toggle("🔔 Упоминать владельца", "🔔 Mention the owner", "notifyOwner"),
+                toggle("🔔 Упоминать администраторов", "🔔 Mention administrators", "notifyAdmins"),
+                vec![go(l.pick("⚙️ Как подавать жалобы", "⚙️ Report options"),"admin_more")],
                 back("main"),
             ]);
             Some(screen(&body,rows))
         }
         "admin_more" => Some(screen(l.pick(
-            "🛠 <b>Расширенные настройки @Admin</b>\n\n↩️ <b>Только в ответ</b>\nОтправить жалобу можно только в ответ на сообщение нарушителя.\n\n📝 <b>Причина обязательна</b>\nПосле команды нужно указать причину жалобы.\n\n🗑👥 <b>Удалять при обработке отчёта</b>\nКогда сотрудник отметит жалобу как обработанную, бот удалит из группы команду и своё подтверждение.",
-            "🛠 <b>Advanced @Admin settings</b>\n\n↩️ <b>Replies only</b>\nMembers must reply to the message they want to report.\n\n📝 <b>Reason required</b>\nThe command must be followed by a reason.\n\n🗑👥 <b>Delete when handled</b>\nWhen staff mark a report as handled, the bot removes the command and its confirmation from the group."
+            "<b>Как подавать жалобы</b>\n\nЕсли включить оба требования, участнику нужно ответить на сообщение и объяснить причину. Например, <code>/report реклама</code>.\n\nПри включённой очистке я удалю команду и свой ответ из группы, когда модератор закроет жалобу.",
+            "<b>Report options</b>\n\nWith both requirements enabled, members must reply to a message and explain the issue, for example <code>/report spam</code>.\n\nIf cleanup is on, I’ll remove the command and my receipt from the group once a moderator resolves the report."
         ), vec![
             toggle("↩️ Только в ответ", "↩️ Replies only", "reportReply"),
             toggle("📝 Причина обязательна", "📝 Reason required", "reportReason"),
-            toggle("🗑👥 Удалять при обработке отчёта", "🗑👥 Delete when handled", "reportClean"),
+            toggle("🗑 Убирать закрытые жалобы", "🗑👥 Delete when handled", "reportClean"),
             back("admin"),
         ])),
         _ => None,
@@ -87,7 +84,7 @@ mod tests {
         ] {
             assert_eq!(rows[i][j]["callback_data"], format!("t:-123:{key}"));
         }
-        assert_eq!(rows[2][0]["text"], "🔔 Уведомить Владелец ❌");
+        assert_eq!(rows[2][0]["text"], "🔔 Упоминать владельца ❌");
         assert_eq!(rows[4][0]["callback_data"], "s:-123:admin_more");
         assert_eq!(rows[5][0]["callback_data"], "s:-123:main");
         let staff = render(
@@ -98,7 +95,7 @@ mod tests {
         .unwrap();
         let rows = &staff["reply_markup"]["inline_keyboard"];
         assert_eq!(rows[2][0]["callback_data"], "e:-123:staffChat");
-        assert_eq!(rows[4][0]["text"], "🔔 Уведомить Администраторов ✅");
+        assert_eq!(rows[4][0]["text"], "🔔 Упоминать администраторов ✅");
         let off = render(-123, &json!({"reports":false,"reportTo":"owner"}), "admin").unwrap();
         assert!(off["text"].as_str().unwrap().ends_with("✖️ Никто"));
         assert!(render(-123, &json!({}), "other").is_none());

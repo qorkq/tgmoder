@@ -105,7 +105,7 @@ fn first(s: &str) -> (&str, &str) {
 }
 
 pub fn duration_unit(unit: &str) -> Option<u32> {
-    // Group Help distinguishes Latin M (a month) from m (a minute).
+    // Preserve case for Latin M (month) and m (minute).
     if unit == "M" {
         return Some(2_592_000);
     }
