@@ -2227,7 +2227,8 @@ async fn clear_pins_binds_the_actor_message_topic_and_current_permissions() -> R
 
 #[tokio::test]
 async fn log_sends_a_copy_only_to_the_configured_destination_without_deleting() -> Result<()> {
-    let f = Fixture::new()?;
+    let mut f = Fixture::new()?;
+    f.log_channel();
     f.app.store.save(-1001, &json!({"logChat":-1009}), 99)?;
     let mut event = json!({"message":{"chat":chat_info(-1001),"message_id":7,"from":{"id":11},"text":"/log для проверки",
         "reply_to_message":{"message_id":5,"from":{"id":44}}}});
@@ -2237,7 +2238,9 @@ async fn log_sends_a_copy_only_to_the_configured_destination_without_deleting() 
     f.app.update(&event, 100).await?;
     assert_eq!(
         f.requests("copyMessage"),
-        [json!({"chat_id":-1009,"from_chat_id":-1001,"message_id":5})]
+        [
+            json!({"chat_id":-1009,"from_chat_id":-1001,"message_id":5,"disable_notification":true,"protect_content":true})
+        ]
     );
     assert!(f.requests("deleteMessage").is_empty());
     Ok(())
@@ -2984,7 +2987,8 @@ async fn demotion_needs_an_editable_admin_and_rechecks_owner_bot_and_target_on_c
 
 #[tokio::test]
 async fn the_log_channel_filters_event_classes_and_deduplicates_joins() -> Result<()> {
-    let f = Fixture::new()?;
+    let mut f = Fixture::new()?;
+    f.log_channel();
     f.app
         .store
         .save(-1001, &json!({"logChat":-1009,"checkJoin":false}), 90)?;
@@ -4501,5 +4505,114 @@ fn quote_filter_distinguishes_other_chats_forum_topics_and_plain_formatting() ->
     let legacy = f.app.config(-1001)?;
     assert!(matched(&legacy, format));
     assert!(matched(&legacy, local));
+    Ok(())
+}
+
+impl Fixture {
+    fn log_channel(&mut self) -> Rc<Cell<&'static str>> {
+        let mode = Rc::new(Cell::new("private"));
+        let current = mode.clone();
+        let base = self.app.api.mock.take().unwrap();
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let mut out = base(method, body)?;
+            if body["chat_id"] == -1009 {
+                match method {
+                    "getChat" => {
+                        out["type"] = json!("channel");
+                        if current.get() == "public" {
+                            out["active_usernames"] = json!(["open"]);
+                        }
+                    }
+                    "getChatAdministrators" => {
+                        return Ok(json!([{"status":"creator","user":{"id":10}}]));
+                    }
+                    "getChatMember" if body["user_id"] == 10 => {
+                        out["status"] = json!(if current.get() == "transferred" {
+                            "member"
+                        } else {
+                            "creator"
+                        });
+                    }
+                    "getChatMember" if body["user_id"] == 999 => {
+                        out["status"] = json!("administrator");
+                        out["can_post_messages"] = json!(true);
+                    }
+                    "copyMessage" if current.get() == "failure" => anyhow::bail!("Недоступно"),
+                    _ => {}
+                }
+            }
+            Ok(out)
+        }));
+        mode
+    }
+}
+
+#[tokio::test]
+async fn failed_log_copy_never_deletes_the_source_or_publishes_to_a_new_owner() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let mode = f.log_channel();
+    f.click(10, 10, "e:-1001:logChat").await?;
+    f.message(10, 10, 1, "-1009").await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["logLinkedBy"], 10);
+    assert_eq!(cfg["logPublic"], false);
+    assert!(cfg["logLink"].is_string());
+    let event = |mid: i64, protected: bool| {
+        json!({"message":{"chat":chat_info(-1001),"message_id":mid,
+        "from":{"id":10},"text":"/logdel","reply_to_message":{"message_id":mid-1,
+            "chat":chat_info(-1001),"from":{"id":42},"has_protected_content":protected}}})
+    };
+    for (i, state) in ["public", "transferred", "private"].iter().enumerate() {
+        mode.set(state);
+        f.app
+            .update(&event(10 + i as i64, i == 2), 101 + i as i64)
+            .await?;
+    }
+    assert!(f.requests("copyMessage").is_empty());
+    assert!(f.requests("deleteMessage").is_empty());
+    mode.set("failure");
+    f.app.update(&event(20, false), 110).await?;
+    assert_eq!(f.requests("copyMessage").len(), 1);
+    assert!(f.requests("deleteMessage").is_empty());
+    mode.set("private");
+    f.app.update(&event(22, false), 111).await?;
+    assert_eq!(f.requests("copyMessage").len(), 2);
+    assert_eq!(
+        f.requests("deleteMessage"),
+        [json!({"chat_id":-1001,"message_id":21})]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn log_disconnect_requires_the_same_panel_actor_and_current_connection() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let _mode = f.log_channel();
+    let db = &f.app.store;
+    db.save(
+        -1001,
+        &json!({"logChat":-1009,"logLink":"first","logLinkedBy":10}),
+        90,
+    )?;
+    db.set_role(-1001, 20, "cofounder")?;
+    let ask = "audit:-1001:-1009.ask";
+    f.click(-1001, 10, ask).await?;
+    let confirmation = f.requests("editMessageText").pop().unwrap();
+    let action = callback_for(&confirmation, "Отключить");
+    f.click(-1001, 20, &action).await?;
+    f.click(10, 10, &action).await?;
+    f.click(-1001, 10, "audit:-1001:-1009.remove").await?;
+    assert_eq!(db.config(-1001)?["logChat"], -1009);
+    f.click(-1001, 10, &callback_for(&confirmation, "Отмена"))
+        .await?;
+    f.click(-1001, 10, &action).await?;
+    assert_eq!(db.config(-1001)?["logChat"], -1009);
+    f.click(-1001, 10, ask).await?;
+    let next = callback_for(&f.requests("editMessageText").pop().unwrap(), "Отключить");
+    f.click(10, 10, "e:-1001:logChat").await?;
+    f.message(10, 10, 1, "-1009").await?;
+    f.click(-1001, 10, &next).await?;
+    assert_eq!(db.config(-1001)?["logChat"], -1009);
+    assert_ne!(db.config(-1001)?["logLink"], "first");
     Ok(())
 }

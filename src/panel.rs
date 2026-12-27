@@ -324,6 +324,7 @@ impl App {
                     dest["type"] == "channel" && dest["id"] == target,
                     "Укажите ID канала событий."
                 );
+                config["logPublic"] = json!(!crate::audit::private_channel(&dest, target));
             }
             let me = self
                 .api
@@ -348,6 +349,14 @@ impl App {
         if field == "logChat" {
             config["logEvents"] = Value::Null;
             config["logOwner"] = Value::Null;
+            if num(&config[field]) < 0 {
+                config["logLinkedBy"] = json!(uid);
+                config["logLink"] = json!(format!("{:032x}", rand::random::<u128>()));
+            } else {
+                for key in ["logPublic", "logLinkedBy", "logLink"] {
+                    config[key] = Value::Null;
+                }
+            }
         }
         self.store.save(group, &config, now)?;
         self.schedule_repeats(group, &config, now)?;

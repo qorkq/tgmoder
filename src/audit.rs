@@ -86,7 +86,7 @@ fn destination(cfg: &Value, group: i64) -> Option<i64> {
     cfg["logChat"].as_i64().filter(|v| *v < 0 && *v != group)
 }
 
-fn private_channel(channel: &Value, id: i64) -> bool {
+pub(crate) fn private_channel(channel: &Value, id: i64) -> bool {
     channel["type"] == "channel"
         && channel["id"] == id
         && channel["username"].is_null()
@@ -95,7 +95,7 @@ fn private_channel(channel: &Value, id: i64) -> bool {
             .is_none_or(Vec::is_empty)
 }
 
-fn page(group: i64, cfg: &Value, drop: bool) -> Value {
+fn page(group: i64, cfg: &Value, drop: Option<&str>) -> Value {
     let en = cfg["lang"] == "en";
     let tr = |ru: &'static str, eng: &'static str| if en { eng } else { ru };
     let mut body = String::from(tr(
@@ -111,14 +111,17 @@ fn page(group: i64, cfg: &Value, drop: bool) -> Value {
             tr("Канал", "Channel")
         ));
         let action = |title: &str, key: &str| json!({"text":title,"callback_data":format!("audit:{group}:{dest}.{key}")});
-        if drop {
+        if cfg["logPublic"] == true {
+            body.push_str(tr("\n⚠️ Публичный канал. Сюда поступают записи о событиях, но копии сообщений отключены.", "\n⚠️ Public channel. Only event records are sent. Message copies are disabled."));
+        }
+        if let Some(ticket) = drop {
             body.push_str(tr(
                 "\n\nОтключить канал? Отправленные записи останутся в нём.",
                 "\n\nDisconnect this channel? Previously sent messages will stay there.",
             ));
             rows.push(json!([
-                back(tr("Отмена", "Cancel"), "log"),
-                action(tr("Отключить", "Disconnect"), "remove")
+                json!({"text":tr("Отмена","Cancel"),"callback_data":format!("audit:{group}:cancel.{ticket}")}),
+                json!({"text":tr("Отключить","Disconnect"),"callback_data":format!("audit:{group}:drop.{ticket}")})
             ]));
         } else {
             body.push_str(tr("\n\nВыберите события для журнала. Копии сообщений, удалённых фильтрами, по умолчанию выключены. Команды /log и /logdel работают отдельно.",
@@ -147,7 +150,7 @@ fn page(group: i64, cfg: &Value, drop: bool) -> Value {
 }
 
 pub(crate) fn render(group: i64, cfg: &Value, section: &str) -> Option<Value> {
-    (section == "log").then(|| page(group, cfg, false))
+    (section == "log").then(|| page(group, cfg, None))
 }
 
 impl Context<'_> {
@@ -174,7 +177,16 @@ impl Context<'_> {
             .chars()
             .take(4096)
             .collect::<String>();
-        let task=self.api.send(dest,json!({"text":body,"disable_notification":true,"link_preview_options":{"is_disabled":true}}));
+        let task = async {
+            self.check_log(dest, Some(kind)).await?;
+            self.api
+                .send(
+                    dest,
+                    json!({"text":body,"disable_notification":true,"protect_content":true,
+                "link_preview_options":{"is_disabled":true}}),
+                )
+                .await
+        };
         match tokio::time::timeout(Duration::from_secs(3), task).await {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => eprintln!("Не удалось записать событие: {e}"),
@@ -182,51 +194,110 @@ impl Context<'_> {
         }
     }
 
-    pub(crate) async fn copy_violation(&self, mid: i64) {
-        let Some(dest) =
-            destination(self.config, self.group()).filter(|_| enabled(self.config, Evidence))
-        else {
-            return;
+    // A channel can change owner or become public after it was linked.
+    // None is an explicit /log or /logdel, independent of automatic evidence.
+    async fn check_log(&self, dest: i64, kind: Option<Event>) -> Result<()> {
+        let group = self.group();
+        let linked = num(&self.config["logLinkedBy"]);
+        let owner = if linked > 0 {
+            linked
+        } else if num(&self.config["logOwner"]) > 0 {
+            num(&self.config["logOwner"])
+        } else {
+            // Previously linked channels predate the stored owner ID.
+            let admins = self
+                .api
+                .call("getChatAdministrators", json!({"chat_id":dest}))
+                .await?;
+            admins
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|a| a["status"] == "creator")
+                .map(|a| num(&a["user"]["id"]))
+                .unwrap_or_default()
         };
-        if mid <= 0
-            || self.message["has_protected_content"] == true
-            || self.message["chat"]["id"] != self.group()
-        {
-            return;
-        }
-        let owner = num(&self.config["logOwner"]);
-        if owner <= 0 {
-            return;
-        }
-        let task = async {
-            let (channel, admin, founder) = tokio::try_join!(
-                self.api.call("getChat", json!({"chat_id":dest})),
-                self.api
-                    .call("getChatMember", json!({"chat_id":dest,"user_id":owner})),
-                self.api.call(
-                    "getChatMember",
-                    json!({"chat_id":self.group(),"user_id":owner})
-                ),
-            )?;
-            if !private_channel(&channel, dest)
-                || [&admin, &founder]
-                    .iter()
-                    .any(|r| r["user"]["id"] != owner || r["status"] != "creator")
-            {
-                return Ok(Value::Null);
-            }
+        ensure!(owner > 0, "Не удалось проверить владельца канала событий.");
+        let (channel, admin, source) = tokio::try_join!(
+            self.api.call("getChat", json!({"chat_id":dest})),
             self.api
-                .call(
-                    "copyMessage",
-                    json!({"chat_id":dest,"from_chat_id":self.group(),"message_id":mid,
-                "disable_notification":true,"protect_content":true}),
-                )
-                .await
+                .call("getChatMember", json!({"chat_id":dest,"user_id":owner})),
+            self.api
+                .call("getChatMember", json!({"chat_id":group,"user_id":owner}))
+        )?;
+        let auto = kind == Some(Evidence);
+        let copy = auto || kind.is_none();
+        let current = self.store.config(group)?;
+        ensure!(
+            destination(&current, group) == Some(dest)
+                && current["logLink"] == self.config["logLink"]
+                && kind.is_none_or(|event| enabled(&current, event)),
+            "Канал событий изменился."
+        );
+        ensure!(
+            channel["id"] == dest
+                && channel["type"] == "channel"
+                && (private_channel(&channel, dest) || (!copy && current["logPublic"] == true)),
+            "Для копий сообщений нужен закрытый канал."
+        );
+        ensure!(
+            admin["status"] == "creator"
+                && admin["user"]["id"] == owner
+                && source["user"]["id"] == owner,
+            "Владелец канала событий изменился."
+        );
+        let founder = source["status"] == "creator";
+        let delegated =
+            crate::app::present(&source) && self.store.member(group, owner)?["role"] == "cofounder";
+        let allowed = source["status"] == "administrator"
+            && (current["requireChangeInfo"] == false || source["can_change_info"] == true);
+        ensure!(
+            if auto {
+                founder && current["logOwner"] == owner
+            } else {
+                founder || delegated || allowed
+            },
+            "Владелец канала больше не управляет группой."
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn copy_log(&self, source: &Value, automatic: bool) -> Result<()> {
+        let Some(dest) = destination(self.config, self.group()) else {
+            bail!("Сначала настройте канал событий в /settings.");
         };
-        if !matches!(
-            tokio::time::timeout(Duration::from_secs(2), task).await,
-            Ok(Ok(_))
-        ) {
+        let id = num(&source["message_id"]);
+        ensure!(
+            id > 0
+                && source["has_protected_content"] != true
+                && self.chat["has_protected_content"] != true
+                && source["chat"]["id"]
+                    .as_i64()
+                    .is_none_or(|v| v == self.group()),
+            "Это сообщение нельзя скопировать."
+        );
+        self.check_log(dest, automatic.then_some(Evidence)).await?;
+        self.api
+            .call(
+                "copyMessage",
+                json!({"chat_id":dest,"from_chat_id":self.group(),"message_id":id,
+            "disable_notification":true,"protect_content":true}),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn copy_violation(&self, mid: i64) {
+        if enabled(self.config, Evidence)
+            && self.message["message_id"] == mid
+            && self.message["chat"]["id"] == self.group()
+            && self.message["has_protected_content"] != true
+            && !matches!(
+                tokio::time::timeout(Duration::from_secs(3), self.copy_log(self.message, true))
+                    .await,
+                Ok(Ok(()))
+            )
+        {
             eprintln!("Не удалось сохранить копию нарушения.");
         }
     }
@@ -244,20 +315,41 @@ impl App {
         let actor = num(&q["from"]["id"]);
         let (target, op) = operation.split_once('.').unwrap_or_default();
         let mut cfg = self.config(group)?;
-        let dest = target.parse::<i64>().ok();
-        ensure!(
-            dest.is_some() && destination(&cfg, group) == dest,
-            "Кнопка устарела. Снова откройте канал событий."
-        );
-        if op == "ask" {
-            self.edit(&q["message"], page(group, &cfg, true)).await?;
-            return Ok(String::new());
-        }
-        if op == "remove" {
-            cfg["logChat"] = Value::Null;
-            cfg["logEvents"] = Value::Null;
-            cfg["logOwner"] = Value::Null;
+        let stale = "Кнопка устарела. Снова откройте канал событий.";
+        let dest = destination(&cfg, group).ok_or_else(|| anyhow::anyhow!(stale))?;
+        let key = format!("log-disconnect:{group}:{actor}");
+        let snapshot = |nonce: &str| {
+            json!({"token":nonce,"link":cfg["logLink"],"target":dest,
+            "chat":q["message"]["chat"]["id"],"mid":q["message"]["message_id"]})
+        };
+        if matches!(target, "drop" | "cancel") {
+            ensure!(
+                op.len() == 16 && self.store.consume_preview(&key, &snapshot(op), now)?,
+                "{stale}"
+            );
+            if target == "cancel" {
+                self.edit(&q["message"], page(group, &cfg, None)).await?;
+                return Ok(String::new());
+            }
+            for field in [
+                "logChat",
+                "logEvents",
+                "logOwner",
+                "logLinkedBy",
+                "logPublic",
+                "logLink",
+            ] {
+                cfg[field] = Value::Null;
+            }
         } else {
+            ensure!(target.parse::<i64>().ok() == Some(dest), "{stale}");
+            if op == "ask" {
+                let token = format!("{:016x}", rand::random::<u64>());
+                self.store.put(&key, &snapshot(&token), now + 180)?;
+                self.edit(&q["message"], page(group, &cfg, Some(&token)))
+                    .await?;
+                return Ok(String::new());
+            }
             let (field, value) = op.split_once('.').unwrap_or_default();
             let Some(&(kind, _, _, _, _)) = EVENTS.iter().find(|(_, key, _, _, _)| field == *key)
             else {
@@ -292,13 +384,13 @@ impl App {
             }
             let active = value == "on";
             if active == enabled(&cfg, kind) {
-                self.edit(&q["message"], page(group, &cfg, false)).await?;
+                self.edit(&q["message"], page(group, &cfg, None)).await?;
                 return Ok(String::new());
             }
             cfg["logEvents"][field] = json!(active);
         }
         self.store.save(group, &cfg, now)?;
-        self.edit(&q["message"], page(group, &cfg, false)).await?;
+        self.edit(&q["message"], page(group, &cfg, None)).await?;
         Ok(String::new())
     }
 

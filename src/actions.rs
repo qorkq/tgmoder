@@ -417,8 +417,11 @@ impl Context<'_> {
                         .action_reply("Сначала настройте канал событий в /settings.")
                         .await;
                 }
-                let copy = json!({"chat_id":log, "from_chat_id":chat, "message_id":msg});
-                if self.api.call("copyMessage", copy).await.is_err() {
+                if self
+                    .copy_log(&self.message["reply_to_message"], false)
+                    .await
+                    .is_err()
+                {
                     return self.action_reply("Не удалось отправить копию в канал событий. Сообщение сохранено в группе.").await;
                 }
             }
@@ -666,12 +669,10 @@ impl Context<'_> {
                     self.action_reply("Сначала настройте канал событий в /settings.")
                         .await?;
                 } else if let Some(mid) = reply["message_id"].as_i64().filter(|n| *n > 0) {
-                    self.api
-                        .call(
-                            "copyMessage",
-                            json!({"chat_id":dest,"from_chat_id":group,"message_id":mid}),
-                        )
-                        .await?;
+                    if self.copy_log(reply, false).await.is_err() {
+                        self.action_reply("Не удалось сохранить копию. Проверьте владельца, приватность канала и защиту содержимого.").await?;
+                        return Ok(true);
+                    }
                     let comment = args.chars().take(700).collect::<String>();
                     self.log(&format!(
                         "📎 Сообщение {mid} отправил в журнал {} ({}){}",
