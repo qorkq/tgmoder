@@ -321,3 +321,67 @@ async fn interruption_during_approval_never_turns_into_a_ban() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn native_decisions_verify_profiles_and_replayed_updates_have_no_effect() -> Result<()> {
+    for (cfg, decision) in [
+        (json!({"approval":"auto"}), "approve"),
+        (json!({"approval":"auto", "avatar":"ban"}), "queue"),
+        (json!({"approval":"auto", "subscription":"kick"}), "queue"),
+        (
+            json!({"approval":"auto", "subscription":"kick","requiredChannel":-1011}),
+            "decline",
+        ),
+        (
+            json!({"approval":"auto", "checkInvite":"mute","inviteCount":1}),
+            "decline",
+        ),
+        (json!({"approval":"manual"}), "queue"),
+        (json!({"approval":"decline"}), "decline"),
+        (json!({"approval":"auto","blacklist":[MEMBER]}), "decline"),
+    ] {
+        let guard = Guard::new()?;
+        guard.app.store.save(GROUP, &cfg, 99)?;
+        let update = json!({"chat_join_request":{"chat":{"id":GROUP},"from":{"id":MEMBER},"user_chat_id":42000,"query_id":"first"}});
+        guard.app.update(&update, 100).await?;
+        guard.app.update(&update, 101).await?;
+        assert_eq!(guard.results(), vec![decision], "{cfg}");
+        assert!(!guard.calls.borrow().iter().any(|(m, _)| matches!(
+            m.as_str(),
+            "approveChatJoinRequest" | "declineChatJoinRequest"
+        )));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_declined_request_cancels_the_old_approval_and_its_timer() -> Result<()> {
+    let guard = Guard::new()?;
+    let old = guard
+        .challenge(
+            json!({"botGuard":true, "guardRules":true, "rules":"Правила"}),
+            "old",
+            100,
+        )
+        .await?;
+    guard
+        .app
+        .store
+        .put("verified:-1001:42", &json!({"nonce":"stale"}), 200)?;
+    guard
+        .app
+        .store
+        .save(GROUP, &json!({"approval":"decline"}), 101)?;
+    let update = json!({"chat_join_request":{"chat":{"id":GROUP},"from":{"id":MEMBER},"query_id":"another"}});
+    guard.app.update(&update, 102).await?;
+    assert!(
+        session::finish(&guard.app, submission(&old, json!({"rules":true})), 105)
+            .await
+            .is_err()
+    );
+    assert!(guard.app.store.get("verified:-1001:42", 105)?.is_null());
+    assert!(guard.app.store.get("captcha:-1001:42", 105)?.is_null());
+    guard.app.sweep(300).await?;
+    assert_eq!(guard.results(), vec!["decline"]);
+    Ok(())
+}

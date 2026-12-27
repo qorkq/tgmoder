@@ -392,25 +392,68 @@ impl Context<'_> {
     }
 
     pub async fn request(&self, request: &Value) -> Result<()> {
+        let key = self.admission_key("captcha");
+        let previous = self.store.get(&key, 0)?;
+        let query = request["query_id"].as_str().filter(|q| !q.is_empty());
+        let marker = query.map(|q| format!("guard-seen:{}:{}:{q}", self.group(), self.actor()));
+        if let Some(seen) = marker.as_ref()
+            && (previous["query"].as_str() == query || self.store.get(seen, self.now)? == true)
+        {
+            return Ok(());
+        }
+        // Invalidate the previous ticket synchronously. Deleting its Telegram
+        // messages can wait until after the time-critical query is answered.
+        if previous.is_object() {
+            self.store.remove_state(&key, &previous)?;
+            crate::web::session::forget(self, &previous)?;
+        }
+        self.store.remove(&self.admission_key("verified"))?;
+        self.store.remove(&self.admission_key("guard-greeted"))?;
+        let result = self.process_request(request, query).await;
+        if let Some(seen) = marker
+            && result.is_ok()
+        {
+            self.store.put(&seen, &json!(true), self.now + 600)?;
+        }
+        if previous.is_object() {
+            self.remove_prompt(&previous).await;
+        }
+        result
+    }
+
+    async fn process_request(&self, request: &Value, query: Option<&str>) -> Result<()> {
         let mode = request_mode(self.config, id(self.user));
-        if let Some(query) = request["query_id"].as_str() {
-            if mode == Request::Decline {
-                return self.answer_join_query(query, "decline").await;
-            }
-            let existing = self.store.get(&self.admission_key("captcha"), self.now)?;
-            if existing["query"] == query {
-                return Ok(());
-            }
-            self.store.remove(&self.admission_key("verified"))?;
-            if self
-                .native_guard(request, query, crate::web_config::web_url())
-                .await?
-            {
-                return Ok(());
+        if let Some(query) = query {
+            match mode {
+                Request::Decline => return self.answer_join_query(query, "decline").await,
+                Request::Queue => return self.answer_join_query(query, "queue").await,
+                Request::Approve => {
+                    let result = tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        self.request_profile_ok(),
+                    )
+                    .await;
+                    let decision = match result {
+                        Ok(Ok(true)) => "approve",
+                        Ok(Ok(false)) => "decline",
+                        Ok(Err(e)) => {
+                            eprintln!("Не удалось проверить заявку, передаю администраторам: {e}");
+                            "queue"
+                        }
+                        Err(_) => "queue",
+                    };
+                    return self.answer_join_query(query, decision).await;
+                }
+                Request::Challenge { .. } => {
+                    if self
+                        .native_guard(request, query, crate::web_config::web_url())
+                        .await?
+                    {
+                        return Ok(());
+                    }
+                }
             }
         }
-        self.cancel_challenge().await?;
-        self.store.remove(&self.admission_key("verified"))?;
         match mode {
             Request::Queue => Ok(()),
             Request::Decline => self.resolve_request(false).await,

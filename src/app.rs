@@ -3,6 +3,13 @@ use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 use tgmoderator::{commands, engine, storage::Store};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    Message,
+    Joined,
+    Request,
+}
+
 pub struct App {
     pub models: Option<crate::local_models::Sender>,
     pub api: Api,
@@ -190,13 +197,14 @@ impl Context<'_> {
 
     async fn decision(
         &self,
-        join: bool,
+        check: Check,
         edited: bool,
         count: i64,
         duplicate: bool,
         discussion: bool,
     ) -> Result<Value> {
         let uid = self.actor();
+        let join = check != Check::Message;
         let data = if join {
             json!({"from":self.user})
         } else {
@@ -205,26 +213,51 @@ impl Context<'_> {
         let mut input = json!({"message":data,"config":self.config,"username":self.bot["username"],
             "now":self.now,"floodCount":count,"duplicate":duplicate,"edited":edited,"join":join,"isDiscussion":discussion});
         if data["sender_chat"].is_null() && (!join || self.config["checkJoin"] != false) {
-            if self.config["avatar"] != "off"
-                && let Ok(v) = self
+            let enabled = |name: &str| !matches!(text(&self.config[name]), "" | "off");
+            let required = |name: &str| check == Check::Request && self.config[name] != "delete";
+            if enabled("avatar") {
+                let found = self
                     .api
                     .call("getUserProfilePhotos", json!({"user_id":uid,"limit":1}))
                     .await
-            {
-                input["hasAvatar"] = json!(num(&v["total_count"]) > 0);
+                    .ok()
+                    .and_then(|v| v["total_count"].as_u64());
+                if let Some(total) = found {
+                    input["hasAvatar"] = json!(total > 0);
+                } else if required("avatar") {
+                    anyhow::bail!("Telegram не подтвердил наличие фотографии профиля.");
+                }
             }
-            let channel = num(&self.config["requiredChannel"]);
-            if channel < 0
-                && self.config["subscription"] != "off"
-                && let Ok(v) = self
-                    .api
-                    .call("getChatMember", json!({"chat_id":channel,"user_id":uid}))
-                    .await
-            {
-                input["subscribed"] = json!(present(&v));
+            if enabled("subscription") {
+                let channel = num(&self.config["requiredChannel"]);
+                let status = if channel < 0 {
+                    self.api
+                        .call("getChatMember", json!({"chat_id":channel,"user_id":uid}))
+                        .await
+                        .ok()
+                        .filter(|v| {
+                            v["user"]["id"] == uid
+                                && matches!(
+                                    text(&v["status"]),
+                                    "creator"
+                                        | "administrator"
+                                        | "member"
+                                        | "restricted"
+                                        | "left"
+                                        | "kicked"
+                                )
+                        })
+                } else {
+                    None
+                };
+                if let Some(v) = status {
+                    input["subscribed"] = json!(present(&v));
+                } else if required("subscription") {
+                    anyhow::bail!("Telegram не подтвердил статус подписки на канал.");
+                }
             }
-            if self.config["checkInvite"] != "off" {
-                input["invited"] = self.store.member(self.group(), uid)?["invited"].clone();
+            if enabled("checkInvite") {
+                input["invited"] = json!(num(&self.store.member(self.group(), uid)?["invited"]));
             }
         }
         Ok(engine::evaluate(&input))
@@ -241,7 +274,9 @@ impl Context<'_> {
         {
             return Ok(true);
         }
-        let hit = self.decision(true, false, 0, false, false).await?;
+        let hit = self
+            .decision(Check::Request, false, 0, false, false)
+            .await?;
         if hit.is_null() || hit["action"] == "delete" {
             return Ok(true);
         }
@@ -255,7 +290,7 @@ impl Context<'_> {
     }
 
     pub async fn check_profile(&self) -> Result<bool> {
-        let hit = self.decision(true, false, 0, false, false).await?;
+        let hit = self.decision(Check::Joined, false, 0, false, false).await?;
         if hit.is_null() || hit["action"] == "delete" {
             return Ok(false);
         }
@@ -312,7 +347,7 @@ impl Context<'_> {
         let hit = if edited && self.config["deleteEdited"] == true {
             json!({"delete":true,"action":"delete","reason":"Редактирование сообщения"})
         } else {
-            self.decision(false, edited, count, duplicate, discussion)
+            self.decision(Check::Message, edited, count, duplicate, discussion)
                 .await?
         };
         if hit.is_null() {
