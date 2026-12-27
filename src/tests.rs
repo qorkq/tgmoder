@@ -7008,3 +7008,40 @@ async fn duplicate_anonymous_titles_use_only_founder_defaults_and_forwards_get_n
 
 #[path = "instant_tests.rs"]
 mod instant_tests;
+
+#[tokio::test]
+async fn the_guard_clock_drains_independent_requests_before_shutdown_and_keeps_retries()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let now = Utc::now().timestamp();
+    let (signal, stop) = Stop::channel();
+    let key = |id: i64| format!("captcha:-1001:{id}");
+    let cfg = json!({"botGuard":true,"guardRules":true,"guardPenalty":"decline"});
+    f.app.store.save(-1001, &cfg, now - 30)?;
+    for id in 50..=68 {
+        let at = if id == 68 { now + 120 } else { now };
+        f.app.store.put(&key(id),&json!({"chat":chat_info(-1001),"user":{"id":id},
+            "nonce":format!("ticket{id}"),"request":true,"guard":true,"expires":at,"query":format!("q{id}")}),at)?;
+    }
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        if method == "answerChatJoinRequestQuery" {
+            let _ = signal.send(true);
+            if body["chat_join_request_query_id"] == "q53" {
+                return Api::decode(
+                    method,
+                    json!({"ok":false,"error_code":429,"parameters":{"retry_after":45}}),
+                );
+            }
+        }
+        Ok(v)
+    }));
+    time::timeout(Duration::from_secs(2), f.app.challenge_timers(&stop)).await??;
+    assert_eq!(f.requests("answerChatJoinRequestQuery").len(), 18);
+    assert!(f.app.store.due("captcha:", now + 44)?.is_empty());
+    assert_eq!(f.app.store.due("captcha:", now + 49)?[0].0, key(53));
+    assert!(f.app.store.get(&key(68), now)?.is_object());
+    assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}

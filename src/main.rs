@@ -95,35 +95,75 @@ const UPDATES: &[&str] = &[
 ];
 
 impl App {
+    async fn finish_expired(&self, key: String, challenge: Value, now: i64) -> Result<()> {
+        let chat = &challenge["chat"];
+        let config = self.config(num(&chat["id"]))?;
+        let ctx = self.context(chat, &challenge["user"], &Value::Null, &config, "user", now);
+        match ctx.expire(&challenge).await {
+            Ok(()) => {
+                // Also discard malformed legacy jobs which have no nonce.
+                self.store.remove_state(&key, &challenge)?;
+            }
+            Err(e) => {
+                ctx.admission_event(tgmoderator::storage::AdmissionEvent::Error);
+                eprintln!("Не удалось завершить проверку: {e}");
+                if now - num(&challenge["expires"]) >= 240 {
+                    self.store.remove_state(&key, &challenge)?;
+                } else {
+                    let wait = api::retry_after(&e).unwrap_or(15);
+                    self.store
+                        .replace_state(&key, &challenge, &challenge, now + wait)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn expire_challenges(&self, now: i64) -> Result<()> {
+        use futures_util::{StreamExt, stream};
+        // Every key is a different applicant. A failed operation is rescheduled
+        // independently and must not cancel another in-flight Telegram call.
+        let work = self.store.due("captcha:", now)?;
+        let mut results = stream::iter(work)
+            .map(|(key, state)| self.finish_expired(key, state, now))
+            .buffer_unordered(8);
+        let mut error = None;
+        while let Some(answer) = results.next().await {
+            if let Err(e) = answer {
+                error.get_or_insert(e);
+            }
+        }
+        error.map_or(Ok(()), Err)
+    }
+
+    async fn challenge_timers(&self, stop: &Stop) -> Result<()> {
+        // Do not queue a captcha deadline behind deletion batches, broadcasts
+        // or statistics calls. Only one pass can hold a given ticket at a time.
+        let mut tick = time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _=stop.wait()=>return Ok(()),
+                _=tick.tick()=>{}
+            }
+            self.expire_challenges(Utc::now().timestamp()).await?;
+        }
+    }
+
+    #[cfg(test)]
     async fn sweep(&self, now: i64) -> Result<()> {
+        self.expire_challenges(now).await?;
+        self.background_sweep(now).await
+    }
+
+    async fn background_sweep(&self, now: i64) -> Result<()> {
         self.store.expire_roles(now)?;
         self.store.expire_warnings(now)?;
         self.sweep_sanctions(now).await?;
         self.sweep_reactions(now).await?;
         self.sweep_deletions(now).await?;
         self.sweep_users(now).await?;
-        for (key, challenge) in self.store.due("captcha:", now)? {
-            let chat = &challenge["chat"];
-            let config = self.config(num(&chat["id"]))?;
-            let ctx = self.context(chat, &challenge["user"], &Value::Null, &config, "user", now);
-            match ctx.expire(&challenge).await {
-                Ok(()) => {
-                    // Also discard malformed legacy jobs which have no nonce.
-                    self.store.remove_state(&key, &challenge)?;
-                }
-                Err(e) => {
-                    ctx.admission_event(tgmoderator::storage::AdmissionEvent::Error);
-                    eprintln!("Не удалось завершить проверку: {e}");
-                    if now - num(&challenge["expires"]) >= 240 {
-                        self.store.remove_state(&key, &challenge)?;
-                    } else {
-                        let wait = api::retry_after(&e).unwrap_or(15);
-                        self.store
-                            .replace_state(&key, &challenge, &challenge, now + wait)?;
-                    }
-                }
-            }
-        }
         self.expire_trials(now).await?;
         self.sweep_repeats(now).await?;
         self.sample_groups(now).await?;
@@ -145,7 +185,7 @@ impl App {
                 _=tick.tick()=>{}
             }
             let now = Utc::now().timestamp();
-            self.sweep(now).await?;
+            self.background_sweep(now).await?;
             if now - last_cleanup >= 300 {
                 self.store.cleanup(now)?;
                 last_cleanup = now;
@@ -265,6 +305,7 @@ async fn main() -> Result<()> {
         tokio::try_join!(
             polling,
             app.maintenance(&stop),
+            app.challenge_timers(&stop),
             app.multi_loop(&stop),
             web::serve(&app, token.trim(), stop.clone()),
             local_models::run(&app, path, rx, drain)
