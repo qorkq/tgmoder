@@ -131,6 +131,8 @@ pub fn help(page: &str) -> Value {
 👮🏻 /kick исключает участника с возможностью вернуться по ссылке.
 👮🏻 /unban снимает блокировку.
 👮🏻 /unmute возвращает право писать.
+👮🏻 /rmute запрещает реакции, /runmute снимает запрет.
+👮🏻 /rdel удаляет реакцию указанного участника с сообщения, /rdelall удаляет его последние реакции.
 
 👮🏻 /info открывает карточку с ролями, предупреждениями и разрешениями.
 👮🏻 /infopvt отправляет те же данные в личном чате.
@@ -150,6 +152,8 @@ pub fn help(page: &str) -> Value {
 👮🏻 /kick removes a member who may rejoin later.
 👮🏻 /unban lifts a ban.
 👮🏻 /unmute restores posting.
+👮🏻 /rmute blocks reactions, /runmute restores them.
+👮🏻 /rdel removes a member’s reaction from the replied message, /rdelall removes their recent reactions.
 👮🏻 /info shows member details.
 👮🏻 /infopvt sends those details privately.
 ◻️ /staff lists group staff.

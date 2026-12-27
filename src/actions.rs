@@ -361,7 +361,11 @@ impl Context<'_> {
         let name = text(&cmd["name"]);
         let target = text(&cmd["target"]);
         let mut handle = None;
-        let id = if !reply.is_null() {
+        if name == "rdel" && (reply.is_null() || target.is_empty()) {
+            self.action_reply("Ответьте на сообщение с реакцией командой /rdel и укажите автора реакции по ID или имени.").await?;
+            return Ok(None);
+        }
+        let id = if !reply.is_null() && name != "rdel" {
             if !reply["sender_chat"].is_null() || reply["from"].is_null() {
                 self.action_reply(
                     "Не удаётся определить автора этого сообщения. Укажите ID без ответа.",
@@ -466,6 +470,9 @@ impl Context<'_> {
             return self
                 .action_reply("Это действие недоступно для себя, бота или команды группы.")
                 .await;
+        }
+        if matches!(name, "rmute" | "runmute" | "rdel" | "rdelall") {
+            return self.reaction_command(&target.person, cmd).await;
         }
         let chat = num(&self.chat["id"]);
         let msg = &self.message["reply_to_message"]["message_id"];
@@ -781,6 +788,10 @@ impl Context<'_> {
                 | "delmute"
                 | "delban"
                 | "delkick"
+                | "rmute"
+                | "runmute"
+                | "rdel"
+                | "rdelall"
                 | "role"
                 | "mod"
                 | "unmod"

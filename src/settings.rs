@@ -539,6 +539,13 @@ const FIELDS: &[Field] = &[
         "Missing @username",
         PENALTY,
     ),
+    field(
+        "checks",
+        "reactionDelay",
+        "Запрет реакций для новичков, сек.",
+        "Reaction cooldown for newcomers, sec",
+        number(0, 0, 31_536_000),
+    ),
     field("checks", "surname", "Нет фамилии", "No last name", PENALTY),
     field(
         "checks",
@@ -973,6 +980,7 @@ impl Field {
     fn hint(&self, l: Lang) -> Option<String> {
         let s = match self.kind {
             Toggle(_) | Choice(..) | Multi(_) => return None,
+            Number {..} if self.key=="reactionDelay"=>l.pick("Сколько времени после вступления нельзя оставлять реакции? От 30 секунд до 365 дней, например 15м. Для отключения укажите 0.", "Block reactions after joining for 30 seconds to 365 days, e.g. 15m. Enter 0 to turn it off."),
             Number {..} if matches!(self.key,"warnDuration"|"autoWarnDuration") => l.pick("Укажите срок от 30 секунд до 365 дней, например 2ч 30м. Для бессрочного действия отправьте 0.", "Send a duration between 30 seconds and 365 days, such as 2h 30m. Send 0 for no expiry."),
             Number {min,max,..} => return Some(if l.0 { format!("Enter an integer from {min} to {max}.") } else { format!("Введите целое число от {min} до {max}.") }),
             Time(_) => l.pick("Введите время в формате ЧЧ:ММ, например 22:30.", "Enter a time in HH:MM format, e.g. 22:30."),
@@ -1187,7 +1195,9 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         {
             json!(n.parse::<i64>().unwrap())
         }
-        (Some(raw), None, Number { .. }) if matches!(id, "warnDuration" | "autoWarnDuration") => {
+        (Some(raw), None, Number { .. })
+            if matches!(id, "warnDuration" | "autoWarnDuration" | "reactionDelay") =>
+        {
             json!(
                 crate::commands::duration_seconds(raw)
                     .ok_or("Укажите 0 или срок от 30 секунд до 365 дней.")?

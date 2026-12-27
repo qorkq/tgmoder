@@ -293,6 +293,9 @@ impl Context<'_> {
                 return Ok(());
             }
         }
+        if let Err(e) = self.newcomer_reactions().await {
+            eprintln!("Не удалось временно ограничить реакции: {e}");
+        }
         let greeted = self.admission_key("guard-greeted");
         if verified && self.store.get(&greeted, self.now)? == true {
             self.store.remove(&greeted)?;
@@ -812,6 +815,9 @@ impl Context<'_> {
                 chat: &state["chat"],
                 ..*self
             };
+            if let Err(e) = group.newcomer_reactions().await {
+                eprintln!("Не удалось временно ограничить реакции: {e}");
+            }
             if let Err(error) = group.welcome_member().await {
                 eprintln!("Не удалось отправить приветствие: {error}");
             }

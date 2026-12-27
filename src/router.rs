@@ -55,6 +55,10 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
     if matches!(
         text(&cmd["name"]),
         "mute"
+            | "rmute"
+            | "runmute"
+            | "rdel"
+            | "rdelall"
             | "unmute"
             | "ban"
             | "unban"
@@ -70,7 +74,7 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
             | "info"
             | "infopvt"
     ) && magic.is_none()
-        && m["reply_to_message"].is_null()
+        && (m["reply_to_message"].is_null() || cmd["name"] == "rdel")
         && let Some(substituted) = mention_target(m)
     {
         cmd = commands::parse(
@@ -242,13 +246,12 @@ impl App {
         let config = self.config(id)?;
         let cmd = mapped_command(m, &config, &self.bot);
         let authorized = match text(&cmd["name"]) {
-            "ban" | "unban" | "kick" | "mute" | "unmute" | "warn" | "unwarn" => {
-                config["anonBan"] == true
-            }
+            "ban" | "unban" | "kick" | "mute" | "unmute" | "rmute" | "runmute" | "warn"
+            | "unwarn" => config["anonBan"] == true,
             "delwarn" | "delmute" | "delban" | "delkick" => {
                 config["anonBan"] == true && config["anonDelete"] == true
             }
-            "del" | "logdel" => config["anonDelete"] == true,
+            "del" | "logdel" | "rdel" | "rdelall" => config["anonDelete"] == true,
             "pin" | "editpin" | "unpin" | "repin" => config["anonPin"] == true,
             "delpin" => config["anonPin"] == true && config["anonDelete"] == true,
             "mod" | "unmod" | "free" | "unfree" | "role" => config["anonPromote"] == true,

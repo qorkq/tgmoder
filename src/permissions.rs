@@ -24,7 +24,7 @@ const FIELDS: &[(&str, &str)] = &[
 ];
 const EXPIRED: &str = "Кнопка устарела. Снова откройте «Разрешения» из карточки участника.";
 
-fn normalized(source: &Value) -> Value {
+pub(crate) fn normalized(source: &Value) -> Value {
     let mut result = permissions(false);
     for (field, v) in result.as_object_mut().unwrap() {
         let fallback = match field.as_str() {

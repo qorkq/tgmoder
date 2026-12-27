@@ -1106,3 +1106,112 @@ async fn guard_switches_do_not_enable_post_join_captcha_or_change_approval() -> 
     assert_eq!(f.app.config(-1001)?["botGuard"], false);
     Ok(())
 }
+
+#[tokio::test]
+async fn reactions_can_be_restricted_without_taking_away_posting() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    f.message(-1001, 11, 1, "/rmute 42").await?;
+    f.message(-1001, 10, 2, "/rmute 42 5s").await?;
+    assert!(f.requests("restrictChatMember").is_empty());
+    let before = Utc::now().timestamp();
+    f.message(-1001, 10, 3, "/рмут 42 5м <флуд>").await?;
+    let result = &f.requests("restrictChatMember")[0];
+    let activated = num(&result["until_date"]);
+    assert!((before + 300..=Utc::now().timestamp() + 300).contains(&activated));
+    assert_eq!(result["permissions"]["can_send_messages"], true);
+    assert_eq!(result["permissions"]["can_send_photos"], true);
+    assert_eq!(result["permissions"]["can_react_to_messages"], false);
+    assert!(text(&f.requests("sendMessage").last().unwrap()["text"]).contains("&lt;флуд&gt;"));
+    f.message(-1001, 10, 4, "/runmute 42").await?;
+    assert_eq!(live.borrow()["can_react_to_messages"], true);
+    assert_eq!(f.requests("restrictChatMember").len(), 2);
+    assert!(f.app.store.get("react:-1001:42", 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn reaction_timer_keeps_other_restrictions_and_respects_manual_edits() -> Result<()> {
+    for changed in [false, true] {
+        let mut f = Fixture::new()?;
+        let live = f.track_target(42);
+        let until = Utc::now().timestamp() + 3600;
+        {
+            let mut current = live.borrow_mut();
+            *current = app::permissions(true);
+            current["user"] = json!({"id":42,"first_name":"Test"});
+            current["status"] = json!("restricted");
+            current["is_member"] = json!(true);
+            current["until_date"] = json!(until);
+            current["can_send_photos"] = json!(false);
+        }
+        f.message(-1001, 10, 2, "/rmute 42 5m").await?;
+        assert_eq!(live.borrow()["until_date"], until);
+        assert_eq!(live.borrow()["can_send_photos"], false);
+        assert_eq!(live.borrow()["can_react_to_messages"], false);
+        if changed {
+            live.borrow_mut()["can_send_messages"] = json!(false);
+        }
+        let expires = num(&f.app.store.get("react:-1001:42", 0)?["expires"]);
+        f.app.sweep_reactions(expires - 1).await?;
+        assert_eq!(f.requests("restrictChatMember").len(), 1);
+        f.app.store.cleanup(expires)?;
+        f.app.sweep_reactions(expires).await?;
+        f.app.sweep_reactions(expires + 10).await?;
+        assert_eq!(
+            f.requests("restrictChatMember").len(),
+            if changed { 1 } else { 2 }
+        );
+        assert_eq!(live.borrow()["can_react_to_messages"], !changed);
+        assert_eq!(live.borrow()["can_send_photos"], false);
+        assert_eq!(live.borrow()["can_send_messages"], !changed);
+        assert_eq!(live.borrow()["until_date"], until);
+        assert!(f.app.store.get("react:-1001:42", 0)?.is_null());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn remove_reaction_targets_its_author_instead_of_the_replied_author() -> Result<()> {
+    let f = Fixture::new()?;
+    for (uid, body) in [(10, "/rdel"), (11, "/rdel 42"), (10, "/rdel 42")] {
+        f.app
+            .update(
+                &json!({"message":{"chat":chat_info(-1001),"message_id":24,"text":body,"date":100,
+        "from":{"id":uid},"reply_to_message":{"message_id":23,"from":{"id":55}}}}),
+                100,
+            )
+            .await?;
+    }
+    f.message(-1001, 10, 25, "/rdel 42").await?;
+    f.message(-1001, 10, 26, "/rdelall 42").await?;
+    assert_eq!(
+        f.requests("deleteMessageReaction"),
+        vec![json!({"chat_id":-1001,"message_id":23,"user_id":42})]
+    );
+    assert_eq!(
+        f.requests("deleteAllMessageReactions"),
+        vec![json!({"chat_id":-1001,"user_id":42})]
+    );
+    assert!(f.requests("restrictChatMember").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn admission_temporarily_disables_only_reactions_once_per_newcomer() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    let cfg = settings::defaults();
+    assert!(settings::change(&cfg, "reactionDelay", Some("29")).is_err());
+    let (cfg, _) = settings::change(&cfg, "reactionDelay", Some("15м")).unwrap();
+    assert_eq!(cfg["reactionDelay"], 900);
+    f.app.store.save(-1001, &cfg, 100)?;
+    f.join(-1001, 42, 1).await?;
+    f.join(-1001, 10, 2).await?;
+    f.join(-1002, 43, 1).await?;
+    let changes = f.requests("restrictChatMember");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["permissions"]["can_send_messages"], true);
+    assert_eq!(changes[0]["permissions"]["can_react_to_messages"], false);
+    Ok(())
+}

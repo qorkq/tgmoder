@@ -22,6 +22,10 @@ pub fn canonical(name: &str) -> &str {
         "разварн" | "анварн" | "снятьварн" => "unwarn",
         "варны" | "преды" | "предупреждения" => "warns",
         "делварн" | "дв" => "delwarn",
+        "рмут" | "мутреакций" => "rmute",
+        "рразмут" | "размутреакций" => "runmute",
+        "рдел" => "rdel",
+        "рделвсе" => "rdelall",
         "делбан" | "дбан" => "delban",
         "делмут" | "дмут" => "delmute",
         "делкик" | "дкик" => "delkick",
@@ -165,7 +169,7 @@ pub fn parse(input: &Value) -> Value {
     let (arg, rest) = first(args);
     let timed = matches!(
         name,
-        "ban" | "mute" | "delban" | "delmute" | "warn" | "delwarn"
+        "ban" | "mute" | "rmute" | "delban" | "delmute" | "warn" | "delwarn"
     );
     let id = !arg.is_empty() && arg.bytes().all(|c| c.is_ascii_digit());
     let by_reply = timed && input["hasReply"].as_bool() == Some(true);
@@ -196,7 +200,8 @@ pub fn allowed(input: &Value) -> Value {
         "reload" | "info" | "infopvt" | "ban" | "kick" | "unban" | "warn" | "unwarn" | "warns" => {
             admin || role == "moderator"
         }
-        "mute" | "unmute" => admin || matches!(role, "moderator" | "muter"),
+        "mute" | "unmute" | "rmute" | "runmute" => admin || matches!(role, "moderator" | "muter"),
+        "rdel" | "rdelall" => admin || matches!(role, "moderator" | "manager" | "cleaner"),
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
         "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "delban"
         | "delmute" | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin"

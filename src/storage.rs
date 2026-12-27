@@ -441,7 +441,7 @@ impl Store {
         tx.execute("DELETE FROM arrivals WHERE at<=?1-60", [now])?;
         tx.execute(
             "DELETE FROM state WHERE expires>0 AND expires<=?1
-            AND substr(key,1,7)!='repeat:' AND ((substr(key,1,8)!='captcha:' AND substr(key,1,10)!='users-job:') OR expires<=?1-86400)",
+            AND substr(key,1,7)!='repeat:' AND (substr(key,1,6)!='react:' OR expires<=?1-86400) AND ((substr(key,1,8)!='captcha:' AND substr(key,1,10)!='users-job:') OR expires<=?1-86400)",
             [now],
         )?;
         tx.commit()?;
