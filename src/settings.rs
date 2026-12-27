@@ -1768,7 +1768,7 @@ mod tests {
             Some("мут, mute, admin, жалоба, report"),
         )
         .unwrap();
-        assert_eq!(config["adminOnly"], json!(["mute", "report"]));
+        assert_eq!(config["adminOnly"], json!(["mute", "admin", "report"]));
     }
 
     fn chat() -> Value {

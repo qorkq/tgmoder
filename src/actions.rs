@@ -636,6 +636,8 @@ impl Context<'_> {
             && !matches!(
                 name,
                 "ban"
+                    | "admin"
+                    | "unadmin"
                     | "kick"
                     | "mute"
                     | "unban"
@@ -821,6 +823,7 @@ impl Context<'_> {
                     return Ok(true);
                 };
                 match name {
+                    "admin" | "unadmin" => self.admin_dialog(target.id, name == "unadmin").await?,
                     name if name == "role"
                         || tgmoderator::commands::role_shortcut(name).is_some() =>
                     {

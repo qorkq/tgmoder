@@ -65,7 +65,9 @@ pub fn canonical(name: &str) -> &str {
         "инфо" | "кто" => "info",
         "инфолс" => "infopvt",
         "админы" | "администраторы" | "модеры" => "staff",
-        "admin" | "админ" | "жалоба" | "репорт" => "report",
+        "жалоба" | "репорт" => "report",
+        "админ" | "promote" => "admin",
+        "снятьадмина" | "demote" => "unadmin",
         "я" | "профиль" => "me",
         "правила" => "rules",
         "ссылка" => "link",
@@ -251,7 +253,7 @@ pub fn allowed(input: &Value) -> Value {
     let admin = matches!(role, "owner" | "admin" | "cofounder");
     let permitted = match name {
         "start" | "help" | "cancel" | "rules" | "link" | "me" | "staff" | "geturl" | "pinned"
-        | "report" | "admin" | "fileid" | "translate" => true,
+        | "report" | "fileid" | "translate" => true,
         "reload" | "info" | "infopvt" | "ban" | "kick" | "unban" | "warn" | "unwarn" | "warns"
         | "multiban" | "multikick" | "multiunban" => admin || role == "moderator",
         "mute" | "unmute" | "rmute" | "runmute" | "multimute" | "multiunmute" => {
@@ -267,7 +269,7 @@ pub fn allowed(input: &Value) -> Value {
         "mutelist" => admin || matches!(role, "moderator" | "muter"),
         "banlist" => admin || role == "moderator",
         "ammoniti" | "top10" | "views" | "addviews" | "chatid" => admin,
-        "cofounder" | "uncofounder" => role == "owner",
+        "cofounder" | "uncofounder" | "admin" | "unadmin" => role == "owner",
         "whosettings" | "backup" => matches!(role, "owner" | "cofounder"),
         "restore" | "multisend" => admin,
         "lang" => admin,

@@ -2876,3 +2876,104 @@ async fn an_interrupted_delivery_is_never_replayed_after_a_restart() -> Result<(
     assert!(text(&f.requests("editMessageText")[0]["text"]).contains("❔ Не получено"));
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_owner_can_promote_with_explicit_rights_in_a_bound_private_dialog() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.track_target(20);
+    owner.borrow_mut()["status"] = json!("creator");
+    let bot = f.bot_admin();
+    bot.borrow_mut()["can_promote_members"] = json!(true);
+    f.message(-1001, 10, 1, "/admin 42").await?;
+    assert!(f.requests("promoteChatMember").is_empty());
+    assert!(f.app.store.get("promote:10:-1001", 0)?.is_null());
+    f.message(-1001, 20, 2, "/admin 42").await?;
+    let private = f
+        .requests("sendMessage")
+        .into_iter()
+        .find(|x| x["chat_id"] == 20)
+        .unwrap();
+    let delete = callback_for(&private, "▫️ Удалять сообщения");
+    let fake = delete.rsplit_once(':').unwrap().0;
+    f.click(20, 20, &format!("{fake}:yes")).await?;
+    f.click(20, 20, &format!("{fake}:r5")).await?;
+    f.click(-1001, 20, &delete).await?;
+    f.click(10, 10, &delete).await?;
+    assert!(f.requests("editMessageText").is_empty());
+    f.click(20, 20, &delete).await?;
+    let edited = f.requests("editMessageText").pop().unwrap();
+    f.click(20, 20, &delete).await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    f.click(20, 20, &callback_for(&edited, "Далее →")).await?;
+    let review = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&review["text"]).contains("Удалять сообщения"));
+    let yes = callback_for(&review, "✅ Подтвердить");
+    assert!(f.requests("promoteChatMember").is_empty());
+    f.click(20, 20, &yes).await?;
+    f.click(20, 20, &yes).await?;
+    let sent = f.requests("promoteChatMember");
+    assert_eq!(sent.len(), 1);
+    let params = &sent[0];
+    assert_eq!(params["user_id"], 42);
+    assert_eq!(params["chat_id"], -1001);
+    for (flag, value) in params
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, v)| v.is_boolean())
+    {
+        assert_eq!(
+            *value,
+            matches!(flag.as_str(), "can_manage_chat" | "can_delete_messages"),
+            "{flag}"
+        );
+    }
+    assert!(f.app.store.roles(-1001, 42)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn demotion_needs_an_editable_admin_and_rechecks_owner_bot_and_target_on_confirmation()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.track_target(20);
+    owner.borrow_mut()["status"] = json!("creator");
+    let bot = f.bot_admin();
+    bot.borrow_mut()["can_promote_members"] = json!(true);
+    let other = f.track_target(42);
+    other.borrow_mut()["status"] = json!("administrator");
+    assert!(f.message(-1001, 20, 1, "/unadmin 42").await.is_err());
+    other.borrow_mut()["can_be_edited"] = json!(true);
+    other.borrow_mut()["can_manage_chat"] = json!(true);
+    other.borrow_mut()["can_restrict_members"] = json!(true);
+    f.message(-1001, 20, 2, "/unadmin 42").await?;
+    let card = f
+        .requests("sendMessage")
+        .into_iter()
+        .find(|x| x["chat_id"] == 20)
+        .unwrap();
+    let yes = callback_for(&card, "Снять права");
+    other.borrow_mut()["can_restrict_members"] = json!(false);
+    f.click(20, 20, &yes).await?;
+    other.borrow_mut()["can_restrict_members"] = json!(true);
+    bot.borrow_mut()["can_promote_members"] = json!(false);
+    f.click(20, 20, &yes).await?;
+    bot.borrow_mut()["can_promote_members"] = json!(true);
+    owner.borrow_mut()["status"] = json!("administrator");
+    f.click(20, 20, &yes).await?;
+    assert!(f.requests("promoteChatMember").is_empty());
+    owner.borrow_mut()["status"] = json!("creator");
+    f.click(20, 20, &yes).await?;
+    let sent = f.requests("promoteChatMember");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["user_id"], 42);
+    assert!(
+        sent[0]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter(|v| v.is_boolean())
+            .all(|v| v == false)
+    );
+    Ok(())
+}

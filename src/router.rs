@@ -59,6 +59,8 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
         || matches!(
             text(&cmd["name"]),
             "mute"
+                | "admin"
+                | "unadmin"
                 | "rmute"
                 | "runmute"
                 | "rdel"
@@ -759,7 +761,10 @@ impl Context<'_> {
                 )
                 .await?;
             }
-            "report" | "admin" => self.report(cmd).await?,
+            "report" => self.report(cmd).await?,
+            "admin" if self.role != "owner" && text(&cmd["target"]).is_empty() => {
+                self.report(cmd).await?
+            }
             _ => {
                 if self.command(cmd).await? {
                     return Ok(true);

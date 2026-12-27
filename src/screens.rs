@@ -130,6 +130,7 @@ pub fn help(page: &str) -> Value {
 👮🏻 /reload обновляет список администраторов и их права.
 🕵🏻 /settings открывает настройки группы, /lang меняет язык.
 👑 /whosettings определяет, каким администраторам доступны настройки.
+👑 /admin и /unadmin меняют права администратора Telegram после подтверждения в личке владельца.
 👑 /backup отправляет в личку копию настроек, команд и волшебных стикеров. Перешлите её в группу для восстановления.
 🕵🏻 /silence 15м включает полную тишину, /unsilence возвращает переписку.
 🕵🏻 /protection 1ч усиливает проверку новичков, /unprotection завершает её досрочно.
@@ -156,6 +157,7 @@ pub fn help(page: &str) -> Value {
 👮🏻 /reload refreshes administrator permissions.
 🕵🏻 /settings opens group settings, /lang changes the language.
 👑 /whosettings controls which administrators manage settings.
+👑 /admin and /unadmin manage Telegram administrator rights after the owner confirms privately.
 👑 /backup sends your settings, commands and magic stickers privately. Forward the message to a group to restore them.
 🕵🏻 /silence 15m keeps the group quiet, /unsilence lets members post again.
 🕵🏻 /protection 1h enables temporary join protection, /unprotection ends it early.
