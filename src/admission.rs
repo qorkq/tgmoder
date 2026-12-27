@@ -5,6 +5,7 @@ use crate::challenges;
 use crate::templates;
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
+use tgmoderator::storage::AdmissionEvent as Metric;
 
 fn id(v: &Value) -> i64 {
     v["id"].as_i64().unwrap_or_default()
@@ -111,6 +112,14 @@ pub(crate) fn owns_challenge(live: &Value, state: &Value, group: i64, user: i64)
 }
 
 impl Context<'_> {
+    /// Counting is independent of the decision. A reporting problem may
+    /// never turn a valid Telegram answer into another approval or a ban.
+    pub(crate) fn admission_event(&self, event: Metric) {
+        if let Err(e) = self.store.record_admission(self.group(), self.now, event) {
+            eprintln!("Не удалось записать статистику проверок: {e}");
+        }
+    }
+
     fn admission_key(&self, name: &str) -> String {
         format!("{name}:{}:{}", id(self.chat), id(self.user))
     }
@@ -420,12 +429,21 @@ impl Context<'_> {
         } else {
             "declineChatJoinRequest"
         };
-        self.api
-            .call(
-                method,
-                json!({"chat_id":id(self.chat),"user_id":id(self.user)}),
-            )
-            .await?;
+        anyhow::ensure!(
+            self.api
+                .call(
+                    method,
+                    json!({"chat_id":id(self.chat),"user_id":id(self.user)}),
+                )
+                .await?
+                == true,
+            "Telegram не подтвердил решение по заявке."
+        );
+        self.admission_event(if approve {
+            Metric::Approved
+        } else {
+            Metric::Declined
+        });
         Ok(())
     }
 
@@ -495,15 +513,30 @@ impl Context<'_> {
         let key = self.admission_key("captcha");
         let previous = self.store.get(&key, 0)?;
         let query = request["query_id"].as_str().filter(|q| !q.is_empty());
-        let marker = query.map(|q| format!("guard-seen:{}:{}:{q}", self.group(), self.actor()));
+        // Classic updates have no native query identifier. Their issue
+        // date and temporary private chat identify a replay after a restart.
+        let issued = request["date"].as_i64().filter(|t| *t > 0);
+        let marker = query
+            .map(|q| format!("guard-seen:{}:{}:{q}", self.group(), self.actor()))
+            .or_else(|| {
+                issued.map(|t| {
+                    format!(
+                        "guard-seen:{}:{}:dm:{t}:{}",
+                        self.group(),
+                        self.actor(),
+                        request["user_chat_id"].as_i64().unwrap_or_default()
+                    )
+                })
+            });
         if let Some(seen) = marker.as_ref()
-            && (previous["query"].as_str() == query || self.store.get(seen, self.now)? == true)
+            && ((query.is_some() && previous["query"].as_str() == query)
+                || self.store.get(seen, self.now)? == true)
         {
             return Ok(());
         }
         // Ignore an older event before touching the live challenge or proof.
         // Query IDs identify duplicates, while dates distinguish separate joins.
-        if let Some(sent) = request["date"].as_i64().filter(|t| *t > 0) {
+        if let Some(sent) = issued {
             let dated = self.admission_key("request-date");
             if self
                 .store
@@ -518,8 +551,30 @@ impl Context<'_> {
         }
         let age = crate::join_deadline::age(request, self.now);
         let expired = query.is_some() && age >= 10;
-        if expired && previous["request"] == false {
-            // A delayed request cannot cancel a captcha issued after joining.
+        self.admission_event(if query.is_some() {
+            Metric::Native
+        } else {
+            Metric::Ordinary
+        });
+        if expired {
+            self.admission_event(Metric::Late);
+        }
+        // An older request may be delivered after the service message. It
+        // must not replace the challenge of someone already in this group.
+        if previous["request"] == false
+            && (expired
+                || issued
+                    .zip(previous["started"].as_i64())
+                    .is_some_and(|(date, started)| date <= started))
+        {
+            if !expired && let Some(query) = query {
+                crate::join_deadline::Window::new(request, self.now)
+                    .answer(self, query, "queue")
+                    .await?;
+            }
+            if let Some(seen) = marker {
+                self.store.put(&seen, &json!(true), self.now + 86400)?;
+            }
             return Ok(());
         }
         // Invalidate the previous ticket synchronously. Deleting its Telegram
@@ -537,10 +592,17 @@ impl Context<'_> {
         } else {
             self.process_request(request, query).await
         };
+        if result.is_err() {
+            self.admission_event(Metric::Error);
+        }
         if let Some(seen) = marker
             && result.is_ok()
         {
-            self.store.put(&seen, &json!(true), self.now + 600)?;
+            self.store.put(
+                &seen,
+                &json!(true),
+                self.now + if query.is_some() { 600 } else { 86400 },
+            )?;
         }
         if previous.is_object() {
             self.remove_prompt(&previous).await;
@@ -603,6 +665,7 @@ impl Context<'_> {
         }
         match mode {
             Request::Queue => {
+                self.admission_event(Metric::Queued);
                 self.greet_applicant(target, false).await;
                 Ok(())
             }
@@ -619,6 +682,7 @@ impl Context<'_> {
                 if remaining < 15 {
                     // The temporary chat can no longer host a complete check.
                     // Do not approve, decline, or start a penalty timer.
+                    self.admission_event(Metric::Late);
                     return Ok(());
                 }
                 self.greet_applicant(target, false).await;
@@ -786,6 +850,7 @@ impl Context<'_> {
                 // private-chat lifetime. Do not punish an impossible challenge.
                 self.remove_prompt(&json!({"target":target,"message_id":mid,"extra":extra}))
                     .await;
+                self.admission_event(Metric::Late);
                 return Ok(());
             }
         }
@@ -793,7 +858,7 @@ impl Context<'_> {
         let until = deadline + 90;
         let target = message["chat"]["id"].as_i64().unwrap_or(target);
         let state = json!({
-            "chat":self.chat,"user":self.user,"nonce":nonce,"target":target,"message_id":mid,
+            "chat":self.chat,"user":self.user,"nonce":nonce,"target":target,"message_id":mid,"started":sent,
             "correct":correct,"n":choices.len(),"until":until,"expires":deadline,"manual":manual,
             "request":request,"web":web,"mode":mode,"extra":extra,"guard":guard,
             "thenCaptcha":rules_first && self.config["guardCaptcha"]==true,
@@ -838,6 +903,13 @@ impl Context<'_> {
                 self.remove_prompt(&state).await;
                 return Err(e);
             }
+        }
+        if previous.is_none() {
+            self.admission_event(if request {
+                Metric::Private
+            } else {
+                Metric::Group
+            });
         }
         Ok(())
     }
@@ -923,7 +995,17 @@ impl Context<'_> {
         } else {
             self.challenge_failure(challenge).await?;
         }
-        self.remove_prompt(challenge).await;
+        if self
+            .store
+            .remove_state(&self.admission_key("captcha"), challenge)?
+        {
+            self.admission_event(match challenge["answering"].as_bool() {
+                Some(true) => Metric::Interrupted,
+                Some(false) => Metric::Wrong,
+                None => Metric::Expired,
+            });
+            self.remove_prompt(challenge).await;
+        }
         Ok(())
     }
 
@@ -992,6 +1074,7 @@ impl Context<'_> {
         }
         let outcome = self.complete_challenge(&claimed, correct).await;
         if outcome.is_err() {
+            self.admission_event(Metric::Error);
             if correct {
                 self.store.replace_state(&key, &claimed, state, until)?;
             } else {
@@ -1008,7 +1091,9 @@ impl Context<'_> {
                     .replace_state(&key, &claimed, &failed, self.now + wait)?;
             }
         } else {
-            self.store.remove_state(&key, &claimed)?;
+            if self.store.remove_state(&key, &claimed)? && !correct {
+                self.admission_event(Metric::Wrong);
+            }
             self.remove_prompt(state).await;
         }
         outcome
@@ -1067,6 +1152,10 @@ impl Context<'_> {
                     self.store.remove_state(&key, &proof)?;
                     return Err(e);
                 }
+                if state["query"].is_null() {
+                    self.admission_event(Metric::Queued);
+                }
+                self.admission_event(Metric::Passed);
                 self.event(
                     crate::audit::Event::Admission,
                     &format!(
@@ -1111,6 +1200,7 @@ impl Context<'_> {
                 self.store.remove_state(&key, &proof)?;
                 return Err(e);
             }
+            self.admission_event(Metric::Passed);
             self.event(
                 crate::audit::Event::Admission,
                 &format!("✅ Заявка одобрена после проверки · {}", self.actor()),
@@ -1128,6 +1218,7 @@ impl Context<'_> {
                 "chat_id":self.group(),"user_id":self.actor(),"permissions":permissions(true),
                 "use_independent_chat_permissions":true
             })).await?;
+            self.admission_event(Metric::Passed);
             // A failed greeting must never make the solved challenge reusable.
             let group = Context {
                 chat: &state["chat"],

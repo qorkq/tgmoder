@@ -104,9 +104,11 @@ impl App {
             let ctx = self.context(chat, &challenge["user"], &Value::Null, &config, "user", now);
             match ctx.expire(&challenge).await {
                 Ok(()) => {
+                    // Also discard malformed legacy jobs which have no nonce.
                     self.store.remove_state(&key, &challenge)?;
                 }
                 Err(e) => {
+                    ctx.admission_event(tgmoderator::storage::AdmissionEvent::Error);
                     eprintln!("Не удалось завершить проверку: {e}");
                     if now - num(&challenge["expires"]) >= 240 {
                         self.store.remove_state(&key, &challenge)?;

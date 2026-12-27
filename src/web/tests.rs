@@ -184,6 +184,15 @@ async fn native_guard_approval_requires_signed_identity_bound_to_the_actual_quer
             410
         );
         assert_eq!(guard.results(), vec!["approve"]);
+        use tgmoderator::storage::AdmissionEvent::*;
+        let stats = guard
+            .app
+            .store
+            .admission_stats(GROUP, Utc::now().timestamp(), 7)?;
+        assert_eq!(stats.count(Web), 1);
+        assert_eq!(stats.count(Passed), 1);
+        assert_eq!(stats.count(Approved), 1);
+        assert_eq!(stats.count(Wrong), 0);
         assert!(guard.app.store.get("captcha:-1001:42", 0)?.is_null());
         Ok::<(), anyhow::Error>(())
     };

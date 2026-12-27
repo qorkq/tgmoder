@@ -8,6 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "admission_state.rs"]
 mod admission_state;
+#[path = "admission_stats.rs"]
+mod admission_stats;
+pub use admission_stats::{AdmissionEvent, AdmissionStats};
 #[path = "history.rs"]
 mod history;
 #[path = "list_storage.rs"]
@@ -103,6 +106,11 @@ CREATE TABLE IF NOT EXISTS deletion_queue (
 CREATE INDEX IF NOT EXISTS deletion_history ON deletion_queue(chat, sent, message_id);
 CREATE INDEX IF NOT EXISTS deletion_expiry ON deletion_queue(sent);
 CREATE INDEX IF NOT EXISTS deletion_timer ON deletion_queue(due) WHERE due > 0;
+CREATE TABLE IF NOT EXISTS admission_daily (
+    chat INTEGER NOT NULL, day INTEGER NOT NULL, kind INTEGER NOT NULL,
+    total INTEGER NOT NULL, latest INTEGER NOT NULL, PRIMARY KEY(chat,day,kind)
+);
+CREATE INDEX IF NOT EXISTS admission_day ON admission_daily(day);
 CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY, value TEXT NOT NULL, expires INTEGER NOT NULL
 );
@@ -564,6 +572,10 @@ impl Store {
         tx.execute(
             "UPDATE deny_lists SET code=NULL,valid_until=0 WHERE valid_until>0 AND valid_until<=?1",
             [now],
+        )?;
+        tx.execute(
+            "DELETE FROM admission_daily WHERE day<=?1-30",
+            [now.div_euclid(86400)],
         )?;
         tx.execute(
             "DELETE FROM population WHERE day<=?1-30",

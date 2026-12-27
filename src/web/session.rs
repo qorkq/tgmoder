@@ -8,6 +8,7 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use tgmoderator::storage::AdmissionEvent as Metric;
 
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
@@ -247,6 +248,11 @@ impl Context<'_> {
                 == true,
             "Telegram не подтвердил решение по заявке."
         );
+        self.admission_event(match result {
+            "approve" => Metric::Approved,
+            "decline" => Metric::Declined,
+            _ => Metric::Queued,
+        });
         Ok(())
     }
 
@@ -309,11 +315,13 @@ impl Context<'_> {
         )
         .await;
         if !matches!(sent, Ok(Ok(Value::Bool(true)))) {
+            self.admission_event(Metric::Error);
             self.store.remove_state(&key, &state)?;
             forget(self, &state)?;
             window.answer(self, query, "queue").await?;
             return Ok(true);
         }
+        self.admission_event(Metric::Web);
         Ok(true)
     }
 }

@@ -595,7 +595,9 @@ impl App {
                 } else if let Some(page) = crate::group_modes::render(group, &config, key, now) {
                     page
                 } else if key == "guard_diagnostics" {
-                    self.guard_health(group, &config).await?
+                    self.guard_health(group, &config, now).await?
+                } else if let Some(period) = key.strip_prefix("guard_stats.") {
+                    self.guard_stats(group, now, period.parse()?)?
                 } else if matches!(key, "guard_preview" | "cap_preview") {
                     crate::admission_menu::preview(&chat, user, &config, key == "guard_preview")
                 } else if key == "warning_list"

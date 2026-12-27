@@ -376,6 +376,7 @@ impl Menu<'_> {
         rows.push(vec![
             self.go("guard_diagnostics", "🛠 Проверить подключение"),
         ]);
+        rows.push(vec![self.go("guard_stats.7", "📊 Статистика проверок")]);
         rows.push(self.back("main"));
         page(&body, rows)
     }

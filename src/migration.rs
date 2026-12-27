@@ -122,6 +122,9 @@ fn people(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
 
 fn stats(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
     for sql in [
+        "INSERT INTO admission_daily(chat,day,kind,total,latest)
+            SELECT ?2,day,kind,total,latest FROM admission_daily WHERE chat=?1
+            ON CONFLICT(chat,day,kind) DO UPDATE SET total=admission_daily.total+excluded.total,latest=max(admission_daily.latest,excluded.latest)",
         "INSERT INTO member_days(chat,day,member,messages)
             SELECT ?2,day,member,messages FROM member_days WHERE chat=?1
             ON CONFLICT(chat,day,member) DO UPDATE SET messages=member_days.messages+excluded.messages",
@@ -135,6 +138,7 @@ fn stats(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
     ] { tx.execute(sql,[old,new])?; }
     for table in [
         "activity",
+        "admission_daily",
         "member_days",
         "population",
         "messages",

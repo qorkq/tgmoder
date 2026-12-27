@@ -1016,6 +1016,12 @@ async fn rules_refusal_and_expiration_never_approve_a_pending_join() -> Result<(
             .await?;
         assert_eq!(f.requests("banChatMember").len(), 1);
         assert_eq!(f.requests("restrictChatMember").len(), 1);
+        use tgmoderator::storage::AdmissionEvent::*;
+        let stats = f.app.store.admission_stats(-1001, 116, 1)?;
+        assert_eq!(stats.count(Group), 1);
+        assert_eq!(stats.count(Wrong), i64::from(refuse));
+        assert_eq!(stats.count(Expired), i64::from(!refuse));
+        assert_eq!(stats.count(Passed), 0);
     }
     Ok(())
 }
@@ -5204,6 +5210,12 @@ async fn late_queries_cannot_approve_or_replace_the_current_challenge() -> Resul
     assert_eq!(f.requests("answerChatJoinRequestQuery").len(), 2);
     assert_eq!(f.requests("sendMessage").len(), 1);
     assert_eq!(f.requests("deleteMessage").len(), 1);
+    use tgmoderator::storage::AdmissionEvent::*;
+    let stats = f.app.store.admission_stats(-1001, 116, 7)?;
+    assert_eq!(stats.count(Native), 3);
+    assert_eq!(stats.count(Private), 1);
+    assert_eq!(stats.count(Late), 1);
+    assert_eq!(stats.count(Queued), 2);
     assert!(f.requests("approveChatJoinRequest").is_empty());
     assert!(f.requests("declineChatJoinRequest").is_empty());
     Ok(())
@@ -5724,5 +5736,130 @@ async fn staff_lists_channels_without_linking_or_counting_them_as_people() -> Re
         && text(&m["text"]).contains("Новости <три> (-882)")
         && text(&m["text"]).contains("UTC")));
     assert!(!f.app.store.list(-1001)?.iter().any(|u| num(&u["id"]) < 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn replayed_classic_request_preserves_buttons_and_two_steps_count_once() -> Result<()> {
+    use tgmoderator::storage::AdmissionEvent::*;
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"botGuard":true,"guardRules":true,"guardCaptcha":true,
+        "guardMode":"math","rules":"Без рекламы","approval":"auto"}),
+        98,
+    )?;
+    let req = json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"user_chat_id":42000,"date":99}});
+    f.app.update(&req, 100).await?;
+    let first = f.app.store.get("captcha:-1001:42", 100)?;
+    let count = f.requests("sendMessage").len();
+    f.app.update(&req, 100).await?;
+    assert_eq!(f.requests("sendMessage").len(), count);
+    assert_eq!(f.app.store.get("captcha:-1001:42", 100)?, first);
+    let valid =
+        |state: &Value| format!("c:-1001:42:{}:{}", text(&state["nonce"]), state["correct"]);
+    assert_eq!(first["mode"], "rules");
+    f.click(42000, 42, &valid(&first)).await?;
+    let second = f.app.store.get("captcha:-1001:42", 100)?;
+    assert_eq!(second["mode"], "math");
+    f.app.update(&req, 101).await?;
+    assert_eq!(f.app.store.get("captcha:-1001:42", 101)?, second);
+    assert_eq!(f.app.store.admission_stats(-1001, 101, 1)?.count(Passed), 0);
+    f.click(42000, 42, &valid(&second)).await?;
+    f.click(42000, 42, &valid(&second)).await?;
+    f.app.update(&req, 102).await?;
+    assert_eq!(f.requests("approveChatJoinRequest").len(), 1);
+    let totals = f.app.store.admission_stats(-1001, 102, 7)?;
+    for item in [Ordinary, Private, Passed, Approved] {
+        assert_eq!(totals.count(item), 1, "{item:?}");
+    }
+    for item in [Native, Wrong, Web, Expired, Declined, Queued, Error] {
+        assert_eq!(totals.count(item), 0, "{item:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn guard_diagnostics_distinguish_ability_from_delivery_and_require_current_access()
+-> Result<()> {
+    use tgmoderator::storage::AdmissionEvent::*;
+    let mut f = Fixture::new()?;
+    f.bot_admin();
+    f.app.bot["supports_join_request_queries"] = json!(true);
+    f.click(10, 10, "s:-1001:guard_diagnostics").await?;
+    let empty = f.requests("editMessageText").pop().unwrap();
+    let body = text(&empty["text"]);
+    assert!(
+        body.contains("✅ Бот поддерживает запросы стража") && body.contains("не получал заявок"),
+        "{body}"
+    );
+    let mut req = json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"user_chat_id":42000,"date":95}});
+    f.app.update(&req, 99).await?;
+    f.click(10, 10, "s:-1001:guard_diagnostics").await?;
+    let ordinary = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&ordinary["text"]).contains("Последняя обычная заявка"));
+    req["chat_join_request"]["query_id"] = json!("private-identifier");
+    req["chat_join_request"]["date"] = json!(100);
+    f.app.update(&req, 100).await?;
+    f.app.update(&req, 100).await?;
+    f.click(10, 10, "s:-1001:guard_diagnostics").await?;
+    let native = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&native["text"]).contains("Последний запрос стражу получен"));
+    f.click(10, 10, &callback_for(&native, "📊 Статистика проверок"))
+        .await?;
+    let stats = f.requests("editMessageText").pop().unwrap();
+    let body = text(&stats["text"]);
+    for line in [
+        "Запросы стражу — 1",
+        "Обычные заявки — 1",
+        "Оставлено администраторам — 2",
+    ] {
+        assert!(body.contains(line), "{body}");
+    }
+    for secret in ["42000", "private-identifier", "user?id="] {
+        assert!(!body.contains(secret));
+    }
+    assert_eq!(
+        f.app.store.admission_stats(-1001, 100, 30)?.count(Native),
+        1
+    );
+    f.click(10, 10, &callback_for(&stats, "30 дней")).await?;
+    assert!(text(&f.requests("editMessageText").last().unwrap()["text"]).contains("за 30 дней"));
+    let n = f.requests("editMessageText").len();
+    f.click(10, 10, "s:-1001:guard_stats.31").await?;
+    f.admin.set(false);
+    f.click(10, 10, &callback_for(&stats, "Сегодня")).await?;
+    assert_eq!(f.requests("editMessageText").len(), n);
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn late_delivery_of_a_join_request_never_displaces_a_group_captcha() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.app.store.save(
+        -1001,
+        &json!({"captcha":true,"captchaMode":"button","checkJoin":false,"approval":"decline"}),
+        100,
+    )?;
+    f.join(-1001, 42, 19).await?;
+    let key = "captcha:-1001:42";
+    let active = f.app.store.get(key, 100)?;
+    assert_eq!(active["request"], false);
+    let mut req = json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"user_chat_id":42000,"date":99}});
+    f.app.update(&req, 101).await?;
+    req["chat_join_request"]["query_id"] = json!("delayed");
+    f.app.update(&req, 101).await?;
+    assert_eq!(
+        f.requests("answerChatJoinRequestQuery"),
+        [json!({"chat_join_request_query_id":"delayed","result":"queue"})]
+    );
+    assert!(f.requests("declineChatJoinRequest").is_empty());
+    assert_eq!(f.app.store.get(key, 101)?, active);
+    assert!(f.requests("deleteMessage").is_empty());
     Ok(())
 }
