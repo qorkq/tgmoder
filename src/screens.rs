@@ -187,6 +187,7 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
 🕵🏻 /delall и /delallgo отмечают начало и конец диапазона сообщений.
 🕵🏻 /purge удаляет сообщения с выбранного до команды. Для последних 20 сообщений используйте <code>/multidel 20</code>.
 ◻️ /me отправляет ваши данные и сведения о группе в личный чат.
+🕵🏻 /multisend в личном чате публикует сообщение в выбранных группах после подтверждения.
 🕵🏻 /send публикует HTML от имени бота. Пример — <code>/send &lt;b&gt;Привет, мир!&lt;/b&gt;</code>
 🕵🏻 /intervention передаёт запрос в группу персонала, если её подключил администратор.
 🕵🏻 /personal создаёт команду, /reply — ответ на фразу. Пример — <code>/personal faq = Помощь для {MENTION}</code>.
@@ -210,6 +211,7 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
 /delall and /delallgo mark the start and end of a range.
 Reply with /purge to clear messages from that point, or use <code>/multidel 20</code> for the most recent 20.
 /me sends your member and group details privately.
+Send /multisend privately to publish a message to selected groups after confirmation.
 /send posts formatted HTML as the bot, e.g. <code>/send &lt;b&gt;Hello!&lt;/b&gt;</code>
 /intervention calls for help in the configured staff chat.
 /fileid shows the ID of the sticker or GIF you replied to.

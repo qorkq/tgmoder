@@ -2740,3 +2740,139 @@ async fn backup_revocation_replacement_demotion_and_destination_changes_invalida
     assert!(f.app.store.get(&format!("backup:{code}"), 100)?.is_null());
     Ok(())
 }
+
+impl Fixture {
+    fn publication_groups(&mut self, groups: &[i64]) -> Result<()> {
+        self.bot_admin();
+        let base = self.app.api.mock.take().unwrap();
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let mut out = base(method, body)?;
+            if method == "copyMessage" {
+                out = json!({"message_id":77});
+            } else if method == "getChat" {
+                out["title"] = json!(format!("Чат {}", body["chat_id"]));
+            }
+            Ok(out)
+        }));
+        for &g in groups {
+            self.app.store.remember_group(g, 10)?;
+        }
+        Ok(())
+    }
+
+    async fn publish_button(&self, label: &str) -> Result<Value> {
+        let last = self
+            .calls
+            .borrow()
+            .iter()
+            .rev()
+            .find(|(method, b)| {
+                matches!(method.as_str(), "editMessageText" | "sendMessage")
+                    && b["reply_markup"]["inline_keyboard"].is_array()
+            })
+            .unwrap()
+            .1
+            .clone();
+        let data = callback_for(&last, label);
+        self.click(10, 10, &data).await?;
+        Ok(self.requests("editMessageText").pop().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn multisend_freezes_a_private_preview_and_rechecks_each_group_before_publication()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    f.publication_groups(&[-1001, -2002, -3003])?;
+    f.app.store.save(-1001, &json!({"defaultTopic":29}), 100)?;
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":2,"date":100,
+        "text":"/multisend 🔔 Собрание","entities":[{"type":"bold","offset":14,"length":8}]}}),
+            100,
+        )
+        .await?;
+    let sent = f.requests("sendMessage");
+    assert_eq!(sent[0]["text"], "🔔 Собрание");
+    assert_eq!(sent[0]["entities"][0]["offset"], 3);
+    let stale = callback_for(&sent[1], "▫️ Чат -1001");
+    f.click(11, 11, &stale).await?;
+    f.click(-1001, 10, &stale).await?;
+    assert!(f.requests("editMessageText").is_empty());
+    let first = f.publish_button("▫️ Чат -1001").await?;
+    f.click(10, 10, &stale).await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    assert!(!callback_for(&first, "✅ Чат -1001").is_empty());
+    f.publish_button("▫️ Чат -2002").await?;
+    f.publish_button("🔔 Со звуком").await?;
+    let review = f.publish_button("Далее →").await?;
+    let body = text(&review["text"]);
+    assert!(body.contains("-1001") && body.contains("-2002") && !body.contains("-3003"));
+    assert!(f.requests("copyMessage").is_empty());
+    f.publish_button("✅ Опубликовать").await?;
+    f.click(10, 10, &callback_for(&review, "✅ Опубликовать"))
+        .await?;
+    f.app.store.cleanup(101)?;
+    f.app.post_step(101).await?;
+    f.admin.set(false);
+    f.app.post_step(102).await?;
+    f.app.post_step(103).await?;
+    assert_eq!(
+        f.requests("copyMessage"),
+        vec![json!({"chat_id":-1001,"message_thread_id":29,
+       "from_chat_id":10,"message_id":88,"disable_notification":true})]
+    );
+    let done = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&done["text"]).contains("нет доступа"));
+    assert!(f.app.store.get("multisend-job:10", 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_photo_can_be_selected_across_pages_and_stopped_after_one_delivery() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.publication_groups(&[-1, -2, -3, -4, -5, -6, -7])?;
+    f.message(10, 10, 1, "/multisend").await?;
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":3,"date":100,
+        "photo":[{"file_id":"example"}],"caption":"Фото"}}),
+            100,
+        )
+        .await?;
+    let copies = f.requests("copyMessage");
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0]["chat_id"], 10);
+    f.publish_button("▫️ Чат -7").await?;
+    f.publish_button("›").await?;
+    f.publish_button("▫️ Чат -1").await?;
+    f.publish_button("Далее →").await?;
+    let run = f.publish_button("✅ Опубликовать").await?;
+    let stop = callback_for(&run, "⏹ Остановить");
+    f.app.post_step(101).await?;
+    f.click(10, 10, &stop).await?;
+    f.app.post_step(103).await?;
+    let copies = f.requests("copyMessage");
+    assert_eq!(copies.len(), 2);
+    assert_eq!(copies[1]["message_id"], 77);
+    assert_eq!(copies[1]["chat_id"], -7);
+    assert!(f.app.store.get("multisend-job:10", 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_interrupted_delivery_is_never_replayed_after_a_restart() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.publication_groups(&[-1001, -2002])?;
+    let key = "multisend-job:10";
+    let job = json!({"actor":10,"source":77,"panel":88,"stage":"run","deadline":600,"nonce":"example",
+        "results":["❔"],"selected":[{"id":-1001,"title":"первая"},{"id":-2002,"title":"вторая"}]});
+    f.app.store.put(key, &job, 160)?;
+    f.app.post_step(159).await?;
+    assert!(f.requests("copyMessage").is_empty());
+    f.app.post_step(160).await?;
+    assert_eq!(f.requests("copyMessage").len(), 1);
+    assert_eq!(f.requests("copyMessage")[0]["chat_id"], -2002);
+    assert!(text(&f.requests("editMessageText")[0]["text"]).contains("❔ Не получено"));
+    Ok(())
+}

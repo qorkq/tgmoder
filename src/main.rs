@@ -20,6 +20,7 @@ mod mentions;
 mod menu;
 mod moderation;
 mod multi;
+mod multisend;
 mod mute;
 mod panel;
 mod permissions;

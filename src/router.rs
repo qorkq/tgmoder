@@ -383,7 +383,7 @@ impl App {
         }
         if id > 0 && id == uid && chat["type"] == "private" && !by_channel {
             self.store.put(&format!("private:{uid}"), &json!(true), 0)?;
-            if self.selected_group(m, now).await? {
+            if self.selected_group(m, now).await? || self.private_post(m, now).await? {
                 return Ok(());
             }
         }
@@ -493,7 +493,16 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if name == "backup" {
+        let handled = if name == "multisend" {
+            if admin(&role) {
+                ctx.send(
+                    "Для публикации в нескольких группах отправьте /multisend в личный чат бота.",
+                    json!({}),
+                )
+                .await?;
+            }
+            true
+        } else if name == "backup" {
             self.create_backup(&ctx).await?;
             true
         } else if name == "restore" {
@@ -567,6 +576,9 @@ fn public_error(error: &anyhow::Error) -> String {
         "Участник ",
         "Настройки ",
         "Копия недоступна",
+        "Пришлите одно ",
+        "Публикация уже ",
+        "Выберите не более ",
         "Настройка доступна ",
         "Для защиты нужна ",
         "Для отключения режима ",

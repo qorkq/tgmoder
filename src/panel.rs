@@ -324,6 +324,9 @@ impl App {
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
         );
+        if data.starts_with("post:") {
+            return self.post_callback(q, now).await;
+        }
         if data.starts_with("savecfg:") {
             return self.backup_callback(q, now).await;
         }

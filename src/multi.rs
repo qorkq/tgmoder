@@ -444,8 +444,13 @@ impl App {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tick.tick().await;
-            if let Err(error) = self.multi_step(chrono::Utc::now().timestamp()).await {
+            let now = chrono::Utc::now().timestamp();
+            let (moderation, publication) = tokio::join!(self.multi_step(now), self.post_step(now));
+            if let Err(error) = moderation {
                 eprintln!("Групповая команда: {error}");
+            }
+            if let Err(error) = publication {
+                eprintln!("Публикация в группах: {error}");
             }
         }
     }
