@@ -6,6 +6,7 @@ mod cleanup;
 mod mentions;
 mod menu;
 mod panel;
+mod repeat;
 mod reports;
 mod router;
 mod templates;
@@ -52,26 +53,15 @@ impl App {
                 }
             }
         }
-        for (chat, content) in self.store.due_repeats(now)? {
-            let cfg = self.config(chat)?;
-            if let Err(e) = templates::send(
-                &self.api,
-                chat,
-                &cfg,
-                "repeatText",
-                &content,
-                "all",
-                cfg["defaultTopic"].as_i64(),
-            )
-            .await
-            {
-                eprintln!("Публикация: {e}");
-            }
-        }
+        self.sweep_repeats(now).await?;
         Ok(())
     }
 
     async fn poll(&self) -> Result<()> {
+        let now = Utc::now().timestamp();
+        for chat in self.store.configured_chats()? {
+            self.schedule_repeats(chat, &self.config(chat)?, now)?;
+        }
         let mut tick = time::interval(Duration::from_secs(2));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last_cleanup = 0;

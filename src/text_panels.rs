@@ -4,11 +4,22 @@ use super::{button, escape, screen};
 use serde_json::Value;
 
 fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
+    let repeat_parent = key
+        .strip_prefix("repeatText")
+        .and_then(|suffix| {
+            if suffix.is_empty() {
+                Some(1)
+            } else {
+                suffix.parse::<u8>().ok()
+            }
+        })
+        .filter(|n| (1..=10).contains(n))
+        .map(|n| format!("repeat_{n}"));
     let (title, parent) = match key {
         "rules" => ("📜 Правила", "rules"),
         "welcome" => ("💬 Приветствие", "welcome"),
         "goodbye" => ("👋🏻 Прощание", "goodbye"),
-        "repeatText" => ("🕑 Повторяющиеся сообщения", "repeat"),
+        _ if repeat_parent.is_some() => ("🕑 Повторяющиеся сообщения", repeat_parent.as_deref()?),
         "commentText" => ("🪧 Первый комментарий", "comment"),
         _ => return None,
     };
@@ -43,7 +54,7 @@ fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
 }
 
 pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
-    if config["lang"] == "en" {
+    if config["lang"] == "en" && !page.starts_with("edit_repeatText") {
         return None;
     }
     if let Some(key) = page.strip_prefix("edit_") {
@@ -239,7 +250,7 @@ mod tests {
             }
             assert_eq!(rows[3][0]["callback_data"], format!("v:-123:{key}.all"));
             let parent = match key {
-                "repeatText" => "repeat",
+                "repeatText" => "repeat_1",
                 "commentText" => "comment",
                 _ => key,
             };

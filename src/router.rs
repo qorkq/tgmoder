@@ -327,6 +327,7 @@ impl App {
         }
         if name.is_empty() {
             if !edited && !by_channel {
+                self.repeat_message(id, &config, now)?;
                 ctx.notify_mentions().await;
             }
             if !edited

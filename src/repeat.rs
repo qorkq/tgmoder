@@ -1,0 +1,522 @@
+//! Independent recurring posts. A slot keeps its identity when another is removed.
+use crate::{
+    app::{App, num, text},
+    templates,
+};
+use anyhow::Result;
+use serde_json::{Value, json};
+
+const SLOTS: std::ops::RangeInclusive<usize> = 1..=10;
+
+fn slot(s: &str) -> Option<usize> {
+    s.parse::<usize>()
+        .ok()
+        .filter(|n| SLOTS.contains(n) && s == n.to_string())
+}
+
+fn field(n: usize) -> String {
+    if n == 1 {
+        "repeatText".into()
+    } else {
+        format!("repeatText{n}")
+    }
+}
+
+pub fn is_text_key(key: &str) -> bool {
+    key == "repeatText"
+        || key
+            .strip_prefix("repeatText")
+            .and_then(slot)
+            .is_some_and(|n| n > 1)
+}
+
+pub fn handles(key: &str) -> bool {
+    is_text_key(key)
+        || key == "repeatAdd"
+        || [
+            "repeatEnabled",
+            "repeatMode",
+            "repeatInterval",
+            "repeatRemove",
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+}
+
+pub fn prompt(key: &str) -> Option<String> {
+    if is_text_key(key) {
+        Some(
+            "Пришлите текст сообщения. Чтобы убрать текст, отправьте «-». Для отмены — /cancel."
+                .into(),
+        )
+    } else {
+        key.strip_prefix("repeatInterval").and_then(slot).map(|_| "Пришлите целое число в выбранных единицах. Допустимо до 43 200 минут, 720 часов или 100 000 сообщений. Для отмены — /cancel.".into())
+    }
+}
+
+fn content(cfg: &Value, n: usize) -> bool {
+    let key = field(n);
+    !text(&cfg[&key]).trim().is_empty()
+        || !text(&cfg["attachments"][&key]["file_id"]).trim().is_empty()
+        || cfg["buttons"][&key]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+}
+
+fn exists(cfg: &Value, n: usize) -> bool {
+    cfg[format!("repeatEnabled{n}")].is_boolean() || content(cfg, n)
+}
+
+fn active(cfg: &Value, n: usize) -> bool {
+    content(cfg, n) && cfg[format!("repeatEnabled{n}")].as_bool().unwrap_or(n == 1)
+}
+
+fn mode(cfg: &Value, n: usize) -> &'static str {
+    match text(&cfg[format!("repeatMode{n}")]) {
+        "hours" => "hours",
+        "messages" => "messages",
+        _ => "minutes",
+    }
+}
+
+fn maximum(unit: &str) -> i64 {
+    match unit {
+        "hours" => 720,
+        "messages" => 100_000,
+        _ => 43_200,
+    }
+}
+
+fn interval(cfg: &Value, n: usize) -> i64 {
+    cfg[format!("repeatInterval{n}")]
+        .as_i64()
+        .or_else(|| (n == 1).then(|| cfg["repeatMinutes"].as_i64()).flatten())
+        .unwrap_or(60)
+        .clamp(1, maximum(mode(cfg, n)))
+}
+
+fn clear(cfg: &mut Value, n: usize) {
+    let key = field(n);
+    for map in ["attachments", "buttons"] {
+        if let Some(values) = cfg[map].as_object_mut() {
+            values.remove(&key);
+        }
+    }
+    if let Some(map) = cfg.as_object_mut() {
+        for prefix in ["repeatEnabled", "repeatInterval", "repeatMode"] {
+            map.remove(&format!("{prefix}{n}"));
+        }
+        map.remove(&key);
+    }
+    if n == 1 {
+        cfg["repeatText"] = json!("");
+        cfg["repeatMinutes"] = json!(60);
+    }
+}
+
+pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    let mut cfg = config.clone();
+    let stale = "Откройте список сообщений заново.";
+    if key == "repeatAdd" && value.is_none() {
+        let n = SLOTS
+            .into_iter()
+            .find(|&i| !exists(&cfg, i))
+            .ok_or("Можно добавить до 10 сообщений.")?;
+        clear(&mut cfg, n);
+        cfg[format!("repeatEnabled{n}")] = json!(false);
+        return Ok((cfg, format!("repeat_{n}")));
+    }
+    if is_text_key(key) {
+        let n = if key == "repeatText" {
+            1
+        } else {
+            slot(&key["repeatText".len()..]).ok_or(stale)?
+        };
+        let input = value.ok_or(stale)?.trim();
+        if input.is_empty() || input.encode_utf16().count() > 4096 {
+            return Err("Пришлите текст длиной от 1 до 4096 символов.".into());
+        }
+        if !exists(config, n) && n != 1 {
+            return Err(stale.into());
+        }
+        cfg[key] = json!(if input == "-" { "" } else { input });
+        if !content(&cfg, n) {
+            cfg[format!("repeatEnabled{n}")] = json!(false);
+        }
+        return Ok((cfg, format!("edit_{key}")));
+    }
+    let (base, param) = key.split_once('.').unwrap_or((key, ""));
+    let (prefix, n) = [
+        "repeatEnabled",
+        "repeatInterval",
+        "repeatMode",
+        "repeatRemove",
+    ]
+    .iter()
+    .find_map(|&p| base.strip_prefix(p).and_then(slot).map(|i| (p, i)))
+    .ok_or(stale)?;
+    if !exists(config, n) {
+        return Err(stale.into());
+    }
+    match (prefix, param, value) {
+        ("repeatEnabled", "", None) => {
+            if !content(config, n) {
+                return Err("Сначала настройте текст, медиа или кнопки сообщения.".into());
+            }
+            cfg[base] = json!(!active(config, n));
+        }
+        ("repeatInterval", "", Some(raw)) => {
+            let max = maximum(mode(config, n));
+            let v = raw
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|v| (1..=max).contains(v))
+                .ok_or_else(|| format!("Пришлите целое число от 1 до {max}."))?;
+            cfg[base] = json!(v);
+            if n == 1 && mode(config, n) == "minutes" {
+                cfg["repeatMinutes"] = json!(v);
+            }
+        }
+        ("repeatMode", "minutes" | "hours" | "messages", None) => {
+            if mode(config, n) != param {
+                cfg[base] = json!(param);
+                let old = interval(config, n);
+                let next = match (mode(config, n), param) {
+                    ("minutes", "hours") => (old + 59) / 60,
+                    ("hours", "minutes") => old * 60,
+                    _ => old,
+                };
+                cfg[format!("repeatInterval{n}")] = json!(next.clamp(1, maximum(param)));
+            }
+        }
+        ("repeatRemove", "", None) => {
+            clear(&mut cfg, n);
+            return Ok((cfg, "repeat".into()));
+        }
+        _ => return Err(stale.into()),
+    }
+    Ok((cfg, format!("repeat_{n}")))
+}
+
+fn button(label: &str, data: String) -> Value {
+    json!({"text":label, "callback_data":data})
+}
+
+fn screen(body: &str, rows: Vec<Vec<Value>>) -> Value {
+    json!({"text":body, "parse_mode":"HTML", "reply_markup":{"inline_keyboard":rows}})
+}
+
+pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
+    let go = |name: &str, dest: &str| vec![button(name, format!("s:{chat}:{dest}"))];
+    let set = |name: &str, key: &str| button(name, format!("t:{chat}:{key}"));
+    let back = |dest: &str| go("🔙 Назад", dest);
+    if page == "repeat" {
+        let mut rows = vec![];
+        for n in SLOTS.filter(|&n| exists(cfg, n)) {
+            let key = field(n);
+            let title = text(&cfg[&key])
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let title = if title.is_empty() {
+                if cfg["attachments"][&key].is_object() {
+                    "📸 Медиа".into()
+                } else if content(cfg, n) {
+                    "🔠 URL-кнопки".into()
+                } else {
+                    "Новое сообщение".into()
+                }
+            } else {
+                title.chars().take(36).collect::<String>()
+            };
+            let mark = if active(cfg, n) { "✅" } else { "❌" };
+            rows.push(go(&format!("{mark} {n}. {title}"), &format!("repeat_{n}")));
+        }
+        if rows.len() < SLOTS.count() {
+            rows.insert(0, vec![set("➕ Добавить сообщение", "repeatAdd")]);
+        }
+        rows.push(back("more"));
+        return Some(screen(
+            "🕑 <b>Повторяющиеся сообщения</b>\n\nЗдесь вы можете настроить публикации через заданное время или после определённого количества сообщений в группе.",
+            rows,
+        ));
+    }
+    if let Some(n) = page.strip_prefix("repeat_delete_").and_then(slot) {
+        if !exists(cfg, n) {
+            return render(chat, cfg, "repeat");
+        }
+        let mut remove = set("🗑 Да, удалить", &format!("repeatRemove{n}"));
+        remove["style"] = json!("danger");
+        return Some(screen(
+            &format!(
+                "🗑 <b>Удалить сообщение №{n}?</b>\n\nТекст, медиа, кнопки и расписание этого сообщения будут удалены."
+            ),
+            vec![vec![remove], go("✖️ Отмена", &format!("repeat_{n}"))],
+        ));
+    }
+    let n = slot(page.strip_prefix("repeat_")?)?;
+    if !exists(cfg, n) {
+        return render(chat, cfg, "repeat");
+    }
+    let key = field(n);
+    let status = if active(cfg, n) {
+        "Вкл ✅"
+    } else {
+        "Выкл ❌"
+    };
+    let (unit, amount) = (mode(cfg, n), interval(cfg, n));
+    let suffix = match unit {
+        "hours" => "ч.",
+        "messages" => "сообщ.",
+        _ => "мин.",
+    };
+    let choices = [
+        ("minutes", "Минуты"),
+        ("hours", "Часы"),
+        ("messages", "Сообщения"),
+    ]
+    .map(|(id, label)| {
+        let mut b = set(label, &format!("repeatMode{n}.{id}"));
+        if unit == id {
+            b["style"] = json!("success");
+        }
+        b
+    });
+    let label = if active(cfg, n) {
+        "✖️ Отключить"
+    } else {
+        "✔️ Включить"
+    };
+    Some(screen(
+        &format!(
+            "🕑 <b>Сообщение №{n}</b>\n\n<b>Статус:</b> {status}\n<b>Интервал:</b> {amount} {suffix}\n\nВыберите единицы и задайте интервал публикации."
+        ),
+        vec![
+            vec![set(label, &format!("repeatEnabled{n}"))],
+            go("✍🏻 Настроить сообщение", &format!("edit_{key}")),
+            vec![button(
+                "👀 Полный предпросмотр",
+                format!("v:{chat}:{key}.all"),
+            )],
+            choices.to_vec(),
+            vec![button(
+                &format!("🕑 Интервал · {amount} {suffix}"),
+                format!("e:{chat}:repeatInterval{n}"),
+            )],
+            go("🗑 Удалить сообщение", &format!("repeat_delete_{n}")),
+            back("repeat"),
+        ],
+    ))
+}
+
+fn deadline(cfg: &Value, n: usize, now: i64) -> i64 {
+    match mode(cfg, n) {
+        "hours" => now + interval(cfg, n) * 3600,
+        "messages" => 0,
+        _ => now + interval(cfg, n) * 60,
+    }
+}
+
+fn job_key(chat: i64, n: usize) -> String {
+    format!("repeat:{chat}:{n}")
+}
+
+fn matches_schedule(job: &Value, cfg: &Value, n: usize) -> bool {
+    job["mode"] == mode(cfg, n) && job["interval"] == interval(cfg, n)
+}
+
+impl App {
+    pub fn schedule_repeats(&self, chat: i64, cfg: &Value, now: i64) -> Result<()> {
+        if chat >= 0 {
+            return Ok(());
+        }
+        for n in SLOTS {
+            let key = job_key(chat, n);
+            // The expiry is the publication deadline. Read even an overdue job
+            // so that restarting the bot never silently postpones a message.
+            let previous = self.store.get(&key, 0)?;
+            if !active(cfg, n) {
+                if !previous.is_null() {
+                    self.store.remove(&key)?;
+                }
+            } else if !matches_schedule(&previous, cfg, n) {
+                let next = deadline(cfg, n, now);
+                self.store.put(
+                    &key,
+                    &json!({
+                        "chat":chat,"slot":n,"mode":mode(cfg,n),"interval":interval(cfg,n),
+                        "count":0,"next":next
+                    }),
+                    next,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn repeat_message(&self, chat: i64, cfg: &Value, now: i64) -> Result<()> {
+        if chat >= 0 {
+            return Ok(());
+        }
+        for n in SLOTS {
+            if mode(cfg, n) != "messages" || !active(cfg, n) {
+                continue;
+            }
+            let key = job_key(chat, n);
+            let mut job = self.store.get(&key, 0)?;
+            if !matches_schedule(&job, cfg, n) {
+                self.schedule_repeats(chat, cfg, now)?;
+                job = self.store.get(&key, 0)?;
+            }
+            let count = num(&job["count"]).saturating_add(1);
+            job["count"] = json!(count);
+            if count >= interval(cfg, n) && num(&job["next"]) == 0 {
+                job["next"] = json!(now.max(1));
+            }
+            self.store.put(&key, &job, num(&job["next"]))?;
+        }
+        Ok(())
+    }
+
+    pub async fn sweep_repeats(&self, now: i64) -> Result<()> {
+        for (key, mut job) in self.store.due("repeat:", now)? {
+            let chat = num(&job["chat"]);
+            let n = num(&job["slot"]) as usize;
+            if chat >= 0 || !SLOTS.contains(&n) || key != job_key(chat, n) {
+                self.store.remove(&key)?;
+                continue;
+            }
+            let cfg = self.config(chat)?;
+            if !active(&cfg, n) || !matches_schedule(&job, &cfg, n) {
+                self.schedule_repeats(chat, &cfg, now)?;
+                continue;
+            }
+            let name = field(n);
+            let outcome = templates::send(
+                &self.api,
+                chat,
+                &cfg,
+                &name,
+                text(&cfg[&name]),
+                "all",
+                cfg["defaultTopic"].as_i64(),
+            )
+            .await;
+            let next = match outcome {
+                Err(err) => {
+                    eprintln!("Не удалось отправить повторяющееся сообщение: {err}");
+                    now + 60
+                }
+                Ok(_) if mode(&cfg, n) == "messages" => {
+                    let step = interval(&cfg, n);
+                    let count = (num(&job["count"]) - step).max(0);
+                    job["count"] = json!(count);
+                    if count >= step { now + 1 } else { 0 }
+                }
+                Ok(_) => deadline(&cfg, n, now),
+            };
+            job["next"] = json!(next);
+            self.store.put(&key, &job, next)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Api;
+    use std::{cell::RefCell, rc::Rc};
+    use tgmoderator::storage::Store;
+
+    const CHAT: i64 = -10012345;
+
+    #[test]
+    fn slots_have_independent_settings_and_removal_clears_the_template() {
+        let (cfg, page) = change(
+            &json!({"repeatText":"Первый","repeatMinutes":120}),
+            "repeatAdd",
+            None,
+        )
+        .unwrap();
+        assert_eq!(page, "repeat_2");
+        assert!(change(&cfg, "repeatEnabled2", None).is_err());
+        assert!(change(&cfg, "repeatInterval2", Some("0")).is_err());
+        assert!(change(&cfg, "repeatMode2.invalid", None).is_err());
+        let (cfg, _) = change(&cfg, "repeatMode1.hours", None).unwrap();
+        assert_eq!(interval(&cfg, 1), 2);
+        let (mut cfg, _) = change(&cfg, "repeatText2", Some("Второй")).unwrap();
+        cfg["attachments"]["repeatText2"] = json!({"file_id":"xyz","type":"photo"});
+        cfg["buttons"]["repeatText2"] = json!([[{"text":"Сайт","url":"https://example.org"}]]);
+        let (cfg, _) = change(&cfg, "repeatEnabled2", None).unwrap();
+        assert!(active(&cfg, 2));
+        let confirm = render(CHAT, &cfg, "repeat_delete_2").unwrap();
+        assert_eq!(
+            confirm["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+            format!("t:{CHAT}:repeatRemove2")
+        );
+        let (cfg, _) = change(&cfg, "repeatRemove2", None).unwrap();
+        assert!(!exists(&cfg, 2) && active(&cfg, 1));
+        assert!(cfg["attachments"]["repeatText2"].is_null());
+        assert!(cfg["buttons"]["repeatText2"].is_null());
+        assert_eq!(change(&cfg, "repeatAdd", None).unwrap().1, "repeat_2");
+        for bad in [
+            "repeatText1",
+            "repeatText0",
+            "repeatText11",
+            "repeatText02",
+            "repeatText.2",
+        ] {
+            assert!(!is_text_key(bad));
+        }
+    }
+
+    #[tokio::test]
+    async fn clock_and_message_jobs_survive_rescheduling_and_send_media_without_text() -> Result<()>
+    {
+        let mut api = Api::new("999:AAAAAAAAAAAAAAAAAAAAA")?;
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = sent.clone();
+        api.mock = Some(Box::new(move |method, body| {
+            log.borrow_mut().push((method.to_owned(), body.clone()));
+            Ok(json!({"message_id":42}))
+        }));
+        let app = App {
+            api,
+            store: Store::open(":memory:")?,
+            bot: json!({"id":999}),
+        };
+        let mut cfg = json!({"repeatText":"Раз в минуту","repeatMinutes":1,"defaultTopic":23,
+            "repeatEnabled2":true,"repeatMode2":"messages","repeatInterval2":2,
+            "repeatEnabled3":true,"repeatMode3":"hours","repeatInterval3":1,"repeatText3":"Час",
+            "attachments":{"repeatText2":{"type":"photo","file_id":"photo-id"}},
+            "buttons":{"repeatText2":[[{"text":"Сайт","url":"https://example.org"}]]}});
+        app.store.save(CHAT, &cfg, 100)?;
+        app.schedule_repeats(CHAT, &cfg, 100)?;
+        app.repeat_message(CHAT, &cfg, 101)?;
+        app.schedule_repeats(CHAT, &cfg, 102)?;
+        app.sweep_repeats(102).await?;
+        assert!(sent.borrow().is_empty());
+        app.repeat_message(CHAT, &cfg, 103)?;
+        app.repeat_message(CHAT, &cfg, 103)?;
+        app.sweep_repeats(104).await?;
+        assert_eq!(sent.borrow()[0].0, "sendPhoto");
+        assert_eq!(sent.borrow()[0].1["photo"], "photo-id");
+        assert_eq!(sent.borrow()[0].1["message_thread_id"], 23);
+        assert!(sent.borrow()[0].1["reply_markup"].is_object());
+        assert_eq!(app.store.get(&job_key(CHAT, 2), 0)?["count"], 1);
+        app.schedule_repeats(CHAT, &cfg, 170)?;
+        app.sweep_repeats(170).await?;
+        app.sweep_repeats(170).await?;
+        assert_eq!(sent.borrow().len(), 2);
+        assert_eq!(sent.borrow()[1].1["text"], "Раз в минуту");
+        cfg["repeatEnabled1"] = json!(false);
+        app.store.save(CHAT, &cfg, 171)?;
+        app.schedule_repeats(CHAT, &cfg, 171)?;
+        app.sweep_repeats(3700).await?;
+        assert_eq!(sent.borrow().len(), 3);
+        assert_eq!(sent.borrow()[2].1["text"], "Час");
+        Ok(())
+    }
+}

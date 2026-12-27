@@ -2,14 +2,22 @@
 //! a navigation hint. We re-fetch the user's current rights on every mutation.
 use crate::{
     app::{App, admin, num, present, render, text},
-    templates,
+    repeat, templates,
 };
 
 fn template(key: &str) -> bool {
-    matches!(
-        key,
-        "rules" | "welcome" | "goodbye" | "repeatText" | "commentText"
-    )
+    repeat::is_text_key(key) || matches!(key, "rules" | "welcome" | "goodbye" | "commentText")
+}
+fn change(
+    config: &Value,
+    key: &str,
+    value: Option<&str>,
+) -> std::result::Result<(Value, String), String> {
+    if repeat::handles(key) {
+        repeat::change(config, key, value)
+    } else {
+        settings::change(config, key, value)
+    }
 }
 fn apply_input(
     mut config: Value,
@@ -48,7 +56,7 @@ fn apply_input(
             return Ok((config, page));
         }
         "e" | "" => {
-            let (updated, page) = settings::change(&config, field, Some(value))?;
+            let (updated, page) = change(&config, field, Some(value))?;
             if !template(field) || config["lang"] == "en" {
                 return Ok((updated, page));
             }
@@ -64,7 +72,8 @@ use tgmoderator::{commands, settings};
 
 fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
-    crate::cleanup::render(id, config, page)
+    repeat::render(id, config, page)
+        .or_else(|| crate::cleanup::render(id, config, page))
         .or_else(|| crate::users::render(id, config, page))
         .or_else(|| crate::mentions::render(id, config, page))
         .unwrap_or_else(|| {
@@ -225,6 +234,7 @@ impl App {
             );
         }
         self.store.save(group, &config, now)?;
+        self.schedule_repeats(group, &config, now)?;
         self.store.remove(&key)?;
         self.api
             .send(id, view(&chat, &config, edit_page(field, &page)))
@@ -324,9 +334,9 @@ impl App {
                 self.edit(m, payload).await?;
             }
             "t" => {
-                let (next, page) =
-                    settings::change(&config, key, None).map_err(anyhow::Error::msg)?;
+                let (next, page) = change(&config, key, None).map_err(anyhow::Error::msg)?;
                 self.store.save(group, &next, now)?;
+                self.schedule_repeats(group, &next, now)?;
                 self.store.remove(&state)?;
                 self.edit(m, view(&chat, &next, edit_page(key, &page)))
                     .await?;
@@ -357,7 +367,7 @@ impl App {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
                     "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(format!("Пришлите через запятую слова и фразы, которые нужно {}. Для отмены — /cancel.",if op=="a" {"добавить"} else {"удалить"})),
-                    "e"=>settings::prompt(key,&config),
+                    "e"=>repeat::prompt(key).or_else(||settings::prompt(key,&config)),
                     _=>None,
                 };
                 let Some(prompt) = prompt else {

@@ -446,3 +446,39 @@ async fn only_admin_can_redirect_group_announcements() -> Result<()> {
     assert!(f.app.config(-1001)?["defaultTopic"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn recurring_post_is_counted_only_in_its_own_chat_and_stops_when_removed() -> Result<()> {
+    let f = Fixture::new()?;
+    for _ in 1..=2 {
+        f.click(10, 10, "t:-1001:repeatAdd").await?;
+    }
+    f.click(10, 10, "s:-1001:edit_repeatText2").await?;
+    assert!(
+        f.requests("editMessageText")
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("s:-1001:repeat_2")
+    );
+    f.click(10, 10, "e:-1001:repeatText2").await?;
+    f.message(10, 10, 1, "Напоминание").await?;
+    f.click(10, 10, "t:-1001:repeatMode2.messages").await?;
+    f.click(10, 10, "e:-1001:repeatInterval2").await?;
+    f.message(10, 10, 2, "2").await?;
+    f.click(10, 10, "t:-1001:repeatEnabled2").await?;
+    let count = f.requests("sendMessage").len();
+    f.message(-1001, 11, 3, "Привет").await?;
+    f.message(-1002, 11, 4, "Тест").await?;
+    f.app.sweep(100).await?;
+    assert_eq!(f.requests("sendMessage").len(), count);
+    f.message(-1001, 11, 5, "Пока").await?;
+    f.app.sweep(101).await?;
+    assert_eq!(
+        f.requests("sendMessage").last().unwrap()["text"],
+        "Напоминание"
+    );
+    f.click(10, 10, "t:-1001:repeatRemove2").await?;
+    assert!(f.app.store.get("repeat:-1001:2", 0)?.is_null());
+    Ok(())
+}

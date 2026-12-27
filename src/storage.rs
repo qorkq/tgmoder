@@ -293,26 +293,23 @@ impl Store {
         }
     }
 
-    pub fn save(&self, chat: i64, config: &Value, now: i64) -> Result<()> {
+    pub fn configured_chats(&self) -> Result<Vec<i64>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT chat FROM settings WHERE chat<0 ORDER BY chat")?;
+        Ok(stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save(&self, chat: i64, config: &Value, _now: i64) -> Result<()> {
         ensure!(config.is_object(), "Настройки должны быть объектом");
-        let text = config["repeatText"].as_str().unwrap_or("");
-        let seconds = config["repeatMinutes"]
-            .as_i64()
-            .unwrap_or(60)
-            .clamp(1, 43200)
-            * 60;
-        let next = if text.trim().is_empty() {
-            0
-        } else {
-            now + seconds
-        };
+        // Preserve the original table layout when upgrading existing databases.
+        // Each recurring publication now has its own persistent state entry.
         let tx = self.write()?;
         tx.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)
-            VALUES (?1,?2,?3,?4,?5)
-            ON CONFLICT(chat) DO UPDATE SET config=excluded.config, repeat_text=excluded.repeat_text,
-                period=excluded.period, next_send=CASE
-                    WHEN excluded.repeat_text!=repeat_text OR excluded.period!=period THEN excluded.next_send
-                    ELSE next_send END", params![chat,config.to_string(),text,seconds,next])?;
+            VALUES (?1,?2,'',0,0) ON CONFLICT(chat) DO UPDATE SET config=excluded.config, next_send=0",
+            params![chat,config.to_string()])?;
         if config["deleteAfter"].as_i64().unwrap_or_default() == 0 {
             tx.execute(
                 "UPDATE deletion_queue SET due=0 WHERE chat=?1 AND due>0",
@@ -321,16 +318,6 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
-    }
-
-    pub fn due_repeats(&self, now: i64) -> Result<Vec<(i64, String)>> {
-        let mut stmt = self.0.prepare(
-            "UPDATE settings SET next_send=?1+period
-            WHERE next_send>0 AND next_send<=?1 RETURNING chat,repeat_text",
-        )?;
-        Ok(stmt
-            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn record(&self, chat: i64, message: &Value, window: i64) -> Result<(i64, bool)> {
@@ -420,7 +407,7 @@ impl Store {
         tx.execute("DELETE FROM arrivals WHERE at<=?1-60", [now])?;
         tx.execute(
             "DELETE FROM state WHERE expires>0 AND expires<=?1
-            AND ((substr(key,1,8)!='captcha:' AND substr(key,1,10)!='users-job:') OR expires<=?1-86400)",
+            AND substr(key,1,7)!='repeat:' AND ((substr(key,1,8)!='captcha:' AND substr(key,1,10)!='users-job:') OR expires<=?1-86400)",
             [now],
         )?;
         tx.commit()?;
@@ -601,26 +588,18 @@ mod tests {
     }
 
     #[test]
-    fn post_reservations_survive_unrelated_setting_edits() -> Result<()> {
+    fn schedules_survive_cleanup_and_unrelated_edits() -> Result<()> {
         let store = Store::open(":memory:")?;
         let mut config = json!({"repeatText":"Привет!", "repeatMinutes":5});
-        assert_eq!(store.config(CHAT)?, json!({}));
         store.save(CHAT, &config, 100)?;
-        config["rules"] = json!("текст");
+        store.put("repeat:-1:1", &json!({"next":400}), 400)?;
+        config["rules"] = "текст".into();
         store.save(CHAT, &config, 350)?;
+        store.cleanup(90000)?;
+        assert_eq!(store.configured_chats()?, vec![CHAT]);
         assert_eq!(store.config(CHAT)?, config);
-        assert!(store.due_repeats(399)?.is_empty());
-        assert_eq!(store.due_repeats(400)?, vec![(CHAT, "Привет!".into())]);
-        assert!(store.due_repeats(400)?.is_empty());
-        config["repeatMinutes"] = json!(1);
-        store.save(CHAT, &config, 500)?;
-        assert_eq!(store.due_repeats(560)?.len(), 1);
-        config["repeatText"] = json!("новый");
-        store.save(CHAT, &config, 600)?;
-        assert!(store.due_repeats(620)?.is_empty());
-        assert_eq!(store.due_repeats(660)?, vec![(CHAT, "новый".into())]);
-        store.save(CHAT, &json!({}), 661)?;
-        assert!(store.due_repeats(10000)?.is_empty());
+        assert!(store.due("repeat:", 399)?.is_empty());
+        assert_eq!(store.due("repeat:", 90000)?.len(), 1);
         Ok(())
     }
 
