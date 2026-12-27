@@ -501,6 +501,7 @@ mod tests {
                 app: App {
                     api,
                     store: Store::open(":memory:")?,
+                    models: None,
                     bot: json!({"id":BOT}),
                 },
                 requests,

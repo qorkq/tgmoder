@@ -671,6 +671,20 @@ const FIELDS: &[Field] = &[
     ),
     field("porn", "porn", "Наказание", "Action", PENALTY),
     field(
+        "porn",
+        "scanMedia",
+        "Проверять изображения и видео",
+        "Scan images and videos",
+        Toggle(false),
+    ),
+    field(
+        "porn",
+        "pornThreshold",
+        "Порог срабатывания, %",
+        "Score threshold, %",
+        number(95, 50, 100),
+    ),
+    field(
         "warnings",
         "warnLimit",
         "Лимит предупреждений",
@@ -1322,8 +1336,8 @@ fn description(page: &str, l: Lang) -> &'static str {
             "Select the types of attachment to restrict.",
         ),
         "porn" => (
-            "Фильтр 18+ проверяет текст, подписи и имена файлов. Содержимое фото и видео не анализируется.",
-            "The adult filter checks text, captions and file names. It does not inspect images or video frames.",
+            "Фильтр 18+ проверяет текст, подписи и имена файлов. Можно включить локальную проверку фото, стикеров, GIF и кадров видео. Чем выше порог, тем реже срабатывает фильтр. Модель может ошибаться. Для начала выберите предупреждение.",
+            "The adult filter checks text, captions and file names. You can also scan photos, stickers, GIFs and sampled video frames locally. A higher threshold flags fewer files. The model can make mistakes. Start with a warning.",
         ),
         "warnings" => (
             "Задайте санкцию после последнего предупреждения. Срок применяется к автоматическим ограничениям.",

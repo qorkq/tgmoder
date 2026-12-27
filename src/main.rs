@@ -7,6 +7,8 @@ mod challenges;
 mod cleanup;
 mod groups;
 mod image_challenge;
+mod local_models;
+mod media_scan;
 mod member_cards;
 mod mentions;
 mod menu;
@@ -164,7 +166,10 @@ async fn main() -> Result<()> {
         "Уже подключён webhook. Остановите его перед запуском."
     );
     let db = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "moderator.sqlite3".into());
+    let path = local_models::configured();
+    let (queue, rx) = tokio::sync::mpsc::channel(10);
     let app = App {
+        models: path.as_ref().map(|_| queue),
         api,
         store: Store::open(&db)?,
         bot,
@@ -176,5 +181,10 @@ async fn main() -> Result<()> {
         "Бот @{} подключён. Получаю обновления.",
         text(&app.bot["username"])
     );
-    tokio::select! {result=app.poll()=>result, result=web::serve(&app,token.trim())=>result, _=shutdown()=>Ok(())}
+    tokio::select! {
+        result=app.poll()=>result,
+        result=web::serve(&app,token.trim())=>result,
+        result=local_models::run(&app,path,rx)=>result,
+        _=shutdown()=>Ok(())
+    }
 }

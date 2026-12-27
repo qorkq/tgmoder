@@ -160,6 +160,9 @@ impl App {
                 .await?;
         } else if let Some(m) = u.get("message").or_else(|| u.get("edited_message")) {
             let edited = u.get("edited_message").is_some();
+            if edited {
+                self.invalidate_scan(m)?;
+            }
             if let Err(error) = self.message(m, edited, now).await {
                 if !edited
                     && (m["chat"]["type"] == "private"
@@ -524,6 +527,9 @@ fn public_error(error: &anyhow::Error) -> String {
         "Эта проверка ",
         "Проверка уже ",
         "Откройте ",
+        "Переводчик занят",
+        "Проверка медиа сейчас недоступна",
+        "Сначала подключите локальную",
     ]
     .into_iter()
     .any(|p| s.starts_with(p))

@@ -301,6 +301,7 @@ mod tests {
                 app: App {
                     api,
                     store,
+                    models: None,
                     bot: json!({"id":999}),
                 },
                 calls,

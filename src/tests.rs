@@ -42,6 +42,7 @@ impl Fixture {
         let app = App {
             api,
             store: Store::open(":memory:")?,
+            models: None,
             bot: json!({"id":999,"username":"ExampleBot","first_name":"Test & demo"}),
         };
         Ok(Self { app, admin, calls })
@@ -1467,5 +1468,153 @@ async fn private_group_list_paginates_without_losing_groups() -> Result<()> {
     assert!(last.to_string().contains("s:-1001:"));
     assert_eq!(callback_for(&last, "‹"), "h:groups.0");
     assert_eq!(f.requests("getChat").len(), 8);
+    Ok(())
+}
+
+impl Fixture {
+    async fn photo_scan(&mut self, uid: i64, mid: i64) -> Result<media_scan::Scan> {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        self.app.models = Some(tx);
+        let now = Utc::now().timestamp();
+        self.app.store.save(
+            -1001,
+            &json!({"porn":"warn","scanMedia":true,"pornThreshold":95,"flood":"off"}),
+            now,
+        )?;
+        self.app.update(&json!({"message":{"chat":chat_info(-1001),"message_id":mid,
+            "from":{"id":uid},"date":now,"photo":[{"file_id":"xyz","file_unique_id":"x","width":320,"height":320}]}}),now).await?;
+        let local_models::Job::Media(scan) = rx.try_recv()? else {
+            panic!("expected media")
+        };
+        Ok(scan)
+    }
+}
+
+#[tokio::test]
+async fn image_decisions_use_the_group_threshold_and_do_not_apply_twice() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let scan = f.photo_scan(42, 1).await?;
+    for score in [0.0, 0.9499, f64::NAN, 1.1] {
+        scan.apply(&f.app, score).await?;
+    }
+    assert!(f.requests("deleteMessage").is_empty());
+    scan.apply(&f.app, 0.95).await?;
+    scan.apply(&f.app, 0.99).await?;
+    assert_eq!(
+        f.requests("deleteMessage"),
+        [json!({"chat_id":-1001,"message_id":1})]
+    );
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    assert!(
+        f.requests("sendMessage").last().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .contains("18+")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn outdated_media_results_never_moderate_edits_exemptions_or_administrators() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let scan = f.photo_scan(42, 1).await?;
+    let now = Utc::now().timestamp();
+    f.app.update(&json!({"edited_message":{"chat":chat_info(-1001),"message_id":1,"from":{"id":42},"date":now,"edit_date":now,"text":"правка"}}),now).await?;
+    scan.apply(&f.app, 1.0).await?;
+    let scan = f.photo_scan(43, 2).await?;
+    f.app.store.set_role(-1001, 43, "free")?;
+    scan.apply(&f.app, 1.0).await?;
+    let scan = f.photo_scan(44, 3).await?;
+    f.app
+        .store
+        .save(-1001, &json!({"porn":"ban","scanMedia":true}), now)?;
+    scan.apply(&f.app, 1.0).await?;
+    let scan = f.photo_scan(10, 4).await?;
+    scan.apply(&f.app, 1.0).await?;
+    let scan = f.photo_scan(45, 5).await?;
+    f.app
+        .store
+        .save(-1001, &json!({"porn":"warn","scanMedia":false}), now)?;
+    scan.apply(&f.app, 1.0).await?;
+    assert!(f.requests("deleteMessage").is_empty());
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("sendMessage").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn file_analysis_needs_opt_in_and_reuses_cached_scores_without_downloading_again()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let now = Utc::now().timestamp();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    f.app.models = Some(tx);
+    let photo = json!({"message":{"chat":chat_info(-1001),"message_id":50,
+        "from":{"id":42},"date":now,"photo":[{"file_id":"xyz","file_unique_id":"x"}]}});
+    f.app.store.save(-1001, &json!({"porn":"delete"}), now)?;
+    f.app.update(&photo, now).await?;
+    assert!(rx.try_recv().is_err());
+    let scan = f.photo_scan(42, 51).await?;
+    f.app
+        .store
+        .put("score:v1:-1001:x", &json!(0.98), now + 300)?;
+    scan.process(&f.app, std::path::Path::new("/no-such-service"))
+        .await?;
+    assert!(f.requests("getFile").is_empty());
+    assert_eq!(f.requests("deleteMessage").len(), 1);
+    let next = f.photo_scan(43, 52).await?;
+    f.app.store.remove("score:v1:-1001:x")?;
+    assert!(
+        next.process(&f.app, std::path::Path::new("/no-such-service"))
+            .await
+            .is_err()
+    );
+    assert_eq!(f.requests("deleteMessage").len(), 1);
+    assert_eq!(f.requests("getFile").len(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn queued_translation_is_local_and_replies_to_the_original_message_in_its_topic() -> Result<()>
+{
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+    };
+    let mut f = Fixture::new()?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    f.app.models = Some(tx);
+    let now = Utc::now().timestamp();
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"from":{"id":12},"message_id":13,"date":now,
+        "text":"/trad ru","is_topic_message":true,"message_thread_id":8,
+        "reply_to_message":{"message_id":12,"from":{"id":99},"caption":"Hello!"}}}),
+            now,
+        )
+        .await?;
+    let local_models::Job::Translate(job) = rx.try_recv()? else {
+        panic!("expected translate")
+    };
+    let path = std::env::temp_dir().join(format!("tg-{:016x}.sock", rand::random::<u64>()));
+    let socket = UnixListener::bind(&path)?;
+    let server = async {
+        let (mut client, _) = socket.accept().await.unwrap();
+        let mut bytes = [0; 15];
+        client.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(&bytes, b"TGM1\x02\0\0\0\x06Hello!");
+        let body = json!({"translatedText":"Привет!"}).to_string();
+        client.write_u32(body.len() as u32).await.unwrap();
+        client.write_all(body.as_bytes()).await.unwrap();
+    };
+    let (_, result) = tokio::join!(server, job.process(&f.app, &path));
+    std::fs::remove_file(path)?;
+    result?;
+    let sent = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(sent["chat_id"], -1001);
+    assert_eq!(sent["reply_parameters"]["message_id"], 12);
+    assert_eq!(sent["message_thread_id"], 8);
+    assert_eq!(sent["text"], "🌐 Перевод · RU\n\nПривет!");
     Ok(())
 }

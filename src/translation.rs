@@ -117,10 +117,29 @@ impl Context<'_> {
             self.send(usage, json!({})).await?;
             return Ok(());
         };
+        if self.models.is_some()
+            && service.and_then(endpoint).is_none()
+            && !matches!(target.as_str(), "ru" | "en")
+        {
+            self.send(if english{"The local models support Russian and English. Choose /translate ru or /translate en."}else{"Локальный перевод доступен между русским и английским. Выберите /translate ru или /translate en."},json!({})).await?;
+            return Ok(());
+        }
+        if service.and_then(endpoint).is_none() && self.queue_translation(&target, source)? {
+            return Ok(());
+        }
         let translated = match service.and_then(endpoint) {
             Some(url) => request(url, source, &target).await.ok(),
             None => None,
         };
+        self.send_translation(translated.as_deref(), &target).await
+    }
+    pub(crate) async fn send_translation(
+        &self,
+        translated: Option<&str>,
+        target: &str,
+    ) -> Result<()> {
+        let english = self.config["lang"] == "en";
+        let reply = &self.message["reply_to_message"];
         let Some(translated) = translated else {
             let hint = if english {
                 "The local translator is unavailable. Try Telegram’s built-in Translate option in the message menu."
@@ -134,7 +153,7 @@ impl Context<'_> {
         if let Some(id) = reply["message_id"].as_i64().filter(|id| *id > 0) {
             extra["reply_parameters"] = json!({"message_id":id});
         }
-        for chunk in format_translation(&translated, &target, english) {
+        for chunk in format_translation(translated, target, english) {
             self.send(&chunk, extra.clone()).await?;
         }
         Ok(())
@@ -281,6 +300,7 @@ mod tests {
             App {
                 api,
                 store: Store::open(":memory:")?,
+                models: None,
                 bot: json!({"id":999}),
             },
             calls,

@@ -4,12 +4,14 @@ use serde_json::{Value, json};
 use tgmoderator::{commands, engine, storage::Store};
 
 pub struct App {
+    pub models: Option<crate::local_models::Sender>,
     pub api: Api,
     pub store: Store,
     pub bot: Value,
 }
 
 pub struct Context<'a> {
+    pub models: Option<&'a crate::local_models::Sender>,
     pub api: &'a Api,
     pub store: &'a Store,
     pub bot: &'a Value,
@@ -123,6 +125,7 @@ impl App {
         now: i64,
     ) -> Context<'a> {
         Context {
+            models: self.models.as_ref(),
             api: &self.api,
             store: &self.store,
             bot: &self.bot,
@@ -340,8 +343,19 @@ impl Context<'_> {
                 .await?
         };
         if hit.is_null() {
+            self.queue_scan()?;
             return Ok(false);
         }
+        self.apply_filter(&hit, None).await
+    }
+
+    pub(crate) async fn apply_filter(
+        &self,
+        hit: &Value,
+        pending: Option<(&str, &Value)>,
+    ) -> Result<bool> {
+        let chat = self.group();
+        let channel = self.message["sender_chat"]["id"].as_i64();
         // Ordinary messages need no Telegram lookup until a rule matches.
         if channel.is_none() {
             let member = self
@@ -356,6 +370,13 @@ impl Context<'_> {
             {
                 return Ok(false);
             }
+        }
+        if let Some((key, value)) = pending
+            && !self
+                .store
+                .consume_preview(key, value, chrono::Utc::now().timestamp())?
+        {
+            return Ok(false);
         }
         let mid = self.message["message_id"]
             .as_i64()
@@ -391,7 +412,7 @@ impl Context<'_> {
             ))
             .await;
         } else if hit["action"] != "delete" {
-            self.automatic(&hit).await?;
+            self.automatic(hit).await?;
         } else if deletion.is_ok() {
             self.log(&format!(
                 "Удалено сообщение {mid} · {} · {}",

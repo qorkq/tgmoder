@@ -27,6 +27,7 @@ impl Guard {
         let app = App {
             api,
             store: Store::open(":memory:")?,
+            models: None,
             bot: json!({"id":999,"username":"ExampleBot"}),
         };
         Ok(Self { app, calls })

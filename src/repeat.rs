@@ -485,6 +485,7 @@ mod tests {
         let app = App {
             api,
             store: Store::open(":memory:")?,
+            models: None,
             bot: json!({"id":999}),
         };
         let mut cfg = json!({"repeatText":"Раз в минуту","repeatMinutes":1,"defaultTopic":23,

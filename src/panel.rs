@@ -371,6 +371,22 @@ impl App {
             }
             "t" => {
                 let (next, page) = change(&config, key, None).map_err(anyhow::Error::msg)?;
+                if next["scanMedia"] == true && config["scanMedia"] != true {
+                    let Some(path) = crate::local_models::configured() else {
+                        anyhow::bail!(
+                            "Сначала подключите локальную проверку файлов на сервере бота."
+                        );
+                    };
+                    ensure!(
+                        tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            crate::local_models::request(&path, 0, &[])
+                        )
+                        .await
+                        .is_ok_and(|r| r.is_ok_and(|v| v["ready"] == true)),
+                        "Проверка медиа сейчас недоступна. Повторите позже."
+                    );
+                }
                 self.store.save(group, &next, now)?;
                 self.schedule_repeats(group, &next, now)?;
                 self.store.remove(&state)?;

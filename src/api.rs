@@ -54,6 +54,44 @@ impl Api {
         Self::result(method, response).await
     }
 
+    pub(crate) async fn download(&self, id: &str, max: usize) -> Result<Vec<u8>> {
+        let file = self.call("getFile", json!({"file_id":id})).await?;
+        let path = file["file_path"].as_str().unwrap_or_default();
+        ensure!(
+            valid_path(path)
+                && file["file_size"]
+                    .as_u64()
+                    .is_none_or(|n| n > 0 && n <= max as u64),
+            "Недопустимый файл Telegram."
+        );
+        #[cfg(test)]
+        if self.mock.is_some() {
+            bail!("Загрузка отключена в тестах");
+        }
+        let url = format!(
+            "https://api.telegram.org/file/{}/{path}",
+            self.base.trim_start_matches("https://api.telegram.org/")
+        );
+        let mut r = self
+            .client
+            .get(url)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|e| e.without_url())?;
+        ensure!(
+            r.status().is_success() && r.content_length().is_none_or(|n| n <= max as u64),
+            "Файл недоступен."
+        );
+        let mut bytes = Vec::new();
+        while let Some(chunk) = r.chunk().await.map_err(|e| e.without_url())? {
+            ensure!(chunk.len() <= max - bytes.len(), "Слишком большой файл.");
+            bytes.extend_from_slice(&chunk);
+        }
+        ensure!(!bytes.is_empty(), "Пустой файл.");
+        Ok(bytes)
+    }
+
     pub async fn photo(&self, mut payload: Value, bytes: Vec<u8>) -> Result<Value> {
         payload["caption"] = payload["text"].take();
         payload.as_object_mut().unwrap().remove("text");
@@ -112,5 +150,39 @@ impl Api {
     pub async fn send(&self, chat: i64, mut payload: Value) -> Result<Value> {
         payload["chat_id"] = json!(chat);
         self.call("sendMessage", payload).await
+    }
+}
+
+fn valid_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && path.split('/').all(|segment| {
+            !matches!(segment, "" | "." | "..")
+                && segment
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+        })
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    #[test]
+    fn file_paths_are_relative_and_cannot_modify_the_telegram_host() {
+        for value in [
+            "../secret",
+            "https://example.org/a",
+            "files/../api",
+            "/absolute",
+            "#frag",
+            "%2f",
+            "a?token",
+            "file:msg",
+            "a//b",
+        ] {
+            assert!(!valid_path(value), "{value}");
+        }
+        assert!(valid_path("photos/file_34.jpg"));
+        assert!(valid_path("videos/file-14.mp4"));
     }
 }
