@@ -47,6 +47,7 @@ impl App {
     }
 
     pub async fn update(&self, u: &Value, now: i64) -> Result<()> {
+        self.store.expire_warnings(now)?;
         if let Some(q) = u.get("callback_query") {
             let response = self.callback(q, now).await;
             let (answer, alert) = match response {

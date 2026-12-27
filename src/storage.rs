@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[path = "warnings.rs"]
+mod warnings;
+
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS members (
@@ -104,7 +107,9 @@ impl Store {
         let conn = Connection::open(path).context("Не удалось открыть базу модератора")?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
-        Ok(Self(conn))
+        let store = Self(conn);
+        store.init_warnings()?;
+        Ok(store)
     }
 
     fn write(&self) -> Result<Transaction<'_>> {
@@ -262,23 +267,6 @@ impl Store {
         Ok(stmt.query_map([chat,now], |r| Ok(json!({
             "day":r.get::<_,String>(0)?, "joins":r.get::<_,i64>(1)?, "leaves":r.get::<_,i64>(2)?
         })))?.collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub fn warnings(&self, chat: i64, id: i64, delta: i64) -> Result<i64> {
-        Ok(self.0.query_row(
-            "INSERT INTO members(chat,id,warns) VALUES (?1,?2,MAX(0,?3))
-            ON CONFLICT(chat,id) DO UPDATE SET warns=MAX(0,warns+?3) RETURNING warns",
-            [chat, id, delta],
-            |r| r.get(0),
-        )?)
-    }
-
-    pub fn reset_warnings(&self, chat: i64, id: i64, limit: i64) -> Result<bool> {
-        ensure!(limit > 0, "Лимит должен быть положительным");
-        Ok(self.0.execute(
-            "UPDATE members SET warns=warns-?3 WHERE chat=?1 AND id=?2 AND warns>=?3",
-            [chat, id, limit],
-        )? == 1)
     }
 
     pub fn config(&self, chat: i64) -> Result<Value> {
@@ -577,12 +565,15 @@ mod tests {
     #[test]
     fn warning_threshold_is_consumed_once() -> Result<()> {
         let store = Store::open(":memory:")?;
-        assert_eq!(store.warnings(CHAT, 1, -1)?, 0);
-        assert_eq!(store.warnings(CHAT, 1, 4)?, 4);
+        assert!(!store.remove_latest_warning(CHAT, 1)?);
+        for n in 1..=4 {
+            assert_eq!(store.add_warning(CHAT, 1, 2, n, 0, "")?.1, n);
+        }
         assert!(store.reset_warnings(CHAT, 1, 3)?);
         assert!(!store.reset_warnings(CHAT, 1, 3)?);
         assert_eq!(store.member(CHAT, 1)?["warns"], 1);
-        assert_eq!(store.warnings(CHAT, 1, -20)?, 0);
+        assert!(store.remove_latest_warning(CHAT, 1)?);
+        assert_eq!(store.member(CHAT, 1)?["warns"], 0);
         assert!(store.reset_warnings(CHAT, 1, 0).is_err());
         Ok(())
     }

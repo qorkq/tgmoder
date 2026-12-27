@@ -274,9 +274,22 @@ impl Context<'_> {
         }
         let mut summary = if matches!(action, "warn" | "unwarn") {
             let limit = num(&self.config["warnLimit"]).max(1);
-            let n = self
-                .store
-                .warnings(chat, id, if action == "warn" { 1 } else { -1 })?;
+            let n = if action == "warn" {
+                let expires = if seconds > 0 { self.now + seconds } else { 0 };
+                self.store
+                    .add_warning(
+                        chat,
+                        id,
+                        self.actor(),
+                        self.now,
+                        expires,
+                        &reason.chars().take(700).collect::<String>(),
+                    )?
+                    .1
+            } else {
+                self.store.remove_latest_warning(chat, id)?;
+                num(&self.store.member(chat, id)?["warns"])
+            };
             let mut answer = format!("❗ Предупреждения · {id} · {n}/{limit}");
             if action == "warn" && n >= limit {
                 let outcome = self

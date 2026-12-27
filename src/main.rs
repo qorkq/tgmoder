@@ -35,6 +35,7 @@ const UPDATES: &[&str] = &[
 
 impl App {
     async fn sweep(&self, now: i64) -> Result<()> {
+        self.store.expire_warnings(now)?;
         self.sweep_deletions(now).await?;
         self.sweep_users(now).await?;
         for (key, challenge) in self.store.due("captcha:", now)? {
