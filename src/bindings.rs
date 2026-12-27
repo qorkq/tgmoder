@@ -100,7 +100,7 @@ fn category_list(chat: i64, config: &Value, id: &str, title: &str, index: usize)
 }
 
 fn custom_menu(chat: i64, active: &str) -> Value {
-    let body = "<b>Команды и автоответы</b>\n\n<b>Команда</b> вызывает подготовленное сообщение. Например, по /faq можно отправлять ответы на частые вопросы.\n\n<b>Автоответ</b> срабатывает на фразу, слово или часть текста без команды.\n\n<b>Псевдоним</b> даёт команде ещё одно имя. Права на её запуск сохраняются.";
+    let body = "<b>Команды и автоответы</b>\n\n<b>Команда</b> вызывает подготовленное сообщение. Например, /faq и #faq могут прислать ответы на частые вопросы.\n\n<b>Автоответ</b> срабатывает на фразу, слово или часть текста без команды.\n\n<b>Псевдоним</b> даёт команде ещё одно имя. Права на её запуск сохраняются.";
     let mut rows = vec![];
     for (id, icon, title) in CATEGORIES {
         let selected = active == id;
@@ -212,7 +212,7 @@ pub fn prompt(key: &str) -> Option<String> {
         }
         "bind_replies_remove" => "Укажите фразу для удаления, например Как дела?",
         "bind_aliases_add" => {
-            "Отправьте новое имя и исходную команду через знак «=». Например, /тишина = /mute"
+            "Отправьте новое имя и исходную команду через знак «=». Например, /тишина = /mute.\n\nВ группе тот же псевдоним можно добавить сообщением /personal тишина $/mute."
         }
         "bind_aliases_remove" => "Укажите псевдоним для удаления, например /тишина.",
         _ => return None,
@@ -355,17 +355,42 @@ pub fn change(
 /// to validate against the current bot, including when a message targets another bot.
 pub fn expand(config: &Value, command: &str) -> String {
     let trimmed = command.trim_start();
-    let Some(body) = trimmed.strip_prefix(commands::PREFIXES) else {
+    let hashtag = trimmed.starts_with('#');
+    let body = if let Some(body) = trimmed.strip_prefix('#') {
+        body
+    } else if let Some(body) = trimmed.strip_prefix(commands::PREFIXES) {
+        body
+    } else {
         return command.into();
     };
     let end = body.find(char::is_whitespace).unwrap_or(body.len());
     let head = &body[..end];
     let (original, address) = head.split_at(head.find('@').unwrap_or(head.len()));
     let name = original.to_lowercase();
-    if reserved(&name) || config["custom"][&name].is_string() {
+    if reserved(&name) {
         return command.into();
     }
-    let Some(target) = config["aliases"][&name].as_str().and_then(command_name) else {
+    let direct = config["custom"][&name].is_string();
+    let alias = config["aliases"][&name].as_str().and_then(command_name);
+    // Hashtags can trigger personal responses only. Recheck the destination
+    // even for old aliases imported from a backup.
+    if hashtag {
+        let target = if direct {
+            &name
+        } else if let Some(alias) = &alias {
+            alias
+        } else {
+            return command.into();
+        };
+        if !reserved(target) && config["custom"][target].is_string() {
+            return format!("/{target}{address}{}", &body[end..]);
+        }
+        return command.into();
+    }
+    if direct {
+        return command.into();
+    }
+    let Some(target) = alias else {
         return command.into();
     };
     if !valid_target(config, &target) {

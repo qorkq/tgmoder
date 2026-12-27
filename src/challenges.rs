@@ -44,7 +44,7 @@ pub fn format_template(raw: &str, user: &Value, chat: &Value, timeout: i64) -> S
 fn expand(raw: &str, user: &Value, chat: &Value, timeout: i64, html: bool) -> String {
     let literal = |v: &str| if html { escape(v) } else { v.to_owned() };
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?mi:^<protected>[ \t]*\r?\n|<protected>)|\{(?i:MENTION|TIMER|USERNAME|NAME|ID|GROUP|TITLE)\}").unwrap()
+        Regex::new(r"(?mi:^<protected>[ \t]*\r?\n|<protected>)|\{(?i:MENTION|TIMER|USERNAME|NAME|ID|GROUP|GROUPNAME|TITLE)\}").unwrap()
     });
     let id = num(&user["id"]);
     let label = literal(&name(user));
@@ -65,7 +65,7 @@ fn expand(raw: &str, user: &Value, chat: &Value, timeout: i64, html: bool) -> St
             "{TIMER}" => result.push_str(&timer),
             "{USERNAME}" => result.push_str(&label),
             "{NAME}" => result.push_str(&name),
-            "{GROUP}" | "{TITLE}" => result.push_str(&title),
+            "{GROUP}" | "{GROUPNAME}" | "{TITLE}" => result.push_str(&title),
             "{ID}" => result.push_str(&id.to_string()),
             _ => {}
         }

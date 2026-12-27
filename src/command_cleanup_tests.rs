@@ -21,7 +21,8 @@ async fn cleanup_preserves_original_command_prefixes_roles_and_addresses() -> Re
     f.click(10, 10, "s:-1001:delete_commands").await?;
     let screen = f.requests("editMessageText").pop().unwrap();
     f.click(10, 10, &callback_for(&screen, "👮 /")).await?;
-    f.click(10, 10, &callback_for(&screen, "👥 ! ; .")).await?;
+    f.click(10, 10, &callback_for(&screen, "👥 ! ; . #"))
+        .await?;
     let cfg = f.app.config(G)?;
     assert_eq!(cfg["deleteAdminCommands"], "slash");
     assert_eq!(cfg["deleteUserCommands"], "other");

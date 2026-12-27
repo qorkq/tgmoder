@@ -3,7 +3,7 @@
 use super::{button, screen, tr};
 use crate::app::{Context, admin, num, text};
 use serde_json::{Value, json};
-use tgmoderator::{commands, settings};
+use tgmoderator::{bindings, commands, settings};
 
 const STAFF: &str = "deleteAdminCommands";
 const MEMBERS: &str = "deleteUserCommands";
@@ -47,8 +47,8 @@ pub(super) fn panel(chat: i64, cfg: &Value) -> Value {
     let mut rows = Vec::new();
     let mut body = tr(
         en,
-        "🤖 <b>Удаление команд</b>\n\nВыберите команды, которые я уберу после обработки. Можно оставить в чате <code>/rules</code> и скрыть <code>!rules</code>, <code>.rules</code> и <code>;rules</code>. Ответы бота настраиваются отдельно.",
-        "🤖 <b>Command cleanup</b>\n\nChoose which commands to remove after processing. For example, keep <code>/rules</code> and remove <code>!rules</code>, <code>.rules</code> and <code>;rules</code>. Bot replies have separate timers.",
+        "🤖 <b>Удаление команд</b>\n\nВыберите команды, которые я уберу после обработки. Можно оставить в чате <code>/rules</code> и скрыть <code>!rules</code>, <code>.rules</code> и <code>;rules</code>. Для # учитываются только свои команды группы. Ответы бота настраиваются отдельно.",
+        "🤖 <b>Command cleanup</b>\n\nChoose which commands to remove after processing. For example, keep <code>/rules</code> and remove <code>!rules</code>, <code>.rules</code> and <code>;rules</code>. Only hashtags bound to custom commands count. Bot replies have separate timers.",
     ).to_owned();
     for (field, icon, title) in [
         (STAFF, "👮", tr(en, "Администраторы", "Administrators")),
@@ -58,7 +58,7 @@ pub(super) fn panel(chat: i64, cfg: &Value) -> Value {
         let options = [
             ("off", tr(en, "Не удалять", "Keep")),
             ("slash", "/"),
-            ("other", "! ; ."),
+            ("other", "! ; . #"),
             ("all", tr(en, "Все", "All")),
         ];
         let label = options.iter().find(|(k, _)| *k == active).unwrap().1;
@@ -97,7 +97,8 @@ fn matches_text(cfg: &Value, staff: bool, message: &Value) -> bool {
         return true;
     }
     let raw = text(&message["text"]).trim_start();
-    if !raw.starts_with(commands::PREFIXES) {
+    let personal_tag = raw.starts_with('#') && bindings::expand(cfg, raw).starts_with('/');
+    if !raw.starts_with(commands::PREFIXES) && !personal_tag {
         return false;
     }
     let slash = raw.starts_with('/');

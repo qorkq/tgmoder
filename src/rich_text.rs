@@ -160,7 +160,7 @@ pub fn configured_or(cfg: &Value, field: &str, raw: &str, user: &Value, chat: &V
 
 pub(crate) static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?im)^<protected>[ \t]*\r?\n|<protected>|\{(NAME|FIRSTNAME|LASTNAME|SURNAME|FULLNAME|USERNAME|MENTION|ID|USERID|GROUP|TITLE|CHATID|GROUPID)\}").unwrap()
+    r"(?im)^<protected>[ \t]*\r?\n|<protected>|\{(NAME|FIRSTNAME|LASTNAME|SURNAME|FULLNAME|USERNAME|MENTION|ID|USERID|GROUP|GROUPNAME|TITLE|CHATID|GROUPID)\}").unwrap()
 });
 
 pub(crate) fn replace(raw: &str, user: &Value, chat: &Value) -> Option<String> {
@@ -172,7 +172,7 @@ pub(crate) fn replace(raw: &str, user: &Value, chat: &Value) -> Option<String> {
     let username = text(&user["username"]);
     let title = text(&chat["title"]);
     Some(match raw.to_ascii_uppercase().as_str() {
-        "{GROUP}" | "{TITLE}" if !title.is_empty() => title.into(),
+        "{GROUP}" | "{GROUPNAME}" | "{TITLE}" if !title.is_empty() => title.into(),
         "{CHATID}" | "{GROUPID}" if chat["id"].is_i64() => chat["id"].to_string(),
         _ if !user.is_object() => return None,
         "{FIRSTNAME}" | "{NAME}" => if first.is_empty() {

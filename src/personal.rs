@@ -290,6 +290,15 @@ impl App {
         }
         let is_word = matches!(name, "badd" | "bdel" | "b2add" | "b2del");
         let (k, v) = split_name(name, args);
+        // An explicit '=' lets authors keep a literal '$/...' in a reply.
+        let (name, v) = if name == "personal"
+            && v.starts_with("$/")
+            && !args[k.len()..].trim_start().starts_with('=')
+        {
+            ("alias", &v[1..])
+        } else {
+            (name, v)
+        };
         let id = if name == "personal" {
             "custom"
         } else {

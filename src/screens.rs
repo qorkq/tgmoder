@@ -198,7 +198,7 @@ const ADVANCED: &str = "<b>Сообщения и порядок в чате</b>
 /block и /unblock — заблокировать или разрешить GIF, стикер либо набор
 
 <b>Ответы бота</b>
-Создайте команду <code>/personal адрес = Встречаемся у входа</code>. Для ответа на фразу отправьте <code>/reply где встреча = У входа</code>.
+Создайте команду <code>/personal адрес = Встречаемся у входа</code>. Вызовите её через /адрес или #адрес. Для ответа на фразу отправьте <code>/reply где встреча = У входа</code>.
 /commands — открыть в личке список команд и фраз
 /alias — добавить второе имя команде
 /unpersonal, /unreply и /unalias — убрать запись
@@ -227,7 +227,7 @@ Reply with /report to flag a message. An administrator can use <code>/interventi
 /block and /unblock manage GIFs, stickers and sticker sets.
 
 <b>Replies</b>
-Try <code>/personal address = Meet at the gate</code> or <code>/reply where = At the gate</code>.
+Try <code>/personal address = Meet at the gate</code> (use /address or #address) or <code>/reply where = At the gate</code>.
 /commands opens a private list of commands and replies. /alias adds a shortcut.
 /unpersonal, /unreply and /unalias remove entries.
 

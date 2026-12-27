@@ -175,3 +175,51 @@ async fn special_roles_include_multiple_assignments_and_expiry_and_recheck_acces
     assert!(db.assigned_roles(-2002, 100, 0, 20)?.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn hashtags_only_resolve_to_personal_responses_in_the_addressed_group() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.bot_admin();
+    f.message(G, 10, 1, "/personal адрес = Группа {GROUPNAME}")
+        .await?;
+    f.message(G, 10, 2, "/personal место $/адрес").await?;
+    f.message(G, 10, 3, "/personal тише $/mute").await?;
+    f.message(G, 10, 4, "/personal пример = $/mute").await?;
+    f.message(G, 11, 5, "/personal тайно $/ban").await?;
+    let cfg = f.app.config(G)?;
+    assert_eq!(cfg["aliases"], json!({"место":"адрес","тише":"mute"}));
+    assert_eq!(cfg["custom"]["пример"], "$/mute");
+    f.click(10, 10, "t:-1001:deleteUserCommands.other").await?;
+    let before = f.requests("sendMessage").len();
+    for (mid, input) in [
+        (6, "#место@OtherBot"),
+        (7, "#неизвестно"),
+        (8, "привет #место"),
+        (9, "#ban 42"),
+        (10, "#тише 42 1ч"),
+        (11, "#мут 42 1ч"),
+    ] {
+        f.message(G, 10, mid, input).await?;
+    }
+    f.message(-1002, 11, 12, "#адрес").await?;
+    assert_eq!(f.requests("sendMessage").len(), before);
+    assert!(f.requests("deleteMessage").is_empty());
+    for (mid, input) in [(13, "#АДРЕС"), (14, " #Место@ExampleBot ещё")] {
+        f.message(G, 11, mid, input).await?;
+        assert_eq!(
+            f.requests("sendMessage").last().unwrap()["text"],
+            "Группа Test"
+        );
+        assert_eq!(
+            f.requests("deleteMessage").last().unwrap()["message_id"],
+            mid
+        );
+    }
+    assert_eq!(f.requests("sendMessage").len(), before + 2);
+    f.message(G, 11, 15, "/тише 42 1ч").await?;
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("restrictChatMember").is_empty());
+    f.message(G, 10, 16, "/тише 42 1ч").await?;
+    assert_eq!(f.requests("restrictChatMember")[0]["user_id"], 42);
+    Ok(())
+}
