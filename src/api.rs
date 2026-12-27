@@ -11,6 +11,7 @@ struct Rejection {
     method: String,
     code: i64,
     wait: Option<u32>,
+    forward_source_gone: bool,
 }
 
 impl std::fmt::Display for Rejection {
@@ -34,6 +35,11 @@ impl std::error::Error for Rejection {}
 pub(crate) fn rejected(err: &anyhow::Error, method: &str, code: i64) -> bool {
     err.downcast_ref::<Rejection>()
         .is_some_and(|e| e.method == method && e.code == code)
+}
+
+pub(crate) fn forward_source_gone(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Rejection>()
+        .is_some_and(|e| e.forward_source_gone)
 }
 
 pub(crate) fn retry_after(err: &anyhow::Error) -> Option<i64> {
@@ -185,7 +191,22 @@ impl Api {
             } else {
                 None
             };
+            let forward_source_gone = code == 400
+                && method == "forwardMessage"
+                && v["description"].as_str().is_some_and(|s| {
+                    let s = s.to_ascii_lowercase();
+                    [
+                        "message to forward not found",
+                        "message can't be forwarded",
+                        "message can not be forwarded",
+                        "message cannot be forwarded",
+                        "chat_forwards_restricted",
+                    ]
+                    .iter()
+                    .any(|needle| s.contains(needle))
+                });
             return Err(Rejection {
+                forward_source_gone,
                 method: method.to_owned(),
                 code,
                 wait,

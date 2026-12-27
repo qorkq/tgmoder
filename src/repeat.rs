@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 #[path = "post_calendar.rs"]
 mod calendar;
+#[path = "recurring_poll.rs"]
+pub(crate) mod poll;
 pub(crate) const SLOTS: std::ops::RangeInclusive<usize> = 1..=50;
 const PAGE: usize = 8;
 
@@ -26,11 +28,7 @@ fn field(n: usize) -> String {
 }
 
 pub fn is_text_key(key: &str) -> bool {
-    key == "repeatText"
-        || key
-            .strip_prefix("repeatText")
-            .and_then(slot)
-            .is_some_and(|n| n > 1)
+    poll::index(key).is_some()
 }
 
 pub fn handles(key: &str) -> bool {
@@ -62,6 +60,10 @@ pub fn prompt(key: &str) -> Option<String> {
 }
 
 fn content(cfg: &Value, n: usize) -> bool {
+    poll::source(cfg, n).is_object() || template_content(cfg, n)
+}
+
+fn template_content(cfg: &Value, n: usize) -> bool {
     let key = field(n);
     !text(&cfg[&key]).trim().is_empty()
         || !text(&cfg["attachments"][&key]["file_id"]).trim().is_empty()
@@ -110,9 +112,14 @@ fn clear(cfg: &mut Value, n: usize) {
         }
     }
     if let Some(map) = cfg.as_object_mut() {
-        for prefix in ["repeatEnabled", "repeatInterval", "repeatMode"]
-            .into_iter()
-            .chain(calendar::KEYS)
+        for prefix in [
+            "repeatEnabled",
+            "repeatInterval",
+            "repeatMode",
+            "repeatPoll",
+        ]
+        .into_iter()
+        .chain(calendar::KEYS)
         {
             map.remove(&format!("{prefix}{n}"));
         }
@@ -140,11 +147,10 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         return Ok((cfg, format!("repeat_{n}")));
     }
     if is_text_key(key) {
-        let n = if key == "repeatText" {
-            1
-        } else {
-            slot(&key["repeatText".len()..]).ok_or(stale)?
-        };
+        let n = poll::index(key).ok_or(stale)?;
+        if poll::source(config, n).is_object() {
+            return Err(stale.into());
+        }
         let input = value.ok_or(stale)?.trim();
         if input.is_empty() || input.encode_utf16().count() > 4096 {
             return Err("Пришлите текст длиной от 1 до 4096 символов.".into());
@@ -174,9 +180,12 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     match (prefix, param, value) {
         ("repeatEnabled", "", None) => {
             if !content(config, n) {
-                return Err("Сначала настройте текст, медиа или кнопки сообщения.".into());
+                return Err("Сначала добавьте текст, медиа, кнопки или опрос.".into());
             }
             cfg[base] = json!(!active(config, n));
+            if cfg[base] == true && poll::source(config, n).is_object() {
+                cfg[format!("repeatPoll{n}")]["pause"] = Value::Null;
+            }
         }
         ("repeatInterval", "", Some(raw)) => {
             let max = maximum(mode(config, n));
@@ -221,6 +230,12 @@ fn screen(body: &str, rows: Vec<Vec<Value>>) -> Value {
 }
 
 pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
+    if let Some(key) = page.strip_prefix("edit_")
+        && let Some(n) = poll::index(key)
+        && poll::attached(cfg, key)
+    {
+        return render(chat, cfg, &format!("repeat_{n}"));
+    }
     let go = |name: &str, dest: &str| vec![button(name, format!("s:{chat}:{dest}"))];
     let set = |name: &str, key: &str| button(name, format!("t:{chat}:{key}"));
     let back = |dest: &str| go("🔙 Назад", dest);
@@ -245,7 +260,13 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            let title = if title.is_empty() {
+            let title = if poll::source(cfg, n).is_object() {
+                let q = text(&poll::source(cfg, n)["question"])
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("📊 {}", q.chars().take(36).collect::<String>())
+            } else if title.is_empty() {
                 if cfg["attachments"][&key].is_object() {
                     "📸 Медиа".into()
                 } else if content(cfg, n) {
@@ -292,7 +313,7 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
         remove["style"] = json!("danger");
         return Some(screen(
             &format!(
-                "🗑 <b>Удалить сообщение №{n}?</b>\n\nТекст, медиа, кнопки и расписание этого сообщения будут удалены."
+                "🗑 <b>Удалить сообщение №{n}?</b>\n\nСодержимое и расписание этой публикации будут удалены. Исходный опрос останется в переписке."
             ),
             vec![vec![remove], go("✖️ Отмена", &format!("repeat_{n}"))],
         ));
@@ -330,26 +351,40 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
     } else {
         "✔️ Включить"
     };
+    let p = poll::source(cfg, n);
+    let mut rows = vec![vec![set(label, &format!("repeatEnabled{n}"))]];
+    if !p.is_object() {
+        rows.push(go("✍🏻 Настроить сообщение", &format!("edit_{key}")))
+    }
+    if !template_content(cfg, n) {
+        let label = match (p.is_object(), cfg["lang"] == "en") {
+            (true, true) => "📊 Replace poll",
+            (true, false) => "📊 Заменить опрос",
+            (false, true) => "📊 Poll",
+            (false, false) => "📊 Опрос",
+        };
+        rows.push(vec![button(label, format!("poll:{chat}:{key}"))]);
+    }
+    rows.extend([
+        vec![button(
+            "👀 Полный предпросмотр",
+            format!("v:{chat}:{key}.all"),
+        )],
+        choices.to_vec(),
+        vec![button(
+            &format!("🕑 Интервал · {amount} {suffix}"),
+            format!("e:{chat}:repeatInterval{n}"),
+        )],
+        go("🗓 Расписание и параметры", &format!("repeat_calendar_{n}")),
+        go("🗑 Удалить сообщение", &format!("repeat_delete_{n}")),
+        back("repeat"),
+    ]);
+    let details = poll::description(p);
     Some(screen(
         &format!(
-            "🕑 <b>Сообщение №{n}</b>\n\n<b>Статус:</b> {status}\n<b>Интервал:</b> {amount} {suffix}\n\nВыберите единицы и задайте интервал публикации."
+            "🕑 <b>Сообщение №{n}</b>\n\n<b>Статус:</b> {status}\n<b>Интервал:</b> {amount} {suffix}{details}\n\nВыберите единицы и задайте интервал публикации."
         ),
-        vec![
-            vec![set(label, &format!("repeatEnabled{n}"))],
-            go("✍🏻 Настроить сообщение", &format!("edit_{key}")),
-            vec![button(
-                "👀 Полный предпросмотр",
-                format!("v:{chat}:{key}.all"),
-            )],
-            choices.to_vec(),
-            vec![button(
-                &format!("🕑 Интервал · {amount} {suffix}"),
-                format!("e:{chat}:repeatInterval{n}"),
-            )],
-            go("🗓 Расписание и параметры", &format!("repeat_calendar_{n}")),
-            go("🗑 Удалить сообщение", &format!("repeat_delete_{n}")),
-            back("repeat"),
-        ],
+        rows,
     ))
 }
 
@@ -369,6 +404,7 @@ fn matches_schedule(job: &Value, cfg: &Value, n: usize) -> bool {
     job["mode"] == mode(cfg, n)
         && job["interval"] == interval(cfg, n)
         && job["calendar"] == calendar::signature(cfg, n)
+        && job["poll"] == poll::source(cfg, n)["version"]
 }
 
 impl App {
@@ -407,7 +443,7 @@ impl App {
                     &json!({
                         "chat":chat,"slot":n,"mode":mode(cfg,n),"interval":interval(cfg,n),
                         "count":0,"next":next,"calendar":calendar::signature(cfg,n),
-                        "last":previous["last"]
+                        "last":previous["last"],"poll":poll::source(cfg,n)["version"]
                     }),
                     next,
                 )?;
@@ -484,18 +520,23 @@ impl App {
                 continue;
             }
             self.store.put(&cooldown, &json!(true), now + 4)?;
-            let outcome = templates::send(
-                &self.api,
-                chat,
-                &cfg,
-                &name,
-                crate::rich_text::configured(&cfg, &name, &Value::Null, &context),
-                "all",
-                cfg[format!("repeatTopic{n}")]
-                    .as_i64()
-                    .or_else(|| cfg["defaultTopic"].as_i64()),
-            )
-            .await;
+            let thread = cfg[format!("repeatTopic{n}")]
+                .as_i64()
+                .or_else(|| cfg["defaultTopic"].as_i64());
+            let outcome = if poll::source(&cfg, n).is_object() {
+                self.post_poll(chat, &cfg, n, now, thread).await
+            } else {
+                templates::send(
+                    &self.api,
+                    chat,
+                    &cfg,
+                    &name,
+                    crate::rich_text::configured(&cfg, &name, &Value::Null, &context),
+                    "all",
+                    thread,
+                )
+                .await
+            };
             // Retain messages counted during the upload without overwriting a
             // schedule changed by an administrator.
             let saved = self.store.get(&key, 0)?;

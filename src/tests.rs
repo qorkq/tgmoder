@@ -5030,3 +5030,145 @@ async fn multisend_waits_on_an_explicit_rate_limit_then_checks_access_again() ->
     }
     Ok(())
 }
+
+fn private_poll() -> Value {
+    json!({"message_id":302,"from":{"id":10},"chat":chat_info(10),"date":100,
+         "poll":{"id":"abc","question":"Суббота < воскресенье & пятница?","type":"regular",
+                 "options":[{"text":"Да"},{"text":"Нет"}],"is_anonymous":true,"is_closed":false,
+                 "total_voter_count":8,"explanation":"not part of the saved state"}})
+}
+
+#[tokio::test]
+async fn recurring_poll_preserves_the_vote_and_never_retries_a_deleted_source() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.click(10, 10, "t:-1001:repeatAdd").await?;
+    let key = callback_for(f.requests("editMessageText").last().unwrap(), "📊 Опрос");
+    f.click(-1001, 10, &key).await?;
+    let prompt = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(prompt["chat_id"], 10);
+    assert!(text(&prompt["text"]).contains("Группа"));
+    let original = private_poll();
+    f.app.update(&json!({"message":original}), 100).await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["repeatEnabled1"], false);
+    assert_eq!(cfg["repeatPoll1"]["owner"], 10);
+    assert_eq!(cfg["repeatPoll1"]["message"], 302);
+    assert!(cfg["repeatPoll1"]["options"].is_null());
+    assert!(cfg["repeatPoll1"]["explanation"].is_null());
+    let card = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&card["text"]).contains("&lt; воскресенье &amp;"));
+    assert!(!card.to_string().contains("edit_repeatText"));
+    assert!(f.app.store.get("repeat:-1001:1", 0)?.is_null());
+    let base = f.app.api.mock.take().unwrap();
+    let count = Cell::new(0);
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        if method != "forwardMessage" {
+            return Ok(v);
+        }
+        count.set(count.get() + 1);
+        match count.get() {
+            3 => Api::decode(
+                method,
+                json!({"ok":false,"error_code":429,"parameters":{"retry_after":90}}),
+            ),
+            5 => Api::decode(
+                method,
+                json!({"ok":false,"error_code":400,"description":"Bad Request: message to forward not found"}),
+            ),
+            i => Ok(json!({"message_id":900+i,"poll":{"id":"abc","is_closed":false}})),
+        }
+    }));
+    f.click(-1001, 10, "v:-1001:repeatText.all").await?;
+    assert_eq!(f.requests("forwardMessage")[0]["chat_id"], 10);
+    f.click(10, 10, "e:-1001:repeatInterval1").await?;
+    f.message(10, 10, 303, "1").await?;
+    f.click(10, 10, "t:-1001:repeatSilent1").await?;
+    f.click(10, 10, "t:-1001:repeatReplace1").await?;
+    f.click(10, 10, "e:-1001:repeatTopic1").await?;
+    f.message(10, 10, 304, "17").await?;
+    f.click(10, 10, "t:-1001:repeatEnabled1").await?;
+    f.app.sweep_repeats(159).await?;
+    assert_eq!(f.requests("forwardMessage").len(), 1);
+    f.app.sweep_repeats(160).await?;
+    f.app.sweep_repeats(220).await?;
+    f.app.sweep_repeats(309).await?;
+    assert_eq!(f.requests("forwardMessage").len(), 3);
+    assert!(f.requests("deleteMessages").is_empty());
+    f.app.sweep_repeats(310).await?;
+    assert_eq!(
+        f.requests("deleteMessages"),
+        [json!({"chat_id":-1001,"message_ids":[902]})]
+    );
+    f.app.sweep_repeats(370).await?;
+    f.app.sweep_repeats(5000).await?;
+    let all = f.requests("forwardMessage");
+    assert_eq!(all.len(), 5);
+    for post in &all[1..] {
+        assert_eq!(
+            *post,
+            json!({"chat_id":-1001,"from_chat_id":10,"message_id":302,"message_thread_id":17,"disable_notification":true})
+        );
+    }
+    assert!(f.requests("sendPoll").is_empty());
+    assert!(f.requests("copyMessage").is_empty());
+    let stopped = f.app.config(-1001)?;
+    assert_eq!(stopped["repeatPoll1"]["pause"], "source");
+    assert_eq!(stopped["repeatEnabled1"], false);
+    assert!(f.app.store.get("repeat:-1001:1", 0)?.is_null());
+    assert!(repeat::poll::may_enable(&stopped, "repeatEnabled1", 10, 5010).is_err());
+    assert!(
+        text(&panel::view(&chat_info(-1001), &stopped, "repeat_1")["text"]).contains("удалено")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_polls_have_a_bound_author_and_settings_revision() -> Result<()> {
+    let f = Fixture::new()?;
+    let draft = json!({"repeatEnabled50":false, "repeatInterval50":1});
+    let state = json!({"key":"repeatText50","op":"poll","chat":-1001});
+    let original = private_poll();
+    for patch in [
+        json!({"has_protected_content":true}),
+        json!({"chat":chat_info(-1001)}),
+        json!({"from":{"id":42}}),
+        json!({"message_id":0}),
+        json!({"poll":{"id":"1","question":"?","is_anonymous":false}}),
+        json!({"poll":{"id":"1","question":"?","is_anonymous":true,"is_closed":true}}),
+        json!({"poll":{"id":"1","question":"?","is_anonymous":true,"close_date":99}}),
+    ] {
+        let mut msg = original.clone();
+        msg.as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        assert!(repeat::poll::install(draft.clone(), &state, &msg, 100).is_err());
+    }
+    let (mut cfg, _) = repeat::poll::install(draft.clone(), &state, &original, 100).unwrap();
+    assert!(repeat::poll::install(cfg.clone(), &state, &original, 100).is_err());
+    assert!(repeat::poll::may_enable(&cfg, "repeatEnabled50", 42, 100).is_err());
+    assert!(f.app.preview_poll(&cfg, "repeatText50", 42).await.is_err());
+    assert!(
+        panel::apply_input(
+            cfg.clone(),
+            &json!({"key":"repeatText50","op":"e"}),
+            &json!({"text":"Старый ввод"})
+        )
+        .is_err()
+    );
+    assert!(
+        repeat::poll::install(json!({"repeatText50":"Запись"}), &state, &original, 100).is_err()
+    );
+    cfg["repeatEnabled50"] = json!(true);
+    f.app.store.save(-1001, &cfg, 100)?;
+    f.app.schedule_repeats(-1001, &cfg, 100)?;
+    f.admin.set(false);
+    f.app.sweep_repeats(160).await?;
+    let stopped = f.app.config(-1001)?;
+    assert_eq!(stopped["repeatEnabled50"], false);
+    assert_eq!(stopped["repeatPoll50"]["pause"], "access");
+    assert!(f.requests("forwardMessage").is_empty());
+    let (cleared, _) = repeat::change(&stopped, "repeatRemove50", None).unwrap();
+    assert!(cleared["repeatPoll50"].is_null());
+    Ok(())
+}

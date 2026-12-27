@@ -36,6 +36,12 @@ pub(crate) fn apply_input(
     {
         return crate::personal::input(&config, state, m);
     }
+    if repeat::poll::attached(&config, field) {
+        return Err(
+            "Для опроса нельзя задать текст, вложения или кнопки. Добавьте отдельную публикацию."
+                .into(),
+        );
+    }
     match op {
         "m" if template(field) => {
             config["attachments"][field] = if value.trim() == "-" {
@@ -210,21 +216,9 @@ impl App {
         Ok(())
     }
 
-    pub(crate) async fn panel_chat(&self, group: i64, user: i64) -> Result<Value> {
+    pub(crate) fn check_panel_member(&self, group: i64, user: i64, live: &Value) -> Result<()> {
         ensure!(
-            group < 0 && user > 0,
-            "Настройки доступны только администраторам этой группы."
-        );
-        ensure!(
-            self.store.upgraded_to(group)?.is_none(),
-            "Откройте настройки новой супергруппы."
-        );
-        let live = self
-            .api
-            .call("getChatMember", json!({"chat_id":group,"user_id":user}))
-            .await?;
-        ensure!(
-            present(&live) && live["user"]["id"] == user,
+            present(live) && live["user"]["id"] == user,
             "Участник больше не состоит в группе."
         );
         match text(&live["status"]) {
@@ -240,6 +234,23 @@ impl App {
                 "Настройки доступны только администраторам этой группы."
             ),
         }
+        Ok(())
+    }
+
+    pub(crate) async fn panel_chat(&self, group: i64, user: i64) -> Result<Value> {
+        ensure!(
+            group < 0 && user > 0,
+            "Настройки доступны только администраторам этой группы."
+        );
+        ensure!(
+            self.store.upgraded_to(group)?.is_none(),
+            "Откройте настройки новой супергруппы."
+        );
+        let live = self
+            .api
+            .call("getChatMember", json!({"chat_id":group,"user_id":user}))
+            .await?;
+        self.check_panel_member(group, user, &live)?;
         let chat = self.api.call("getChat", json!({"chat_id":group})).await?;
         ensure!(
             chat["id"] == group && matches!(text(&chat["type"]), "group" | "supergroup"),
@@ -269,6 +280,7 @@ impl App {
         if state.is_null()
             || (value.is_empty()
                 && state["op"] != "m"
+                && state["op"] != "poll"
                 && !(accepts_media && templates::attachment(m).is_some())
                 && !((template(field) || accepts_media)
                     && state["op"] == "e"
@@ -301,7 +313,9 @@ impl App {
         if field == "requireChangeInfo" || crate::named_roles::handles(field) {
             self.require_founder(group, uid).await?;
         }
-        let edited = if field == "subAdd" && state["op"] == "e" {
+        let edited = if state["op"] == "poll" {
+            repeat::poll::install(self.config(group)?, &state, m, now)
+        } else if field == "subAdd" && state["op"] == "e" {
             self.add_subscription(group, uid, value)
                 .await
                 .map(|c| (c, "subscriptions".to_owned()))
@@ -525,6 +539,7 @@ impl App {
             return Ok("Это предпросмотр. Проверка не запущена.".into());
         }
         let chat = self.panel_chat(group, uid).await?;
+        let config = self.config(group)?;
         let state = pending(id, uid);
         if key.split('.').next() == Some("requireChangeInfo")
             || (matches!(op, "t" | "e") && crate::named_roles::handles(key))
@@ -584,7 +599,15 @@ impl App {
                 };
                 self.edit(m, payload).await?;
             }
+            "poll" => {
+                self.ask_poll(&chat, uid, &config, key, now).await?;
+                if id != uid {
+                    self.store.remove(&state)?;
+                    return Ok("Пришлите опрос в личные сообщения бота.".into());
+                }
+            }
             "t" => {
+                repeat::poll::may_enable(&config, key, uid, now)?;
                 let (next, page) = change(&config, key, None).map_err(anyhow::Error::msg)?;
                 let timer_key = key.split('.').next().unwrap_or_default();
                 if matches!(
@@ -620,6 +643,11 @@ impl App {
             "v" => {
                 let (field, part) = key.split_once('.').unwrap_or_default();
                 ensure!(template(field), "Кнопка недоступна.");
+                if repeat::poll::attached(&config, field) {
+                    ensure!(part == "all", "Откройте настройки опроса заново.");
+                    self.preview_poll(&config, field, uid).await?;
+                    return Ok("Опрос отправлен в личные сообщения.".into());
+                }
                 let topic = if field == "commentText" {
                     m["message_id"].as_i64()
                 } else if m["is_topic_message"] == true {
@@ -639,6 +667,10 @@ impl App {
                 .await?;
             }
             "e" | "m" | "b" | "a" | "d" => {
+                ensure!(
+                    !repeat::poll::attached(&config, key),
+                    "К опросу нельзя прикрепить текст, медиа или кнопки."
+                );
                 let prompt=match op {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),

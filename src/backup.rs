@@ -103,6 +103,7 @@ fn transferable(key: &str, defaults: &Value) -> bool {
 }
 
 fn portable(mut cfg: Value) -> Value {
+    repeat::poll::strip(&mut cfg);
     let defaults = settings::defaults();
     if let Some(fields) = cfg.as_object_mut() {
         fields.retain(|k, _| transferable(k, &defaults));
@@ -111,6 +112,7 @@ fn portable(mut cfg: Value) -> Value {
 }
 
 fn proposed(mut destination: Value, snapshot: &Value, same: bool) -> Result<Value> {
+    let polls = destination.clone();
     let defaults = settings::defaults();
     let obj = destination.as_object_mut().context(EXPIRED)?;
     obj.retain(|k, _| !transferable(k, &defaults));
@@ -140,6 +142,7 @@ fn proposed(mut destination: Value, snapshot: &Value, same: bool) -> Result<Valu
             }
         }
     }
+    repeat::poll::preserve(&polls, &mut destination);
     for (enabled, kind) in [("captcha", "captchaMode"), ("guardCaptcha", "guardMode")] {
         if destination[enabled] == true
             && let Some(error) = web_config::missing(text(&destination[kind]))
@@ -316,7 +319,7 @@ impl App {
             format!("В том числе {}.\n", changed.join(", "))
         };
         let body = format!(
-            "💾 <b>Восстановление настроек</b>\n\nИз группы «{}»\nВ группу «{}» [<code>{group}</code>]\n\nЧисло изменений — {count}.\n{list}{}\n\n{note}Сохраню роли, предупреждения, чёрный список, привязанные чаты, темы и доступ администраторов.\n\nПодтвердите в течение трёх минут. Отменить восстановление можно будет в течение десяти минут, пока настройки не менялись.",
+            "💾 <b>Восстановление настроек</b>\n\nИз группы «{}»\nВ группу «{}» [<code>{group}</code>]\n\nЧисло изменений — {count}.\n{list}{}\n\n{note}Опросы этой группы останутся на своих местах в расписании. Сохраню роли, предупреждения, чёрный список, привязанные чаты, темы и доступ администраторов.\n\nПодтвердите в течение трёх минут. Отменить восстановление можно будет в течение десяти минут, пока настройки не менялись.",
             escape(text(&backup["name"])),
             escape(text(&target["title"])),
             summary(&next)
@@ -438,5 +441,33 @@ impl App {
             )
             .await;
         Ok(String::new())
+    }
+}
+
+#[cfg(test)]
+mod poll_tests {
+    use super::*;
+    #[test]
+    fn a_private_poll_never_travels_in_a_backup_or_turns_into_a_text_post() -> Result<()> {
+        let cfg = json!({"repeatText":"","repeatPoll1":{"owner":18,"message":99,"question":"priv"},
+            "repeatEnabled1":true,"repeatTopic1":11,"repeatDays1":[1,3],"repeatMinutes":10,"repeatText2":"обычное","repeatEnabled2":true});
+        let snapshot = portable(cfg.clone());
+        assert!(!snapshot.to_string().contains("priv"));
+        assert!(snapshot["repeatEnabled1"].is_null());
+        assert_eq!(snapshot["repeatText2"], "обычное");
+        let other = json!({"repeatText":"чужой текст","repeatEnabled1":true,"repeatMinutes":33,
+            "attachments":{"repeatText":{"file_id":"xyz"}},"buttons":{"repeatText":[[{"text":"Чужая"}]]}});
+        for same in [false, true] {
+            let restored = proposed(cfg.clone(), &other, same)?;
+            assert_eq!(restored["repeatPoll1"], cfg["repeatPoll1"]);
+            assert_eq!(restored["repeatTopic1"], 11);
+            assert_eq!(restored["repeatDays1"], json!([1, 3]));
+            assert_eq!(restored["repeatMinutes"], 10);
+            assert_eq!(restored["repeatEnabled1"], true);
+            assert!(restored["attachments"]["repeatText"].is_null());
+            assert!(restored["buttons"]["repeatText"].is_null());
+            assert_eq!(restored["repeatText"], "");
+        }
+        Ok(())
     }
 }
