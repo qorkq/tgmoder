@@ -157,7 +157,12 @@ impl Context<'_> {
             fallback
         };
         let content = render(label(self.config, key, fallback), self.user, self.chat);
-        templates::send(self.api, target, self.config, key, &content, "all", None).await
+        let topic = if target == self.group() {
+            self.config["defaultTopic"].as_i64()
+        } else {
+            None
+        };
+        templates::send(self.api, target, self.config, key, &content, "all", topic).await
     }
 
     async fn member_notice(&self, target: i64, key: &str, fallback: &str) -> Result<()> {

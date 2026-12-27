@@ -599,6 +599,9 @@ impl Context<'_> {
             if people.is_empty() {
                 output.push_str("\nВ списке команды пока никого нет.")
             }
+            if self.config["accessStaff"] == "private" {
+                return self.private_report(&output, None).await;
+            }
             for part in chunks(&output) {
                 self.action_reply(part).await?;
             }

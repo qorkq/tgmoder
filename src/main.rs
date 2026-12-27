@@ -11,6 +11,7 @@ mod router;
 mod templates;
 #[cfg(test)]
 mod tests;
+mod translation;
 mod users;
 
 use anyhow::{Context as _, Result, ensure};

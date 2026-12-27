@@ -127,6 +127,84 @@ impl App {
         }
     }
 
+    async fn linked_post(&self, m: &Value, now: i64) -> Result<()> {
+        let chat = &m["chat"];
+        let id = num(&chat["id"]);
+        let mid = num(&m["message_id"]);
+        if mid <= 0 || id >= 0 {
+            return Ok(());
+        }
+        let key = format!("post:{id}:{mid}");
+        if self.store.get(&key, now)? == true {
+            return Ok(());
+        }
+        let config = self.config(id)?;
+        let target = json!({"chat_id":id,"message_id":mid});
+        match text(&config["discussionAction"]) {
+            "delete" => {
+                self.api.call("deleteMessage", target).await?;
+                return Ok(());
+            }
+            "unpin" => {
+                if let Err(e) = self.api.call("unpinChatMessage", target).await {
+                    eprintln!("Не удалось открепить публикацию: {e}");
+                }
+            }
+            _ => {}
+        }
+        self.store.put(&key, &json!(true), 0)?;
+        if config["commentOn"] == true
+            && (!text(&config["commentText"]).trim().is_empty()
+                || config["attachments"]["commentText"].is_object()
+                || config["buttons"]["commentText"]
+                    .as_array()
+                    .is_some_and(|b| !b.is_empty()))
+        {
+            crate::templates::send(
+                &self.api,
+                id,
+                &config,
+                "commentText",
+                &render(text(&config["commentText"]), &m["sender_chat"], chat),
+                "all",
+                Some(mid),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn anonymous_command(&self, m: &Value, now: i64) -> Result<()> {
+        let chat = &m["chat"];
+        let id = num(&chat["id"]);
+        if id >= 0
+            || !matches!(text(&chat["type"]), "group" | "supergroup")
+            || m["forward_origin"].is_object()
+            || m["via_bot"].is_object()
+        {
+            return Ok(());
+        }
+        let config = self.config(id)?;
+        let cmd = mapped_command(m, &config, &self.bot);
+        let authorized = match text(&cmd["name"]) {
+            "ban" | "unban" | "kick" | "mute" | "unmute" | "warn" | "unwarn" => {
+                config["anonBan"] == true
+            }
+            "delwarn" => config["anonBan"] == true && config["anonDelete"] == true,
+            "del" | "logdel" => config["anonDelete"] == true,
+            "pin" | "editpin" | "unpin" | "repin" => config["anonPin"] == true,
+            "delpin" => config["anonPin"] == true && config["anonDelete"] == true,
+            "mod" | "unmod" | "free" | "unfree" | "role" => config["anonPromote"] == true,
+            _ => false,
+        };
+        if authorized {
+            self.context(chat, &m["sender_chat"], m, &config, "admin", now)
+                .route_command(&cmd)
+                .await?;
+        }
+        Ok(())
+    }
+
     async fn message(&self, m: &Value, edited: bool, now: i64) -> Result<()> {
         let chat = &m["chat"];
         let id = num(&chat["id"]);
@@ -134,6 +212,22 @@ impl App {
         let uid = num(&user["id"]);
         let by_channel = m["sender_chat"].is_object();
         if id == 0 || (edited && id > 0) {
+            return Ok(());
+        }
+        if m["guest_bot_caller_user"].is_object() || m["guest_bot_caller_chat"].is_object() {
+            // Only run content filters. A guest bot cannot issue commands, edit
+            // a pending setting, or act for an anonymous administrator.
+            if id < 0 {
+                let mut guest = m.clone();
+                guest["sender_chat"] = m["guest_bot_caller_chat"].clone();
+                guest["from"] = m["guest_bot_caller_user"].clone();
+                if guest["sender_chat"].is_object() || num(&guest["from"]["id"]) > 0 {
+                    let config = self.config(id)?;
+                    self.context(chat, &guest["from"], &guest, &config, "user", now)
+                        .filter(edited, false)
+                        .await?;
+                }
+            }
             return Ok(());
         }
         if id < 0 && is_service(m) {
@@ -153,16 +247,19 @@ impl App {
             }
             return Ok(());
         }
-        if m["sender_chat"]["id"] == id {
+        if m["is_automatic_forward"] == true {
+            if !edited {
+                self.linked_post(m, now).await?;
+            }
             return Ok(());
         }
-        if (!by_channel && (uid == 0 || user["is_bot"] == true))
-            || m["is_automatic_forward"] == true
-        {
-            if m["is_automatic_forward"] == true {
-                self.store
-                    .put(&format!("post:{id}:{}", m["message_id"]), &json!(true), 0)?;
+        if m["sender_chat"]["id"] == id {
+            if !edited {
+                self.anonymous_command(m, now).await?;
             }
+            return Ok(());
+        }
+        if !by_channel && (uid <= 0 || user["is_bot"] == true) {
             return Ok(());
         }
         if id > 0 && id == uid && chat["type"] == "private" && !by_channel {
@@ -240,6 +337,9 @@ impl App {
             }
             return Ok(());
         }
+        if matches!(name, "magic" | "unmagic" | "topic_default") && admin(&role) {
+            self.panel_chat(id, uid).await?;
+        }
         if ctx.route_command(&cmd).await?
             && config["deleteCommands"] == true
             && !(name == "report" && config["reportClean"] == true)
@@ -288,7 +388,19 @@ impl Context<'_> {
         let overridden = self.config["adminOnly"]
             .as_array()
             .is_some_and(|list| list.iter().any(|x| x == name));
-        if overridden && !admin(self.role) {
+        let mode = match name {
+            "rules" => "accessRules",
+            "staff" => "accessStaff",
+            "me" => "accessMe",
+            "link" => "accessLink",
+            "translate" => "accessTranslate",
+            _ => "",
+        };
+        let access = text(&self.config[mode]);
+        if (overridden && !admin(self.role))
+            || access == "off"
+            || (access == "admin" && !admin(self.role) && self.role != "moderator")
+        {
             self.send("У вас нет прав на эту команду.", json!({}))
                 .await?;
             return Ok(true);
@@ -313,6 +425,34 @@ impl Context<'_> {
                     .send(chat, settings::help(if en { "main_en" } else { "main" }))
                     .await?;
             }
+            "translate" => self.translate(text(&cmd["args"])).await?,
+            "topic_default" => {
+                if !self.allowed(name) {
+                    self.send("У вас нет прав на эту команду.", json!({}))
+                        .await?;
+                    return Ok(true);
+                }
+                let topic =
+                    if self.message["is_topic_message"] == true && text(&cmd["args"]) != "reset" {
+                        self.message["message_thread_id"]
+                            .as_i64()
+                            .filter(|n| *n > 0)
+                    } else {
+                        None
+                    };
+                let mut config = self.config.clone();
+                config["defaultTopic"] = json!(topic);
+                self.store.save(chat, &config, self.now)?;
+                self.send(
+                    if topic.is_some() {
+                        "Уведомления группы будут приходить в эту тему."
+                    } else {
+                        "Уведомления группы будут приходить в общий чат."
+                    },
+                    json!({}),
+                )
+                .await?;
+            }
             "rules" => {
                 let private = self.config["accessRules"] == "private";
                 let topic = if !private && self.message["is_topic_message"] == true {
@@ -333,9 +473,7 @@ impl Context<'_> {
             }
             "link" => {
                 let value = text(&self.config[name]);
-                let fallback = if name == "rules" {
-                    "Правила группы пока не заданы.".to_owned()
-                } else if let Some(handle) = self.chat["username"].as_str() {
+                let fallback = if let Some(handle) = self.chat["username"].as_str() {
                     format!("https://t.me/{handle}")
                 } else {
                     "Ссылка не задана. Укажите её в /settings.".to_owned()

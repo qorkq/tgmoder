@@ -330,3 +330,119 @@ async fn service_switches_and_edits_apply_only_to_matching_messages() -> Result<
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn rules_editor_sends_a_private_photo_caption_and_link() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "e:-1001:rules").await?;
+    f.message(10, 10, 1, "{name}, привет!").await?;
+    f.click(10, 10, "b:-1001:rules").await?;
+    f.message(10, 10, 2, "Подробнее - https://example.org/rules")
+        .await?;
+    f.click(10, 10, "m:-1001:rules").await?;
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":3,
+        "photo":[{"file_id":"thumb"},{"file_id":"original"}]}}),
+            100,
+        )
+        .await?;
+    f.message(-1001, 11, 4, "/rules").await?;
+    assert!(f.requests("sendPhoto").is_empty());
+    f.click(10, 10, "t:-1001:accessRules.private").await?;
+    f.message(-1001, 11, 5, "/rules").await?;
+    let photo = &f.requests("sendPhoto")[0];
+    assert_eq!(photo["chat_id"], 11);
+    assert_eq!(photo["caption"], "Test, привет!");
+    assert_eq!(photo["photo"], "original");
+    assert_eq!(
+        photo["reply_markup"]["inline_keyboard"][0][0]["url"],
+        "https://example.org/rules"
+    );
+    f.click(10, 10, "t:-1001:accessRules.off").await?;
+    f.message(-1001, 10, 6, "/rules").await?;
+    assert_eq!(f.requests("sendPhoto").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_permitted_anonymous_commands_run_and_guest_output_never_can() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut m = json!({"chat":chat_info(-1001),"message_id":1,"sender_chat":chat_info(-1001),
+        "from":{"id":1087968824,"is_bot":true},"text":"/mute 42 5м"});
+    f.app.update(&json!({"message":m}), 100).await?;
+    f.click(10, 10, "t:-1001:anonBan").await?;
+    f.app.update(&json!({"edited_message":m}), 100).await?;
+    m["guest_bot_caller_user"] = json!({"id":10});
+    f.app.update(&json!({"message":m}), 100).await?;
+    m["guest_bot_caller_user"] = Value::Null;
+    m["sender_chat"] = json!({"id":-1002,"type":"channel"});
+    f.app.update(&json!({"message":m}), 100).await?;
+    assert!(f.requests("restrictChatMember").is_empty());
+    m["sender_chat"] = chat_info(-1001);
+    f.app.update(&json!({"message":m}), 100).await?;
+    assert_eq!(f.requests("restrictChatMember")[0]["user_id"], 42);
+    m["text"] = "/role 42 moderator".into();
+    f.app.update(&json!({"message":m}), 100).await?;
+    assert_ne!(f.app.store.member(-1001, 42)?["role"], "moderator");
+    Ok(())
+}
+
+#[tokio::test]
+async fn linked_channel_posts_receive_one_reply_and_no_commands() -> Result<()> {
+    let f = Fixture::new()?;
+    let post = json!({"message_id":15,"chat":chat_info(-1001),"is_automatic_forward":true,
+        "sender_chat":{"id":-1002,"type":"channel"},"text":"/ban 42"});
+    f.app.store.save(
+        -1001,
+        &json!({"commentOn":true,"commentText":"Обсуждение","discussionAction":"unpin"}),
+        99,
+    )?;
+    for event in ["message", "edited_message", "message"] {
+        f.app.update(&json!({(event):post}), 100).await?;
+    }
+    assert!(f.requests("banChatMember").is_empty());
+    assert_eq!(
+        f.requests("unpinChatMessage"),
+        vec![json!({"chat_id":-1001,"message_id":15})]
+    );
+    let replies = f.requests("sendMessage");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["text"], "Обсуждение");
+    assert_eq!(replies[0]["reply_parameters"]["message_id"], 15);
+    f.click(10, 10, "t:-1001:discussionAction.delete").await?;
+    let mut next = post;
+    next["message_id"] = 16.into();
+    f.app.update(&json!({"message":next}), 101).await?;
+    assert_eq!(f.requests("deleteMessage")[0]["message_id"], 16);
+    assert_eq!(f.requests("sendMessage").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_admin_can_redirect_group_announcements() -> Result<()> {
+    let f = Fixture::new()?;
+    let topic = |uid| {
+        json!({"message":{"message_id":10,"chat":chat_info(-1001),
+        "message_thread_id":77,"is_topic_message":true,"from":{"id":uid},"text":"/topic_default"}})
+    };
+    f.app.update(&topic(11), 101).await?;
+    assert!(f.app.config(-1001)?["defaultTopic"].is_null());
+    f.app.update(&topic(10), 102).await?;
+    assert_eq!(f.app.config(-1001)?["defaultTopic"], 77);
+    f.click(10, 10, "t:-1001:welcomeOn.on").await?;
+    f.app
+        .update(
+            &json!({"message":{"message_id":11,"from":{"id":10},"chat":chat_info(-1001),
+        "new_chat_members":[{"id":13,"first_name":"Тест","is_bot":false}]}}),
+            103,
+        )
+        .await?;
+    assert_eq!(
+        f.requests("sendMessage").last().unwrap()["message_thread_id"],
+        77
+    );
+    f.message(-1001, 10, 12, "/topic_default reset").await?;
+    assert!(f.app.config(-1001)?["defaultTopic"].is_null());
+    Ok(())
+}

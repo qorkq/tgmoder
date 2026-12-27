@@ -334,7 +334,9 @@ impl App {
             "v" => {
                 let (field, part) = key.split_once('.').unwrap_or_default();
                 ensure!(template(field), "Кнопка недоступна.");
-                let topic = if m["is_topic_message"] == true {
+                let topic = if field == "commentText" {
+                    m["message_id"].as_i64()
+                } else if m["is_topic_message"] == true {
                     m["message_thread_id"].as_i64()
                 } else {
                     None

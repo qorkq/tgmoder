@@ -6,6 +6,7 @@ const MAX_DURATION: u32 = 365 * 86_400;
 pub fn canonical(name: &str) -> &str {
     match name {
         "старт" => "start",
+        "перевод" | "перевести" => "translate",
         "помощь" | "команды" => "help",
         "модер" | "мод" => "mod",
         "снятьмод" => "unmod",
@@ -155,7 +156,7 @@ pub fn allowed(input: &Value) -> Value {
     let admin = matches!(role, "owner" | "admin" | "cofounder");
     let permitted = match name {
         "start" | "help" | "cancel" | "rules" | "link" | "me" | "staff" | "geturl" | "pinned"
-        | "report" | "admin" | "fileid" => true,
+        | "report" | "admin" | "fileid" | "translate" => true,
         "reload" | "info" | "infopvt" | "ban" | "kick" | "unban" | "warn" | "unwarn" | "warns" => {
             admin || role == "moderator"
         }
@@ -163,7 +164,7 @@ pub fn allowed(input: &Value) -> Value {
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
         "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "send"
         | "intervention" | "inactives" | "pin" | "editpin" | "delpin" | "repin" | "unpin"
-        | "list" | "graphic" | "trend" | "magic" | "unmagic" => admin,
+        | "list" | "graphic" | "trend" | "magic" | "unmagic" | "topic_default" => admin,
         _ => false,
     };
     Value::Bool(permitted)

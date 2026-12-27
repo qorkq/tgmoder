@@ -154,7 +154,11 @@ pub async fn send(
     };
     let mut base = json!({"chat_id":target});
     if let Some(id) = thread.filter(|id| *id > 0) {
-        base["message_thread_id"] = json!(id);
+        if key == "commentText" {
+            base["reply_parameters"] = json!({"message_id":id});
+        } else {
+            base["message_thread_id"] = json!(id);
+        }
     }
     let keyboard = &config["buttons"][key];
     let show_buttons = matches!(part, "buttons" | "all")
