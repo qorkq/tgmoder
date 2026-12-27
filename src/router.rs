@@ -183,6 +183,9 @@ impl App {
                 if member["status"] != "administrator" || member["can_restrict_members"] != true {
                     self.store.pause_instant(id, None)?;
                 }
+                if member["status"] != "administrator" || member["can_delete_messages"] != true {
+                    self.store.clear_invite_gates(id)?;
+                }
                 if present(&event["new_chat_member"]) {
                     self.store.remember_group(id, num(&event["from"]["id"]))?;
                     if member["status"] == "administrator"

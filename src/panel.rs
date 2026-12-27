@@ -749,6 +749,9 @@ impl App {
             "t" => {
                 repeat::poll::may_enable(&config, key, uid, now)?;
                 let (next, page) = change(&config, key, None).map_err(anyhow::Error::msg)?;
+                if key == "checkInvite.gate" {
+                    self.check_invite_rights(&chat).await?;
+                }
                 let timer_key = key.split('.').next().unwrap_or_default();
                 if matches!(
                     timer_key,

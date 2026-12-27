@@ -36,6 +36,10 @@ impl Context<'_> {
                 }
                 s
             }
+            "entryInvites"=>{
+                let Some(progress)=self.invite_instruction()? else {return Ok(());};
+                progress
+            }
             "checkInvite"=>{
                 let count=num(&self.store.member(self.group(),self.actor())?["invited"]);
                 let need=num(&self.config["inviteCount"]).max(1);

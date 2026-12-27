@@ -118,6 +118,10 @@ fn transferable(key: &str, defaults: &Value) -> bool {
 
 fn portable(mut cfg: Value) -> Value {
     repeat::poll::strip(&mut cfg);
+    // Member invite permissions must be checked in the destination group.
+    if cfg["checkInvite"] == "gate" {
+        cfg["checkInvite"] = json!("off");
+    }
     let defaults = settings::defaults();
     if let Some(fields) = cfg.as_object_mut() {
         fields.retain(|k, _| transferable(k, &defaults));

@@ -154,6 +154,7 @@ fn state(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
     for family in [
         "free",
         "welcomed",
+        "invite-gate",
         "sanction",
         "react",
         "repeat",

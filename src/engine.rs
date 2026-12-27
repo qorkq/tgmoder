@@ -101,6 +101,9 @@ fn adult_label(text: &str) -> bool {
 fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
     let user = &input["message"]["from"];
     let config = &input["config"];
+    if input["inviteGate"] == true && config["checkInvite"] == "gate" && input["join"] != true {
+        hit("entryInvites", "Ещё не выполнено условие по приглашениям");
+    }
     if user["username"].as_str().unwrap_or("").trim().is_empty() {
         hit("checks", "У участника нет имени пользователя");
     }
@@ -611,6 +614,10 @@ pub fn evaluate(input: &Value) -> Value {
     let mut best = Decision::default();
     let msg = &input["message"];
     let mut hit = |rule: &'static str, reason: &'static str| {
+        if rule == "entryInvites" {
+            best.add(rule, "hint", reason, true);
+            return;
+        }
         if matches!(rule, "quote" | "forward") {
             let origin = if rule == "quote" {
                 forwarding::quote_source(msg)

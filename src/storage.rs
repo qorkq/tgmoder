@@ -435,6 +435,22 @@ impl Store {
         Ok(())
     }
 
+    pub fn clear_invite_gates(&self, chat: i64) -> Result<()> {
+        Self::drop_invite_gates(&self.0, chat)
+    }
+
+    fn drop_invite_gates(db: &Connection, chat: i64) -> Result<()> {
+        db.execute(
+            "DELETE FROM state WHERE key GLOB ?1",
+            [format!("invite-gate:{chat}:*")],
+        )?;
+        db.execute(
+            "DELETE FROM state WHERE key GLOB ?1",
+            [format!("reminder:{chat}:*:entryInvites")],
+        )?;
+        Ok(())
+    }
+
     fn write_settings(tx: &Transaction<'_>, chat: i64, config: &Value) -> Result<()> {
         ensure!(config.is_object(), "Настройки должны быть объектом");
         ensure!(
@@ -445,6 +461,9 @@ impl Store {
             )?,
             "Откройте настройки новой супергруппы."
         );
+        if config["checkInvite"] != "gate" {
+            Self::drop_invite_gates(tx, chat)?;
+        }
         // Preserve the original table layout when upgrading existing databases.
         // Each recurring publication now has its own persistent state entry.
         tx.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)

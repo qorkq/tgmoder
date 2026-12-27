@@ -20,6 +20,7 @@ mod groups;
 mod guard_status;
 mod image_challenge;
 mod instant_worker;
+mod invite_gate;
 mod invites;
 mod join_deadline;
 mod link_lookup;

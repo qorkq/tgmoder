@@ -8182,3 +8182,215 @@ async fn trend_counts_real_totals_and_background_sampling_honours_a_retry_delay(
     assert!(f.app.store.get("population:-1001", 0)?.is_null());
     Ok(())
 }
+
+fn member_arrival(group: i64, user: i64, from: i64, date: i64, source: &str) -> Value {
+    let member = json!({"id":user,"first_name":"Тест","is_bot":source=="bot"});
+    let mut event = json!({"chat":chat_info(group),"date":date,"from":{"id":from,"is_bot":false},
+        "old_chat_member":{"status":"left","user":member},"new_chat_member":{"status":"member","user":member}});
+    match source {
+        "link" => event["invite_link"] = json!({"invite_link":"https://t.me/+example"}),
+        "request" => event["via_join_request"] = json!(true),
+        "folder" => event["via_chat_folder_invite_link"] = json!(true),
+        "leave" => {
+            event["old_chat_member"]["status"] = json!("member");
+            event["new_chat_member"]["status"] = json!("left");
+        }
+        "bot" | "direct" => (),
+        _ => panic!("Unknown source"),
+    }
+    json!({"chat_member":event})
+}
+
+#[tokio::test]
+async fn invite_gate_counts_each_human_once_and_only_after_a_link_join() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.bot_admin();
+    let group = -1001;
+    f.app.store.save(group, &json!({"inviteCount":2}), 70)?;
+    f.click(10, 10, "t:-1001:checkInvite.gate").await?;
+    assert_eq!(f.app.config(group)?["checkInvite"], "gate");
+    let page = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(
+        callback_for(&page, "Сначала пригласить"),
+        "t:-1001:checkInvite.gate"
+    );
+    let arrival = member_arrival(group, 42, 42, 90, "link");
+    f.app.update(&arrival, 90).await?;
+    f.message(group, 43, 9, "Обычный участник").await?;
+    f.message(-1002, 42, 10, "Другая группа").await?;
+    f.message(group, 42, 11, "Первое сообщение").await?;
+    f.message(group, 42, 12, "Второе сообщение").await?;
+    let sent = f.events_in("sendMessage", group);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0]["ephemeral_message_parameters"]["receiver_user_id"],
+        42
+    );
+    assert!(text(&sent[0]["text"]).contains("0/2"));
+    assert_eq!(f.requests("deleteMessage").len(), 2);
+    for (id, source, date) in [
+        (45, "direct", 85),
+        (46, "bot", 91),
+        (47, "link", 92),
+        (48, "request", 93),
+        (49, "folder", 94),
+        (50, "direct", 95),
+        (50, "leave", 96),
+        (50, "direct", 97),
+    ] {
+        f.app
+            .update(&member_arrival(group, id, 42, date, source), 100)
+            .await?;
+    }
+    f.app.update(&arrival, 100).await?;
+    assert_eq!(
+        f.app.store.get("invite-gate:-1001:42", 100)?["entrants"],
+        json!([50])
+    );
+    let sent = f.events_in("sendMessage", group);
+    assert_eq!(sent.len(), 2);
+    assert!(text(&sent[1]["text"]).contains("1/2"));
+    assert_eq!(
+        sent[1]["ephemeral_message_parameters"]["receiver_user_id"],
+        42
+    );
+    f.message(group, 42, 13, "Ещё рано").await?;
+    f.app
+        .update(&member_arrival(group, 51, 42, 98, "direct"), 100)
+        .await?;
+    f.app.update(&arrival, 100).await?;
+    f.message(group, 42, 14, "Готово").await?;
+    assert_eq!(
+        f.requests("deleteMessage")
+            .iter()
+            .map(|m| num(&m["message_id"]))
+            .collect::<Vec<_>>(),
+        [11, 12, 13]
+    );
+    let sent = f.events_in("sendMessage", group);
+    assert_eq!(sent.len(), 3);
+    assert!(text(&sent[2]["text"]).contains("выполнено"));
+    assert!(f.app.store.get("invite-gate:-1001:42", 100)?["entrants"].is_null());
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert_eq!(f.app.store.member(group, 42)?["warns"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn invite_gate_preserves_preapproval_and_the_presentation_captcha() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.bot_admin();
+    let group = -1001;
+    f.app
+        .store
+        .save(group, &json!({"checkInvite":"gate","approval":"auto"}), 75)?;
+    f.app.update(&json!({"chat_join_request":{"chat":chat_info(group),"from":{"id":43},"user_chat_id":43000,"date":84}}),90).await?;
+    assert_eq!(f.requests("approveChatJoinRequest").len(), 1);
+    f.app.store.save(
+        group,
+        &json!({"checkInvite":"gate","captcha":true,"captchaMode":"presentation","inviteCount":1}),
+        95,
+    )?;
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(group),"message_id":19,"date":100,
+        "from":{"id":42},"new_chat_members":[{"id":42,"first_name":"Тест"}]}}),
+            100,
+        )
+        .await?;
+    f.app
+        .update(&member_arrival(group, 42, 42, 100, "folder"), 100)
+        .await?;
+    assert!(f.app.store.get("captcha:-1001:42", 100)?.is_object());
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    f.message(group, 42, 20, "Всем привет, я новый участник")
+        .await?;
+    assert!(f.app.store.get("captcha:-1001:42", 100)?.is_null());
+    assert_eq!(f.requests("restrictChatMember").len(), 2);
+    f.message(group, 42, 21, "Теперь можно?").await?;
+    assert!(
+        f.requests("deleteMessage")
+            .iter()
+            .any(|m| m["message_id"] == 21)
+    );
+    f.app
+        .update(&member_arrival(group, 44, 42, 100, "direct"), 100)
+        .await?;
+    f.message(group, 42, 22, "Условие выполнил").await?;
+    assert!(
+        !f.requests("deleteMessage")
+            .iter()
+            .any(|m| m["message_id"] == 22)
+    );
+    assert_eq!(f.requests("restrictChatMember").len(), 3); // The next member receives their own captcha.
+    Ok(())
+}
+
+#[tokio::test]
+async fn invite_gate_checks_rights_and_discards_progress_when_disabled_or_on_exit() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let group = -1001;
+    let bot = f.bot_admin();
+    let member = f.track_target(42);
+    bot.borrow_mut()["can_delete_messages"] = json!(false);
+    f.click(10, 10, "t:-1001:checkInvite.gate").await?;
+    assert_eq!(f.app.config(group)?["checkInvite"], "off");
+    bot.borrow_mut()["can_delete_messages"] = json!(true);
+    let invites = Rc::new(Cell::new(false));
+    let state = invites.clone();
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let mut v = base(method, body)?;
+        if method == "getChat" {
+            v["permissions"]["can_invite_users"] = json!(state.get());
+        }
+        Ok(v)
+    }));
+    f.click(10, 10, "t:-1001:checkInvite.gate").await?;
+    assert_eq!(f.app.config(group)?["checkInvite"], "off");
+    invites.set(true);
+    f.click(10, 10, "t:-1001:checkInvite.gate").await?;
+    f.app
+        .update(&member_arrival(group, 42, 42, 90, "link"), 90)
+        .await?;
+    invites.set(false);
+    f.message(group, 42, 20, "Группа запретила приглашать")
+        .await?;
+    invites.set(true);
+    member.borrow_mut()["status"] = json!("restricted");
+    member.borrow_mut()["is_member"] = json!(true);
+    member.borrow_mut()["can_invite_users"] = json!(false);
+    f.message(group, 42, 21, "Администратор запретил приглашать")
+        .await?;
+    member.borrow_mut()["status"] = json!("member");
+    assert!(f.requests("deleteMessage").is_empty());
+    f.message(group, 42, 22, "Теперь право есть").await?;
+    assert_eq!(f.requests("deleteMessage").len(), 1);
+    f.click(10, 10, "t:-1001:checkInvite.off").await?;
+    assert!(f.app.store.get("invite-gate:-1001:42", 100)?.is_null());
+    assert!(
+        f.app
+            .store
+            .get("reminder:-1001:42:entryInvites", 100)?
+            .is_null()
+    );
+    f.click(10, 10, "t:-1001:checkInvite.gate").await?;
+    f.message(group, 42, 23, "Не вступал повторно").await?;
+    assert_eq!(f.requests("deleteMessage").len(), 1);
+    f.app
+        .update(&member_arrival(group, 42, 42, 95, "leave"), 100)
+        .await?;
+    f.app
+        .update(&member_arrival(group, 42, 42, 96, "link"), 100)
+        .await?;
+    assert!(f.app.store.get("invite-gate:-1001:42", 100)?.is_object());
+    f.app
+        .update(&member_arrival(group, 42, 42, 97, "leave"), 100)
+        .await?;
+    f.app
+        .update(&member_arrival(group, 42, 42, 96, "link"), 100)
+        .await?;
+    assert!(f.app.store.get("invite-gate:-1001:42", 100)?.is_null());
+    Ok(())
+}

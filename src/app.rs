@@ -292,7 +292,11 @@ impl Context<'_> {
                     anyhow::bail!("Telegram не подтвердил статус подписки на канал.");
                 }
             }
-            if enabled("checkInvite") {
+            if self.config["checkInvite"] == "gate" {
+                if !join && self.invite_pending().await? {
+                    input["inviteGate"] = json!(true);
+                }
+            } else if enabled("checkInvite") {
                 input["invited"] = json!(num(&self.store.member(self.group(), uid)?["invited"]));
             }
         }

@@ -30,6 +30,9 @@ fn label(l: Lang, key: &str) -> &'static str {
 }
 
 fn action(l: Lang, name: &str) -> &'static str {
+    if name == "gate" {
+        return l.pick("после приглашений", "after invites");
+    }
     if name == "off" || name.is_empty() {
         return l.pick("выкл.", "off");
     }
@@ -52,6 +55,11 @@ pub(super) fn penalty_info(code: &str, l: Lang) -> Option<(String, String)> {
 }
 
 pub(super) fn change(cfg: &Value, key: &str) -> Option<(Value, String)> {
+    if key == "checkInvite.gate" {
+        let mut out = cfg.clone();
+        out["checkInvite"] = json!("gate");
+        return Some((out, "action_checkInvite".into()));
+    }
     let (page, op) = key.split_once('.')?;
     let code = page.strip_prefix("nameFilter:")?;
     script(code, Lang(false))?;
@@ -215,6 +223,15 @@ impl Menu<'_> {
                 let _=write!(body,"\n\n{hint}\n\n{}",l.pick("💡 Подсказка видна только участнику. Она не добавляет варн и не мешает входу.","💡 A reminder is visible only to the member. It does not add a warning or block entry."));
                 rows = self.choices(key, ACTIONS, &cfg[key]);
                 if key == "checkInvite" {
+                    body.push_str(l.pick("\n\n<b>Сначала пригласить</b> действует только на тех, кто войдёт по ссылке. Пока новичок не добавит нужное число разных людей, я буду удалять его сообщения. Права Telegram останутся прежними. Срок проверки — до 30 дней. В группе нужно разрешить приглашения.", "\n\n<b>Invite before posting</b> applies only to new members joining via a link. I remove their messages until they add enough different people. Telegram permissions stay intact. This check lasts up to 30 days. The group must allow member invites."));
+                    rows.push(vec![mark(
+                        self.btn(
+                            "t",
+                            l.pick("Сначала пригласить", "Invite before posting"),
+                            "checkInvite.gate",
+                        ),
+                        cfg[key] == "gate",
+                    )]);
                     self.field_rows(find("inviteCount")?, false, &mut body, &mut rows);
                 }
                 if key == "spamName" {

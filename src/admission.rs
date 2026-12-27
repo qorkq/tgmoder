@@ -365,6 +365,7 @@ impl Context<'_> {
             if self.message["new_chat_member"].is_object() {
                 self.store
                     .confirm_invitation(chat, uid, self.event_time(), direct, self.now)?;
+                self.invite_gate_event(direct).await?;
                 self.complete_join_log().await;
             }
             return Ok(());
@@ -425,6 +426,7 @@ impl Context<'_> {
         if bot {
             return Ok(());
         }
+        self.invite_gate_event(direct).await?;
         if self.message["new_chat_members"].is_array() {
             self.store
                 .provisional_invitation(chat, uid, self.event_time(), direct)?;
@@ -478,6 +480,9 @@ impl Context<'_> {
         }
         self.cancel_challenge().await?;
         self.clear_join_log();
+        self.store.remove(&self.admission_key("invite-gate"))?;
+        self.store
+            .remove(&format!("reminder:{}:{uid}:entryInvites", self.group()))?;
         self.event(
             crate::audit::Event::Leave,
             &format!("📤 Выход · {} [{uid}]", crate::moderation::name(self.user)),
