@@ -4,7 +4,9 @@ mod api;
 mod app;
 mod menu;
 mod panel;
+mod reports;
 mod router;
+mod templates;
 #[cfg(test)]
 mod tests;
 
@@ -45,7 +47,18 @@ impl App {
             }
         }
         for (chat, content) in self.store.due_repeats(now)? {
-            if let Err(e) = self.api.send(chat, json!({"text":content})).await {
+            let cfg = self.config(chat)?;
+            if let Err(e) = templates::send(
+                &self.api,
+                chat,
+                &cfg,
+                "repeatText",
+                &content,
+                "all",
+                cfg["defaultTopic"].as_i64(),
+            )
+            .await
+            {
                 eprintln!("Публикация: {e}");
             }
         }

@@ -35,6 +35,7 @@ fn script(c: char) -> &'static str {
         0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af => "chinese",
         0x590..=0x5ff | 0xfb1d..=0xfb4f => "hebrew",
         0x900..=0x97f | 0xa8e0..=0xa8ff => "devanagari",
+        0x980..=0x9ff => "bengali",
         _ => "",
     }
 }
@@ -342,7 +343,10 @@ fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
         if active(config, "nameFilter") && blocked_script(&name, &config["nameAlphabets"]) {
             hit("nameFilter", "Запрещённый алфавит в имени");
         }
-        if active(config, "spamName") && blocked_word(&name, &config["bannedWords"]) {
+        if active(config, "spamName")
+            && (blocked_word(&name, &config["bannedWords"])
+                || blocked_word(&name, &config["bannedWords2"]))
+        {
             hit("spamName", "Запрещённое слово в имени");
         }
     }
@@ -350,6 +354,38 @@ fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
 
 fn active(config: &Value, rule: &str) -> bool {
     !matches!(config[rule].as_str(), None | Some("off"))
+}
+
+/// These controls split the sanction from deletion. A stored `delete` from an
+/// older version still means deletion without a separate punishment.
+pub(crate) fn filter_action<'a>(cfg: &'a Value, rule: &str) -> (&'a str, bool) {
+    let action = cfg[rule].as_str().unwrap_or("off");
+    if action == "delete" {
+        return ("off", true);
+    }
+    let delete = match rule {
+        "words" => cfg["wordsDelete"]
+            .as_bool()
+            .unwrap_or(cfg["keepMessages"] != true),
+        "words2" => cfg["words2Delete"] != false,
+        "length" => cfg["lengthDelete"] == true,
+        "channel" => cfg["channelDelete"] == true,
+        _ => false,
+    };
+    (action, delete)
+}
+
+fn night_media(msg: &Value) -> bool {
+    let mut media = false;
+    media_kinds(msg, |kind| {
+        // Do not classify text with special formatting, capitals, an inline
+        // bot attribution or a custom emoji as a media attachment.
+        media |= !matches!(
+            kind,
+            "caps" | "spoiler" | "emoji" | "custom_emoji" | "guest_bot" | "via_bot"
+        );
+    });
+    media || msg["sticker"].is_object()
 }
 
 fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
@@ -367,7 +403,10 @@ fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
         &msg["caption_entities"]
     };
 
-    if msg["sender_chat"]["type"] == "channel" && msg["is_automatic_forward"] != true {
+    if msg["sender_chat"]["type"] == "channel"
+        && msg["is_automatic_forward"] != true
+        && !items(&config["exceptChannels"]).contains(&msg["sender_chat"]["id"])
+    {
         hit("channel", "Сообщение от имени канала");
     }
     if msg["message_thread_id"].is_number()
@@ -411,29 +450,36 @@ fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
     {
         hit("flood", "Слишком много сообщений подряд");
     }
-    if active("night") && night(input["now"].as_i64().unwrap_or(0), config) {
+    if active("night")
+        && night(input["now"].as_i64().unwrap_or(0), config)
+        && (config["night"] != "media" || night_media(msg))
+    {
         hit("night", "Действует ночной режим");
     }
     if !msg["forward_origin"].is_null() || !msg["forward_date"].is_null() {
         hit("forward", "Пересланное сообщение");
     }
-    if active("media")
-        && items(&config["mediaTypes"])
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|ty| !msg[ty].is_null() && !(ty == "document" && !msg["animation"].is_null()))
-    {
-        hit("media", "Запрещённый тип медиа");
+    if !raw.is_empty() && (active("length") || config["lengthDelete"] == true) {
+        if raw.chars().count() as u64 > config["maxLength"].as_u64().unwrap_or(2000) {
+            hit("length", "Превышена длина сообщения");
+        } else if (clean.chars().count() as u64) < config["minLength"].as_u64().unwrap_or(0) {
+            hit("length", "Сообщение слишком короткое");
+        }
     }
-    if active("length") && raw.chars().count() as u64 > config["maxLength"].as_u64().unwrap_or(1000)
-    {
-        hit("length", "Превышена длина сообщения");
-    }
-    if active("alphabet") && blocked_script(&clean, &config["alphabets"]) {
-        hit("alphabet", "Запрещённый алфавит");
-    }
-    if active("words") && blocked_word(&clean, &config["bannedWords"]) {
-        hit("words", "Запрещённое слово");
+    for (rule, list, reason) in [
+        ("words", "bannedWords", "Запрещённое слово"),
+        (
+            "words2",
+            "bannedWords2",
+            "Запрещённое слово из второго списка",
+        ),
+    ] {
+        if !items(&config[list]).is_empty()
+            && (active(rule) || filter_action(config, rule).1)
+            && blocked_word(&clean, &config[list])
+        {
+            hit(rule, reason);
+        }
     }
     if ["links", "telegram", "mentions", "block"]
         .iter()
@@ -459,14 +505,187 @@ fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
     }
 }
 
-pub fn evaluate(input: &Value) -> Value {
-    let config = &input["config"];
-    let mut best = (0, "", "", "");
-    let mut hit = |rule: &'static str, reason: &'static str| {
-        let action = match rule {
-            "flood" => config[rule].as_str().unwrap_or("delete"),
-            "topics" | "discussionOnly" => "delete",
-            _ => config[rule].as_str().unwrap_or("off"),
+/// Read old shared actions without migrating or rewriting unrelated settings.
+/// An explicit per-item "off" is distinct from an absent override.
+pub(crate) fn content_rule<'a>(cfg: &'a Value, rule: &str, kind: &str) -> (&'a str, bool) {
+    let (overrides, legacy) = if rule == "alphabet" {
+        (&cfg["alphabetRules"], items(&cfg["alphabets"]))
+    } else {
+        (&cfg["mediaRules"], items(&cfg["mediaTypes"]))
+    };
+    let selected = &overrides[kind];
+    if let Some(action) = selected["action"].as_str() {
+        return (action, selected["delete"] == true);
+    }
+    let included = legacy.iter().any(|key| {
+        key == kind
+            || match kind {
+                "animated_sticker" => key == "sticker",
+                "live_photo" => key == "photo",
+                _ => false,
+            }
+    });
+    if !included {
+        return ("off", false);
+    }
+    let action = cfg[rule].as_str().unwrap_or("off");
+    match action {
+        "off" => ("off", false),
+        "delete" => ("off", true),
+        other => (other, cfg["keepMessages"] != true),
+    }
+}
+
+// Telegram doesn't flag animations rendered by the client for a lone emoji.
+// Recognize single emoji sequences and avoid matching ordinary sentences.
+fn emoji_only(text: &str) -> bool {
+    let mut needs_symbol = true;
+    for c in text.trim().chars() {
+        if needs_symbol {
+            if !matches!(c as u32, 0x1f300..=0x1faff | 0x2600..=0x27bf | 0x231a..=0x231b | 0x23e9..=0x23f3)
+            {
+                return false;
+            }
+            needs_symbol = false;
+        } else if c == '\u{200d}' {
+            needs_symbol = true;
+        } else if !matches!(c as u32, 0xfe0f | 0x1f3fb..=0x1f3ff) {
+            return false;
+        }
+    }
+    !needs_symbol
+}
+
+fn all_caps(text: &str) -> bool {
+    let mut upper = 0;
+    for c in text.chars() {
+        if c.is_lowercase() {
+            return false;
+        }
+        if c.is_uppercase() {
+            upper += 1;
+        }
+    }
+    upper >= 5
+}
+
+fn media_kinds(msg: &Value, mut emit: impl FnMut(&'static str)) {
+    let has = |key: &str| !msg[key].is_null();
+    for field in [
+        "story",
+        "widget",
+        "via_bot",
+        "contact",
+        "rich_message",
+        "video",
+        "live_photo",
+        "animation",
+        "voice",
+        "audio",
+        "video_note",
+        "dice",
+        "poll",
+        "checklist",
+        "game",
+    ] {
+        if has(field) {
+            emit(field);
+        }
+    }
+    if has("guest_bot_caller_user") || has("guest_bot_caller_chat") {
+        emit("guest_bot");
+    }
+    if [
+        "giveaway",
+        "giveaway_created",
+        "giveaway_completed",
+        "giveaway_winners",
+    ]
+    .iter()
+    .any(|field| has(field))
+    {
+        emit("giveaway");
+    }
+    if [
+        "invoice",
+        "successful_payment",
+        "refunded_payment",
+        "paid_media",
+    ]
+    .iter()
+    .any(|field| has(field))
+    {
+        emit("payment");
+    }
+    if has("location") || has("venue") {
+        emit("location");
+    }
+    if has("venue") {
+        emit("venue");
+    }
+    if has("media_group_id") {
+        emit("album");
+    }
+    // Bot API mirrors a GIF into document and a Live Photo into photo for
+    // compatibility. Each still has its own setting in the new media panel.
+    if has("document") && !has("animation") {
+        emit("document");
+    }
+    if has("photo") && !has("live_photo") {
+        emit("photo");
+    }
+    if has("sticker") {
+        let s = &msg["sticker"];
+        emit(if s["type"] == "custom_emoji" {
+            "custom_emoji"
+        } else if s["is_animated"] == true || s["is_video"] == true {
+            "animated_sticker"
+        } else {
+            "sticker"
+        });
+    }
+    let mut custom = false;
+    for entity in items(&msg["entities"])
+        .iter()
+        .chain(items(&msg["caption_entities"]))
+    {
+        match entity["type"].as_str() {
+            Some("custom_emoji") => custom = true,
+            Some("spoiler") => emit("spoiler"),
+            _ => {}
+        }
+    }
+    if custom {
+        emit("custom_emoji");
+    }
+    if msg["has_media_spoiler"] == true {
+        emit("media_spoiler");
+    }
+    if let Some(text) = msg["text"].as_str().or_else(|| msg["caption"].as_str()) {
+        if all_caps(text) {
+            emit("caps");
+        }
+        if !custom && emoji_only(text) {
+            emit("emoji");
+        }
+    }
+}
+
+#[derive(Default)]
+struct Decision<'a> {
+    weight: u8,
+    rule: &'static str,
+    action: &'a str,
+    reason: &'static str,
+    delete: bool,
+}
+
+impl<'a> Decision<'a> {
+    fn add(&mut self, rule: &'static str, action: &'a str, reason: &'static str, delete: bool) {
+        let action = if action == "off" && delete {
+            "delete"
+        } else {
+            action
         };
         let weight = match action {
             "ban" => 5,
@@ -476,9 +695,71 @@ pub fn evaluate(input: &Value) -> Value {
             "delete" => 1,
             _ => return,
         };
-        if weight > best.0 {
-            best = (weight, rule, action, reason);
+        if weight > self.weight {
+            self.weight = weight;
+            self.rule = rule;
+            self.action = action;
+            self.reason = reason;
+            self.delete = delete || action == "delete";
         }
+    }
+
+    fn content(&mut self, msg: &Value, cfg: &'a Value) {
+        // Per-category deletion is independent of the strongest sanction.
+        let mut remove = self.delete;
+        if active(cfg, "media") || cfg["mediaRules"].is_object() {
+            media_kinds(msg, |kind| {
+                let (action, delete) = content_rule(cfg, "media", kind);
+                remove |= delete;
+                self.add("media", action, "Запрещённый тип медиа", delete);
+            });
+        }
+        if active(cfg, "alphabet") || cfg["alphabetRules"].is_object() {
+            let mut scripts = Vec::with_capacity(7);
+            let text = msg["text"]
+                .as_str()
+                .or_else(|| msg["caption"].as_str())
+                .unwrap_or_default();
+            for c in text.chars().filter(|c| c.is_alphabetic()) {
+                let name = script(c);
+                if name.is_empty() || scripts.contains(&name) {
+                    continue;
+                }
+                scripts.push(name);
+                let (action, delete) = content_rule(cfg, "alphabet", name);
+                remove |= delete;
+                self.add("alphabet", action, "Запрещённый алфавит", delete);
+            }
+        }
+        self.delete |= remove;
+    }
+}
+
+pub fn evaluate(input: &Value) -> Value {
+    let config = &input["config"];
+    let mut best = Decision::default();
+    let mut remove = false;
+    let mut hit = |rule: &'static str, reason: &'static str| {
+        if matches!(rule, "length" | "words" | "words2" | "channel") {
+            let (action, delete) = filter_action(config, rule);
+            remove |= delete;
+            best.add(rule, action, reason, delete);
+            return;
+        }
+        let action = match rule {
+            "flood" => config[rule].as_str().unwrap_or("delete"),
+            "night" if config["night"] == "media" => "delete",
+            "topics" | "discussionOnly" => "delete",
+            _ => config[rule].as_str().unwrap_or("off"),
+        };
+        remove |= rule == "night" && action == "delete";
+        let delete = action != "off"
+            && if rule == "flood" {
+                config["floodDelete"] != false
+            } else {
+                config["keepMessages"] != true
+            };
+        best.add(rule, action, reason, delete);
     };
     let join = input["join"] == true;
     let msg = &input["message"];
@@ -490,8 +771,16 @@ pub fn evaluate(input: &Value) -> Value {
     }
     if !join {
         message_checks(input, &mut hit);
+        best.delete |= remove;
+        best.content(msg, config);
     }
-    let (_, rule, action, reason) = best;
+    let Decision {
+        rule,
+        action,
+        reason,
+        delete,
+        ..
+    } = best;
     if rule.is_empty() {
         return Value::Null;
     }
@@ -499,12 +788,6 @@ pub fn evaluate(input: &Value) -> Value {
         .as_u64()
         .filter(|v| *v == 0 || (60..=31_536_000).contains(v))
         .unwrap_or(3600);
-    let delete = action == "delete"
-        || if rule == "flood" {
-            config["floodDelete"] != false
-        } else {
-            config["keepMessages"] != true
-        };
     json!({ "rule":rule, "action":action, "reason":reason, "seconds":seconds, "delete":delete })
 }
 

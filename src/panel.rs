@@ -1,6 +1,63 @@
 //! Admin panels may live in the group or a private chat. A callback is only
 //! a navigation hint. We re-fetch the user's current rights on every mutation.
-use crate::app::{App, admin, num, text};
+use crate::{
+    app::{App, admin, num, render, text},
+    templates,
+};
+
+fn template(key: &str) -> bool {
+    matches!(
+        key,
+        "rules" | "welcome" | "goodbye" | "repeatText" | "commentText"
+    )
+}
+fn apply_input(
+    mut config: Value,
+    state: &Value,
+    m: &Value,
+) -> std::result::Result<(Value, String), String> {
+    let field = text(&state["key"]);
+    let value = text(&m["text"]);
+    let op = text(&state["op"]);
+    match op {
+        "m" if template(field) => {
+            config["attachments"][field] = if value.trim() == "-" {
+                Value::Null
+            } else {
+                templates::attachment(m)
+                    .ok_or("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение.")?
+            };
+        }
+        "b" if template(field) => {
+            config["buttons"][field] = templates::buttons(value).map_err(|e| e.to_string())?
+        }
+        "a" | "d" if matches!(field, "bannedWords" | "bannedWords2") => {
+            let (incoming, page) = settings::change(&config, field, Some(value))?;
+            let mut list = config[field].as_array().cloned().unwrap_or_default();
+            for item in incoming[field].as_array().into_iter().flatten() {
+                if op == "d" {
+                    list.retain(|v| v != item);
+                } else if !list.contains(item) {
+                    list.push(item.clone());
+                }
+            }
+            if list.len() > 100 {
+                return Err("В списке может быть не более 100 слов и фраз.".into());
+            }
+            config[field] = json!(list);
+            return Ok((config, page));
+        }
+        "e" | "" => {
+            let (updated, page) = settings::change(&config, field, Some(value))?;
+            if !template(field) || config["lang"] == "en" {
+                return Ok((updated, page));
+            }
+            config = updated;
+        }
+        _ => return Err("Откройте настройки заново.".into()),
+    }
+    Ok((config, format!("edit_{field}")))
+}
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use tgmoderator::{commands, settings};
@@ -31,6 +88,16 @@ impl App {
             group < 0 && admin(&self.role(group, user).await?),
             "Настройки доступны только администраторам этой группы."
         );
+        let live = self
+            .api
+            .call("getChatMember", json!({"chat_id":group,"user_id":user}))
+            .await?;
+        if self.config(group)?["requireChangeInfo"] == true && live["status"] == "administrator" {
+            ensure!(
+                live["can_change_info"] == true,
+                "Настройки может менять администратор с правом изменения профиля группы."
+            );
+        }
         let chat = self.api.call("getChat", json!({"chat_id":group})).await?;
         ensure!(
             matches!(text(&chat["type"]), "group" | "supergroup"),
@@ -56,7 +123,7 @@ impl App {
         let key = pending(id, uid);
         let state = self.store.get(&key, now)?;
         let value = text(&m["text"]);
-        if state.is_null() || value.is_empty() {
+        if state.is_null() || (value.is_empty() && state["op"] != "m") {
             return Ok(false);
         }
         let command = commands::parse(&json!({"text":value,"username":self.bot["username"]}));
@@ -78,7 +145,7 @@ impl App {
         }
         let chat = self.panel_chat(group, uid).await?;
         let field = text(&state["key"]);
-        let (config, page) = match settings::change(&self.config(group)?, field, Some(value)) {
+        let (config, page) = match apply_input(self.config(group)?, &state, m) {
             Ok(data) => data,
             Err(error) => {
                 self.api.send(id, json!({"text":error})).await?;
@@ -100,6 +167,14 @@ impl App {
                 matches!(text(&member["status"]), "creator" | "administrator"),
                 "Укажите группу или канал, где у вас есть права администратора."
             );
+            if field == "logChat" {
+                ensure!(
+                    member["status"] == "creator",
+                    "Укажите канал, которым вы владеете."
+                );
+                let dest = self.api.call("getChat", json!({"chat_id":target})).await?;
+                ensure!(dest["type"] == "channel", "Укажите ID канала событий.");
+            }
             let me = self
                 .api
                 .call(
@@ -138,6 +213,9 @@ impl App {
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
         );
+        if data.starts_with("report:") {
+            return self.resolve_report(q, now).await;
+        }
         if let Some(page) = data.strip_prefix("h:") {
             if id == uid && m["chat"]["type"] == "private" && matches!(page, "home" | "home_en") {
                 self.store.put(
@@ -211,8 +289,34 @@ impl App {
                 self.edit(m, settings::settings(&chat, &next, &page))
                     .await?;
             }
-            "e" => {
-                let Some(prompt) = settings::prompt(key, &config) else {
+            "v" => {
+                let (field, part) = key.split_once('.').unwrap_or_default();
+                ensure!(template(field), "Кнопка недоступна.");
+                let topic = if m["is_topic_message"] == true {
+                    m["message_thread_id"].as_i64()
+                } else {
+                    None
+                };
+                templates::send(
+                    &self.api,
+                    id,
+                    &config,
+                    field,
+                    &render(text(&config[field]), user, &chat),
+                    part,
+                    topic,
+                )
+                .await?;
+            }
+            "e" | "m" | "b" | "a" | "d" => {
+                let prompt=match op {
+                    "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
+                    "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
+                    "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(format!("Пришлите через запятую слова и фразы, которые нужно {}. Для отмены — /cancel.",if op=="a" {"добавить"} else {"удалить"})),
+                    "e"=>settings::prompt(key,&config),
+                    _=>None,
+                };
+                let Some(prompt) = prompt else {
                     return Ok("Выберите параметр заново.".into());
                 };
                 let mut payload = json!({"text":prompt});
@@ -225,7 +329,7 @@ impl App {
                 let sent = self.api.send(id, payload).await?;
                 self.store.put(
                     &state,
-                    &json!({"key":key,"chat":group,"prompt":sent["message_id"]}),
+                    &json!({"key":key,"op":op,"chat":group,"prompt":sent["message_id"]}),
                     now + 600,
                 )?;
             }

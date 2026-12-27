@@ -1,6 +1,7 @@
 //! Group membership, join requests, and short-lived challenges. Telegram can
 //! report one change through both a service message and a chat_member update.
 use crate::app::{Context, permissions, render};
+use crate::templates;
 use anyhow::{Context as _, Result};
 use rand::{Rng, seq::SliceRandom};
 use serde_json::{Value, json};
@@ -146,26 +147,62 @@ impl Context<'_> {
         Ok(true)
     }
 
-    async fn admission_text(&self, target: i64, template: &str) -> Result<()> {
-        let text = render(template, self.user, self.chat);
-        if text.trim().is_empty() {
-            return Ok(());
+    async fn admission_template(&self, target: i64, key: &str, fallback: &str) -> Result<Vec<i64>> {
+        let fallback = if self.config["attachments"][key]["file_id"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+        {
+            ""
+        } else {
+            fallback
+        };
+        let content = render(label(self.config, key, fallback), self.user, self.chat);
+        templates::send(self.api, target, self.config, key, &content, "all", None).await
+    }
+
+    async fn member_notice(&self, target: i64, key: &str, fallback: &str) -> Result<()> {
+        let previous_key = format!("notice:{}:{target}:{key}", self.group());
+        let clean = self.config[format!("{key}Clean")] == true;
+        let previous = if clean {
+            self.store.get(&previous_key, self.now)?
+        } else {
+            Value::Null
+        };
+        let sent = self.admission_template(target, key, fallback).await?;
+        // Never retire the previous post or mark someone as greeted when the
+        // replacement failed partway through (for example after a long caption).
+        if key == "welcome" {
+            self.store
+                .put(&self.admission_key("welcomed"), &json!(true), 0)?;
         }
-        self.api
-            .call("sendMessage", json!({"chat_id":target, "text":text}))
-            .await?;
+        // Telegram only allows deleting ordinary messages sent within 48 hours.
+        self.store
+            .put(&previous_key, &json!(sent), self.now + 48 * 3600)?;
+        for mid in previous
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+        {
+            if mid > 0 && !sent.contains(&mid) {
+                let _ = self
+                    .api
+                    .call("deleteMessage", json!({"chat_id":target,"message_id":mid}))
+                    .await;
+            }
+        }
         Ok(())
     }
 
     async fn welcome_member(&self) -> Result<()> {
-        if self.config["welcomeOn"] == true {
-            self.admission_text(
+        if self.config["welcomeOn"] == true
+            && !(self.config["welcomeOnce"] == true
+                && self.store.get(&self.admission_key("welcomed"), self.now)? == true)
+        {
+            self.member_notice(
                 id(self.chat),
-                label(
-                    self.config,
-                    "welcome",
-                    "👋 Добро пожаловать в {group}, {name}!",
-                ),
+                "welcome",
+                "👋 Добро пожаловать в {group}, {name}!",
             )
             .await?;
         }
@@ -290,11 +327,13 @@ impl Context<'_> {
                 .await?;
         }
         if self.config["goodbyeOn"] == true {
-            self.admission_text(
-                id(self.chat),
-                label(self.config, "goodbye", "👋 До свидания, {name}!"),
-            )
-            .await?;
+            let target = if self.config["goodbyePrivate"] == true {
+                uid
+            } else {
+                id(self.chat)
+            };
+            self.member_notice(target, "goodbye", "👋 До свидания, {name}!")
+                .await?;
         }
         Ok(())
     }
@@ -339,24 +378,18 @@ impl Context<'_> {
                     .context("У заявки нет личного чата")?;
                 if self.config["botGuard"] == true {
                     if self.config["guardWelcome"] == true {
-                        self.admission_text(
+                        self.admission_template(
                             target,
-                            label(
-                                self.config,
-                                "welcome",
-                                "👋 {name}, получена ваша заявка в {group}.",
-                            ),
+                            "welcome",
+                            "👋 {name}, получена ваша заявка в {group}.",
                         )
                         .await?;
                     }
                     if self.config["guardRules"] == true {
-                        self.admission_text(
+                        self.admission_template(
                             target,
-                            label(
-                                self.config,
-                                "rules",
-                                "В группе пока нет опубликованных правил.",
-                            ),
+                            "rules",
+                            "В группе пока нет опубликованных правил.",
                         )
                         .await?;
                     }
@@ -591,7 +624,10 @@ mod tests {
             let mut rows = log.borrow_mut();
             rows.push((method.into(), body.clone()));
             Ok(match method {
-                "sendMessage" => json!({"message_id":51,"chat":{"id":body["chat_id"]}}),
+                "sendMessage" | "sendVoice" | "sendPhoto" | "sendVideo" | "sendAnimation"
+                | "sendAudio" | "sendDocument" => {
+                    json!({"message_id":50 + rows.len(),"chat":{"id":body["chat_id"]}})
+                }
                 "getChatMember" => {
                     let until = rows
                         .iter()
@@ -631,6 +667,129 @@ mod tests {
             ),
             json!({"chat":{"id":state["target"]},"message_id":state["message_id"],"from":{"id":999}}),
         )
+    }
+
+    #[tokio::test]
+    async fn welcome_once_is_per_group_and_user_and_survives_leaving() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let cfg = json!({"welcomeOn":true,"welcomeOnce":true,"checkJoin":false});
+        for (chat_id, uid) in [(-1001, 42), (-1001, 42), (-1002, 42), (-1001, 43)] {
+            let group = json!({"id":chat_id,"title":"Группа"});
+            let user = json!({"id":uid,"first_name":"Саша"});
+            let ctx = app.context(&group, &user, &user, &cfg, "user", 100);
+            ctx.joined(&user).await?;
+            ctx.left().await?;
+        }
+        assert_eq!(count(&calls, "sendMessage"), 3);
+        assert_eq!(
+            calls.borrow()[0].1["text"],
+            "👋 Добро пожаловать в Группа, Саша!"
+        );
+        assert_eq!(count(&calls, "deleteMessage"), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replacement_cleans_each_piece_only_after_a_complete_success() -> Result<()> {
+        let (mut app, calls) = mock_app()?;
+        let cfg = json!({"welcomeOn":true,"welcomeClean":true,"welcomeOnce":true,
+            "welcome":"x".repeat(1025), "attachments":{"welcome":{"type":"photo","file_id":"f"}}});
+        let group = json!({"id":-1001});
+        let first = json!({"id":42});
+        let second = json!({"id":43});
+        app.context(&group, &first, &first, &cfg, "user", 100)
+            .welcome_member()
+            .await?;
+        assert_eq!(count(&calls, "sendPhoto"), 1);
+        assert_eq!(count(&calls, "sendMessage"), 1);
+        let working = app.api.mock.take();
+        app.api.mock = Some(Box::new(|method, _| {
+            if method == "sendPhoto" {
+                return Ok(json!({"message_id":90}));
+            }
+            assert_eq!(method, "sendMessage");
+            anyhow::bail!("Temporary failure")
+        }));
+        assert!(
+            app.context(&group, &second, &second, &cfg, "user", 101)
+                .welcome_member()
+                .await
+                .is_err()
+        );
+        app.api.mock = working;
+        app.context(&group, &second, &second, &cfg, "user", 102)
+            .welcome_member()
+            .await?;
+        let calls = calls.borrow();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|(method, _)| method.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "sendPhoto",
+                "sendMessage",
+                "sendPhoto",
+                "sendMessage",
+                "deleteMessage",
+                "deleteMessage"
+            ]
+        );
+        assert_eq!(calls[4].1, json!({"chat_id":-1001,"message_id":51}));
+        assert_eq!(calls[5].1, json!({"chat_id":-1001,"message_id":52}));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn goodbye_cleanup_never_crosses_groups_recipients_or_notice_types() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let cfg = json!({"welcomeOn":true,"goodbyePrivate":true,"goodbyeOn":true,"goodbyeClean":true,
+            "goodbye":"Пока, {id}!","checkJoin":false});
+        for (group_id, uid) in [(-1001, 42), (-1001, 43), (-1002, 42), (-1001, 42)] {
+            let group = json!({"id":group_id});
+            let user = json!({"id":uid});
+            let ctx = app.context(&group, &user, &user, &cfg, "user", 100);
+            ctx.joined(&user).await?;
+            ctx.left().await?;
+        }
+        assert_eq!(count(&calls, "sendMessage"), 8);
+        assert_eq!(count(&calls, "deleteMessage"), 1);
+        let rows = calls.borrow();
+        assert_eq!(rows[1].1["chat_id"], 42);
+        assert_eq!(rows[1].1["text"], "Пока, 42!");
+        assert_eq!(rows[3].1["chat_id"], 43);
+        assert_eq!(
+            rows.last().unwrap().1,
+            json!({"chat_id":42,"message_id":52})
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn private_guard_sends_saved_media_and_buttons_before_challenge() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001,"title":"Чат"});
+        let user = json!({"id":42,"first_name":"Тест"});
+        let links = json!([[{"text":"Группа","url":"https://t.me/example"}]]);
+        let cfg = json!({"botGuard":true,"guardWelcome":true,"guardRules":true,"welcomeOn":true,"welcomeOnce":true,
+            "attachments":{"welcome":{"type":"animation","file_id":"gif"},"rules":{"type":"document","file_id":"doc"}},
+            "buttons":{"rules":links,"welcome":links},"rules":"Правила для {name} в {group}"});
+        let ctx = app.context(&chat, &user, &user, &cfg, "user", 100);
+        ctx.request(&json!({"user_chat_id":42000})).await?;
+        ctx.welcome_member().await?;
+        let rows = calls.borrow();
+        assert_eq!(rows[0].0, "sendAnimation");
+        assert!(rows[0].1.get("caption").is_none());
+        assert_eq!(rows[1].0, "sendDocument");
+        assert_eq!(rows[1].1["caption"], "Правила для Тест в Чат");
+        for (_, body) in rows.iter().take(2) {
+            assert_eq!(body["chat_id"], 42000);
+            assert_eq!(body["reply_markup"]["inline_keyboard"], links);
+        }
+        assert_eq!(rows[2].0, "sendMessage");
+        assert_eq!(rows[3].0, "sendAnimation");
+        assert_eq!(rows[3].1["chat_id"], -1001);
+        Ok(())
     }
 
     #[test]

@@ -1,0 +1,311 @@
+//! Group topics, channel posts and command permissions.
+use super::{Rows, button, screen};
+use serde_json::{Value, json};
+use std::fmt::Write;
+
+const ACCESS: &[(&str, &str, &str, &str)] = &[
+    (
+        "staff",
+        "accessStaff",
+        "all",
+        "Показывает список сотрудников группы.",
+    ),
+    (
+        "rules",
+        "accessRules",
+        "admin",
+        "Показывает правила группы.",
+    ),
+    (
+        "me",
+        "accessMe",
+        "private",
+        "Показывает участнику его данные, предупреждения и сведения о группе.",
+    ),
+    (
+        "translate",
+        "accessTranslate",
+        "all",
+        "Переводит сообщение, на которое ответили командой.",
+    ),
+    ("link", "accessLink", "all", "Показывает ссылку группы."),
+];
+const MODES: &[(&str, &str)] = &[
+    ("off", "✖️"),
+    ("admin", "👮🏻"),
+    ("all", "👥"),
+    ("private", "🤖"),
+];
+
+fn supports(command: &str, mode: &str) -> bool {
+    !matches!(
+        (command, mode),
+        ("me", "all") | ("translate" | "link", "private")
+    )
+}
+
+fn permissions(chat: i64, config: &Value, selected: Option<&str>) -> Value {
+    let mut body = String::from(
+        "🕹 <b>Права на Команды</b>\n\n✖️ = Никто | 👥 = Все\n🤖 = Все, в приватном чате\n👮🏻 = Администраторы и модераторы\n",
+    );
+    let mut rows = Rows::new();
+    for &(command, key, initial, description) in ACCESS {
+        let saved = config[key].as_str().unwrap_or(initial);
+        let mode = MODES
+            .iter()
+            .find(|(name, _)| *name == saved && supports(command, name))
+            .or_else(|| MODES.iter().find(|(name, _)| *name == initial))
+            .unwrap();
+        let _ = write!(body, "\n/{command} = {}", mode.1);
+        let target = if selected == Some(command) {
+            let _ = write!(body, "  <i>{description}</i>");
+            "command_access".to_owned()
+        } else {
+            format!("command_access_{command}")
+        };
+        let mut label = button(&format!("/{command}"), format!("s:{chat}:{target}"));
+        label["style"] = "primary".into();
+        let mut row = vec![label];
+        for &(name, icon) in MODES {
+            if !supports(command, name) {
+                continue;
+            }
+            let mut choice = button(icon, format!("t:{chat}:{key}.{name}"));
+            if name == mode.0 {
+                choice["style"] = "success".into();
+            }
+            row.push(choice);
+        }
+        rows.push(row);
+    }
+    rows.push(vec![button("🔙 Назад", format!("s:{chat}:permissions"))]);
+    screen(&body, rows)
+}
+
+pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
+    if config["lang"] == "en" {
+        return None;
+    }
+    let go = |label: &str, dest: &str| button(label, format!("s:{chat}:{dest}"));
+    let back = |parent: &str| vec![go("🔙 Назад", parent)];
+    let set = |label: &str, key: &str| button(label, format!("t:{chat}:{key}"));
+    if let Some(command) = page.strip_prefix("command_access_")
+        && ACCESS.iter().any(|entry| entry.0 == command)
+    {
+        return Some(permissions(chat, config, Some(command)));
+    }
+    let view = match page {
+        "topics" => screen(
+            "🗂 <b>Выбрать Тему</b>\n\nОткройте нужную тему в группе и отправьте /topic_default. В эту тему я буду отправлять сообщения, которые не являются ответом на команду.",
+            vec![
+                vec![
+                    json!({"text":"💬 Информация","url":"https://telegram.org/blog/topics-in-groups-collectible-usernames/ru"}),
+                ],
+                back("more"),
+            ],
+        ),
+        "discussion" => {
+            let action = match config["discussionAction"].as_str() {
+                Some("unpin") => "unpin",
+                Some("delete") => "delete",
+                _ => "off",
+            };
+            let status = match action {
+                "unpin" => "📌 Удалить из закрепленных",
+                "delete" => "🗑 Удалять сообщения",
+                _ => "❌ Выкл",
+            };
+            let option = |label: &str, value: &str| {
+                let text = if value == action {
+                    format!("» {label} «")
+                } else {
+                    label.to_owned()
+                };
+                vec![set(&text, &format!("discussionAction.{value}"))]
+            };
+            screen(
+                &format!(
+                    "📣 <b>Группа обсуждения</b>\n\nВыберите, что делать с сообщениями, которые автоматически пересылаются в группу из привязанного канала.\n\n<b>Статус:</b> {status}"
+                ),
+                vec![
+                    option("✖️ Отключить", "off"),
+                    option("📌 Удалить из закрепленных", "unpin"),
+                    option("🗑 Удалять сообщения", "delete"),
+                    vec![go("🪧 Первый комментарий 🆕", "comment")],
+                    back("more"),
+                ],
+            )
+        }
+        "comment" => {
+            let status = if config["commentOn"] == true {
+                "Вкл ✅"
+            } else {
+                "Выкл ❌"
+            };
+            screen(
+                &format!(
+                    "🪧 <b>Первый комментарий</b>\n\nБот будет отправлять первый комментарий под каждой новой публикацией привязанного канала.\n\n<b>Статус:</b> {status}"
+                ),
+                vec![
+                    vec![
+                        set("✔️ Включить", "commentOn.on"),
+                        set("✖️ Отключить", "commentOn.off"),
+                    ],
+                    vec![go("✍🏻 Настроить сообщение", "edit_commentText")],
+                    back("discussion"),
+                ],
+            )
+        }
+        "log" => {
+            let mut body = String::from(
+                "🔍 <b>Канал Событий</b>\n\nБот будет отправлять сюда уведомления о действиях модераторов и автоматических ограничениях.\n\nВы можете добавить публичный или приватный канал. Вы должны быть его владельцем. Назначьте бота администратором канала с правом публиковать сообщения.",
+            );
+            if let Some(id) = config["logChat"].as_i64().filter(|id| *id < 0) {
+                let _ = write!(body, "\n\n<b>Канал:</b> <code>{id}</code>");
+            }
+            screen(
+                &body,
+                vec![
+                    vec![button(
+                        "➕ Добавить Канал Событий",
+                        format!("e:{chat}:logChat"),
+                    )],
+                    back("more"),
+                ],
+            )
+        }
+        "channels" => screen(
+            "📢 <b>Управление каналами</b>\n\nДля управления публикациями в канале можно воспользоваться отдельным ботом @chelpbot. Настройки модерации этой группы останутся здесь.",
+            vec![
+                vec![json!({"text":"📢 Открыть @chelpbot","url":"https://t.me/chelpbot"})],
+                back("more"),
+            ],
+        ),
+        "permissions" => screen(
+            "🔏 <b>Разрешения</b>\n\nНастройте права пользователей и администраторов группы.",
+            vec![
+                vec![go("🕹 Права на команды", "command_access")],
+                vec![go("👻 Анонимный администратор", "anonymous")],
+                vec![go("⚙️ Изменение настроек", "access")],
+                vec![go("🧰 Свои роли 🆕", "roles")],
+                back("more"),
+            ],
+        ),
+        "command_access" => permissions(chat, config, None),
+        "anonymous" => {
+            let toggle = |label: &str, key: &str| {
+                let status = if config[key] == true { "✅" } else { "❌" };
+                vec![set(&format!("{label} {status}"), key)]
+            };
+            screen(
+                "👻 <b>Анонимный администратор</b>\n\nВыберите, какие действия разрешены администраторам, которые пишут от имени группы. Telegram не сообщает боту, кто именно отправил такую команду.",
+                vec![
+                    toggle("Блокировка пользователей", "anonBan"),
+                    toggle("Закрепление сообщений", "anonPin"),
+                    toggle("Удаление сообщений", "anonDelete"),
+                    toggle("Назначение администраторов", "anonPromote"),
+                    back("permissions"),
+                ],
+            )
+        }
+        "access" => {
+            let restricted = config["requireChangeInfo"] != false;
+            let choice = |label: &str, value: &str, selected: bool| {
+                let caption = if selected {
+                    format!("{label} ✅")
+                } else {
+                    label.to_owned()
+                };
+                vec![set(&caption, &format!("requireChangeInfo.{value}"))]
+            };
+            screen(
+                "⚙️ <b>Кто может изменять настройки?</b>\n\nВыберите всех администраторов или только тех, кто может менять профиль группы.",
+                vec![
+                    choice("Все администраторы", "off", !restricted),
+                    choice("С изменением профиля группы", "on", restricted),
+                    back("permissions"),
+                ],
+            )
+        }
+        _ => return None,
+    };
+    Some(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn keyboard(config: &Value, page: &str) -> Value {
+        render(-1001, config, page).unwrap()["reply_markup"]["inline_keyboard"].clone()
+    }
+
+    #[test]
+    fn command_access_rows_expose_only_supported_modes() {
+        let rows = keyboard(&json!({}), "command_access");
+        for (i, (key, width, selected)) in [
+            ("accessStaff", 5, 3),
+            ("accessRules", 5, 2),
+            ("accessMe", 4, 3),
+            ("accessTranslate", 4, 3),
+            ("accessLink", 4, 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = rows[i].as_array().unwrap();
+            assert_eq!(row.len(), width);
+            assert_eq!(row[0]["style"], "primary");
+            assert_eq!(row[selected]["style"], "success");
+            assert_eq!(row.iter().filter(|b| b["style"] == "success").count(), 1);
+            for b in &row[1..] {
+                assert!(
+                    b["callback_data"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(&format!("t:-1001:{key}."))
+                );
+            }
+        }
+        assert_eq!(rows[2][3]["callback_data"], "t:-1001:accessMe.private");
+        assert_eq!(rows[5][0]["callback_data"], "s:-1001:permissions");
+        let rows = keyboard(&json!({"accessLink":"off"}), "command_access");
+        assert_eq!(rows[4][1]["style"], "success");
+    }
+
+    #[test]
+    fn discussion_and_comment_settings_follow_the_saved_state() {
+        let rows = keyboard(&json!({}), "discussion");
+        assert_eq!(rows[0][0]["text"], "» ✖️ Отключить «");
+        assert_eq!(
+            rows[1][0]["callback_data"],
+            "t:-1001:discussionAction.unpin"
+        );
+        assert_eq!(
+            rows[2][0]["callback_data"],
+            "t:-1001:discussionAction.delete"
+        );
+        assert_eq!(rows[3][0]["callback_data"], "s:-1001:comment");
+        assert_eq!(rows[4][0]["callback_data"], "s:-1001:more");
+        let rows = keyboard(&json!({"discussionAction":"delete"}), "discussion");
+        assert_eq!(rows[2][0]["text"], "» 🗑 Удалять сообщения «");
+        let rows = keyboard(&json!({}), "comment");
+        assert_eq!(rows[1][0]["callback_data"], "s:-1001:edit_commentText");
+        assert_eq!(rows[2][0]["callback_data"], "s:-1001:discussion");
+    }
+
+    #[test]
+    fn access_is_restricted_by_default_and_overrides_are_visible() {
+        let rows = keyboard(&json!({}), "access");
+        assert_eq!(rows[1][0]["text"], "С изменением профиля группы ✅");
+        let rows = keyboard(&json!({"requireChangeInfo":false}), "access");
+        assert_eq!(rows[0][0]["text"], "Все администраторы ✅");
+        let rows = keyboard(&json!({"anonDelete":true}), "anonymous");
+        assert_eq!(rows[0][0]["text"], "Блокировка пользователей ❌");
+        assert_eq!(rows[2][0]["text"], "Удаление сообщений ✅");
+        assert!(render(-1001, &json!({"lang":"en"}), "permissions").is_none());
+        assert_eq!(
+            keyboard(&json!({}), "log")[0][0]["callback_data"],
+            "e:-1001:logChat"
+        );
+    }
+}

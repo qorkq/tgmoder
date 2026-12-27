@@ -237,7 +237,10 @@ impl App {
         if ctx.filter(edited, discussion).await? || name.is_empty() {
             return Ok(());
         }
-        if ctx.route_command(&cmd).await? && config["deleteCommands"] == true {
+        if ctx.route_command(&cmd).await?
+            && config["deleteCommands"] == true
+            && !(name == "report" && config["reportClean"] == true)
+        {
             self.api
                 .call(
                     "deleteMessage",
@@ -307,7 +310,25 @@ impl Context<'_> {
                     .send(chat, settings::help(if en { "main_en" } else { "main" }))
                     .await?;
             }
-            "rules" | "link" => {
+            "rules" => {
+                let private = self.config["accessRules"] == "private";
+                let topic = if !private && self.message["is_topic_message"] == true {
+                    self.message["message_thread_id"].as_i64()
+                } else {
+                    None
+                };
+                crate::templates::send(
+                    self.api,
+                    if private { self.actor() } else { chat },
+                    self.config,
+                    "rules",
+                    &render(text(&self.config["rules"]), self.user, self.chat),
+                    "all",
+                    topic,
+                )
+                .await?;
+            }
+            "link" => {
                 let value = text(&self.config[name]);
                 let fallback = if name == "rules" {
                     "Правила группы пока не заданы.".to_owned()
@@ -343,68 +364,5 @@ impl Context<'_> {
             }
         }
         Ok(true)
-    }
-
-    async fn report(&self, cmd: &Value) -> Result<()> {
-        if self.config["reports"] != true {
-            return Ok(());
-        }
-        let group = self.group();
-        let key = format!("report:{group}:{}", self.actor());
-        if !self.store.get(&key, self.now)?.is_null() {
-            return Ok(());
-        }
-        let mid = self.message["reply_to_message"]["message_id"]
-            .as_i64()
-            .unwrap_or(num(&self.message["message_id"]));
-        let link = if let Some(username) = self.chat["username"].as_str() {
-            format!("https://t.me/{username}/{mid}")
-        } else if let Some(s) = group.to_string().strip_prefix("-100") {
-            format!("https://t.me/c/{s}/{mid}")
-        } else {
-            format!("Сообщение {mid}")
-        };
-        let msg = format!(
-            "🆘 Жалоба · {}\nОт {} ({})\n{link}\n{}",
-            text(&self.chat["title"]),
-            text(&self.user["first_name"]),
-            self.actor(),
-            text(&cmd["args"]).chars().take(1000).collect::<String>()
-        );
-        let staff = num(&self.config["staffChat"]);
-        if staff < 0 && staff != group {
-            self.api.send(staff, json!({"text":msg})).await?;
-        } else {
-            let admins = self
-                .api
-                .call("getChatAdministrators", json!({"chat_id":group}))
-                .await?;
-            let mut sent = false;
-            for a in admins
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|a| a["user"]["is_bot"] != true)
-                .take(10)
-            {
-                sent |= self
-                    .api
-                    .send(num(&a["user"]["id"]), json!({"text":msg}))
-                    .await
-                    .is_ok();
-            }
-            if !sent {
-                self.send(
-                    "Администраторам нужно открыть чат с ботом или настроить группу персонала.",
-                    json!({}),
-                )
-                .await?;
-                return Ok(());
-            }
-        }
-        self.store.put(&key, &json!(true), self.now + 60)?;
-        self.send("✅ Жалоба передана модераторам.", json!({}))
-            .await?;
-        Ok(())
     }
 }

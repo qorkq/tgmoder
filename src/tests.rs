@@ -26,7 +26,7 @@ impl Fixture {
                     } else {
                         "member"
                     };
-                    json!({"status":status, "user":{"id":uid,"first_name":"Test"}})
+                    json!({"status":status,"can_change_info":true, "user":{"id":uid,"first_name":"Test"}})
                 }
                 "getChat" => json!({"id":body["chat_id"],"title":"Группа","type":"supergroup"}),
                 "sendMessage" => json!({"chat":{"id":body["chat_id"]},"message_id":88}),

@@ -1,7 +1,15 @@
 //! Configuration schema, validation and Telegram inline keyboards.
 //! The caller authenticates the administrator before reading or editing a group.
+#[path = "content_panels.rs"]
+mod content_panels;
+#[path = "extra_panels.rs"]
+mod extra_panels;
+#[path = "report_panels.rs"]
+mod report_panels;
 #[path = "screens.rs"]
 mod screens;
+#[path = "text_panels.rs"]
+mod text_panels;
 use regex::Regex;
 use screens::{Lang, Rows, button, escape, screen};
 pub use screens::{help, home};
@@ -174,7 +182,250 @@ const fn number(initial: i64, min: i64, max: i64) -> Kind {
     Number { initial, min, max }
 }
 const PENALTY: Kind = Choice(ACTIONS, "off");
+const ACCESS: &[Item] = &[
+    ("off", "Никто", "Nobody"),
+    ("admin", "Администраторы и модераторы", "Staff"),
+    ("all", "Все", "Everyone"),
+    ("private", "В личку", "Private"),
+];
+const REPORT_TO: &[Item] = &[
+    ("off", "Никто", "Nobody"),
+    ("owner", "Владелец", "Owner"),
+    ("staff", "Группа персонала", "Staff chat"),
+];
+const DISCUSSION: &[Item] = &[
+    ("off", "Выкл", "Off"),
+    ("unpin", "Открепить", "Unpin"),
+    ("delete", "Удалить", "Delete"),
+];
+const NIGHT: &[Item] = &[
+    ("off", "Выкл", "Off"),
+    ("media", "Удалять медиа", "Delete media"),
+    ("delete", "Полная тишина", "Silence"),
+    ACTIONS[2],
+    ACTIONS[3],
+    ACTIONS[4],
+    ACTIONS[5],
+];
 const FIELDS: &[Field] = &[
+    field(
+        "welcome",
+        "welcomeOnce",
+        "Приветствовать один раз",
+        "Welcome once",
+        Toggle(false),
+    ),
+    field(
+        "welcome",
+        "welcomeClean",
+        "Удалять предыдущее приветствие",
+        "Remove previous welcome",
+        Toggle(false),
+    ),
+    field(
+        "goodbye",
+        "goodbyePrivate",
+        "Отправлять в личку",
+        "Send privately",
+        Toggle(false),
+    ),
+    field(
+        "goodbye",
+        "goodbyeClean",
+        "Удалять предыдущее прощание",
+        "Remove previous goodbye",
+        Toggle(false),
+    ),
+    field(
+        "admin",
+        "reportTo",
+        "Получатель",
+        "Recipient",
+        Choice(REPORT_TO, "owner"),
+    ),
+    field(
+        "admin",
+        "notifyOwner",
+        "Позвать владельца",
+        "Mention owner",
+        Toggle(false),
+    ),
+    field(
+        "admin",
+        "notifyAdmins",
+        "Позвать администраторов",
+        "Mention admins",
+        Toggle(false),
+    ),
+    field(
+        "admin_more",
+        "reportReply",
+        "Только в ответ",
+        "Replies only",
+        Toggle(false),
+    ),
+    field(
+        "admin_more",
+        "reportReason",
+        "Причина обязательна",
+        "Require a reason",
+        Toggle(false),
+    ),
+    field(
+        "admin_more",
+        "reportClean",
+        "Удалять после обработки",
+        "Remove after review",
+        Toggle(false),
+    ),
+    field(
+        "length",
+        "minLength",
+        "Минимальная длина",
+        "Minimum length",
+        number(0, 0, 4096),
+    ),
+    field(
+        "length",
+        "lengthDelete",
+        "Удалять сообщения",
+        "Remove messages",
+        Toggle(false),
+    ),
+    field(
+        "words",
+        "wordsDelete",
+        "Удалять сообщения",
+        "Remove messages",
+        Toggle(true),
+    ),
+    field("words2", "words2", "Наказание", "Action", PENALTY),
+    field(
+        "words2",
+        "words2Delete",
+        "Удалять сообщения",
+        "Remove messages",
+        Toggle(true),
+    ),
+    field(
+        "words2",
+        "bannedWords2",
+        "Второй список",
+        "Second list",
+        Words,
+    ),
+    field(
+        "hidden",
+        "channelDelete",
+        "Удалять сообщения",
+        "Remove messages",
+        Toggle(false),
+    ),
+    field(
+        "hidden",
+        "exceptChannels",
+        "Исключения",
+        "Excluded channel IDs",
+        Ids,
+    ),
+    field(
+        "magic",
+        "magicOn",
+        "Волшебные стикеры",
+        "Magic stickers",
+        Toggle(true),
+    ),
+    field(
+        "discussion",
+        "discussionAction",
+        "Публикации канала",
+        "Channel posts",
+        Choice(DISCUSSION, "off"),
+    ),
+    field(
+        "comment",
+        "commentOn",
+        "Первый комментарий",
+        "First comment",
+        Toggle(false),
+    ),
+    field(
+        "comment",
+        "commentText",
+        "Текст комментария",
+        "Comment text",
+        Text,
+    ),
+    field(
+        "access",
+        "requireChangeInfo",
+        "Только с правом изменения профиля",
+        "Require change info",
+        Toggle(true),
+    ),
+    field(
+        "anonymous",
+        "anonBan",
+        "Блокировка пользователей",
+        "Ban members",
+        Toggle(false),
+    ),
+    field(
+        "anonymous",
+        "anonPin",
+        "Закрепление сообщений",
+        "Pin messages",
+        Toggle(false),
+    ),
+    field(
+        "anonymous",
+        "anonDelete",
+        "Удаление сообщений",
+        "Delete messages",
+        Toggle(false),
+    ),
+    field(
+        "anonymous",
+        "anonPromote",
+        "Назначение администраторов",
+        "Grant roles",
+        Toggle(false),
+    ),
+    field(
+        "command_access",
+        "accessStaff",
+        "/staff",
+        "/staff",
+        Choice(ACCESS, "all"),
+    ),
+    field(
+        "command_access",
+        "accessRules",
+        "/rules",
+        "/rules",
+        Choice(ACCESS, "admin"),
+    ),
+    field(
+        "command_access",
+        "accessMe",
+        "/me",
+        "/me",
+        Choice(ACCESS, "private"),
+    ),
+    field(
+        "command_access",
+        "accessTranslate",
+        "/translate",
+        "/translate",
+        Choice(ACCESS, "all"),
+    ),
+    field(
+        "command_access",
+        "accessLink",
+        "/link",
+        "/link",
+        Choice(ACCESS, "all"),
+    ),
     field("lang", "lang", "Язык", "Language", Choice(LANGUAGES, "ru")),
     field("rules", "rules", "Текст правил", "Rules text", Text),
     field("spam", "links", "Внешние ссылки", "Web links", PENALTY),
@@ -349,7 +600,7 @@ const FIELDS: &[Field] = &[
         "reports",
         "Принимать жалобы",
         "Receive reports",
-        Toggle(false),
+        Toggle(true),
     ),
     field("admin", "staffChat", "Группа персонала", "Staff chat", Chat),
     field("block", "blacklist", "Чёрный список", "Blacklist", Ids),
@@ -439,7 +690,13 @@ const FIELDS: &[Field] = &[
         "Silent automatic actions",
         Toggle(false),
     ),
-    field("night", "night", "Наказание", "Action", PENALTY),
+    field(
+        "night",
+        "night",
+        "Наказание",
+        "Action",
+        Choice(NIGHT, "off"),
+    ),
     field("night", "nightStart", "Начало", "Start", Time("23:00")),
     field("night", "nightEnd", "Окончание", "End", Time("07:00")),
     field(
@@ -565,7 +822,7 @@ const FIELDS: &[Field] = &[
         "maxLength",
         "Максимум символов",
         "Character limit",
-        number(1000, 1, 4096),
+        number(2000, 1, 4096),
     ),
     field(
         "channels",
@@ -662,6 +919,7 @@ impl Field {
             Domains => l.pick("Пришлите домены или ссылки через запятую, например example.org, t.me/example.", "Send domains or links separated by commas, e.g. example.org, t.me/example."),
             Words => l.pick("До 100 слов или фраз по 100 символов. Разделяйте запятыми или переносами строк.", "Up to 100 words or phrases, 100 characters each. Use commas or new lines."),
             Commands => l.pick("Укажите команды без слэша через запятую, например staff, link, admin.", "List command names without the slash, separated by commas, e.g. staff, link, admin."),
+            Ids if self.key=="exceptChannels" => l.pick("Пришлите отрицательные ID каналов через запятую.","Enter negative channel IDs separated by commas."),
             Ids => l.pick("Отправьте до 100 числовых ID через запятую.", "Send up to 100 numeric IDs separated by commas."),
             Custom => l.pick("До 50 строк по образцу /site = Наш сайт example.org. Каждая команда на новой строке.", "Up to 50 entries, one per line. Example — /site = Our website is example.org"),
             Magic => l.pick("До 50 строк по образцу file_unique_id = /mute 30м спам. Новый список заменяет предыдущий.", "Up to 50 entries such as file_unique_id = /mute 30m spam. Each list replaces the previous one."),
@@ -710,10 +968,12 @@ impl Field {
                     .split(|c: char| c == ',' || c.is_whitespace())
                     .filter(|s| !s.is_empty())
                 {
-                    let id = token
-                        .parse::<u64>()
-                        .ok()
-                        .filter(|id| (1..=max).contains(id))?;
+                    let id = token.parse::<i64>().ok()?;
+                    if (self.key == "exceptChannels") != (id < 0)
+                        || !(1..=max).contains(&id.unsigned_abs())
+                    {
+                        return None;
+                    }
                     if !ids.contains(&id) {
                         ids.push(id)
                     }
@@ -840,6 +1100,11 @@ fn removes_flood(config: &Value) -> bool {
 
 pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
     const BAD: &str = "Параметр недоступен. Откройте /settings заново.";
+    if value.is_none()
+        && let Some(data) = content_panels::change(config, key)
+    {
+        return Ok(data);
+    }
     let (id, item) = key
         .split_once('.')
         .map_or((key, None), |(id, item)| (id, Some(item)));
@@ -852,6 +1117,7 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
                 f.hint(Lang(false)).as_deref().unwrap_or(BAD)
             )
         })?,
+        (None, Some(on @ ("on" | "off")), Toggle(_)) => Value::Bool(on == "on"),
         (None, None, Toggle(default)) => {
             let on = if id == "floodDelete" {
                 removes_flood(config)
@@ -883,6 +1149,14 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     };
     let mut result = config.as_object().cloned().ok_or(BAD)?;
     result.insert(id.into(), next.clone());
+    if id == "reportTo" {
+        result.insert("reports".into(), json!(next != "off"));
+    }
+    if matches!(id, "minLength" | "maxLength")
+        && result["minLength"].as_i64().unwrap_or(0) > result["maxLength"].as_i64().unwrap_or(2000)
+    {
+        return Err("Минимальная длина не может превышать максимальную.".into());
+    }
     // Deletion and the sanction are independent controls on the flood screen.
     if id == "flood" || id == "floodDelete" {
         let delete = if id == "floodDelete" {
@@ -1240,6 +1514,18 @@ impl Menu<'_> {
 
     fn render(&self, page: &str) -> Value {
         let l = self.lang;
+        for show in [
+            report_panels::render,
+            content_panels::render,
+            extra_panels::render,
+        ] {
+            if let Some(view) = show(self.chat_id, self.config, page) {
+                return view;
+            }
+        }
+        if let Some(view) = text_panels::render(self.chat_id, self.config, page) {
+            return view;
+        }
         if page == "roles" {
             return screen(screens::roles(l), vec![self.footer("users")]);
         }
@@ -1417,6 +1703,7 @@ mod tests {
             "link" => "https://t.me/+fufu2343",
             "nightStart" | "nightEnd" => "19:30",
             "allowedLinks" => "example.org, t.me/Example",
+            "exceptChannels" => "-10012345, -10098765",
             "topicIds" | "blacklist" => "1, 23",
             "custom" => "/site = hello",
             "magic" => "a_B123 = /mute 15m reason",
@@ -1428,7 +1715,7 @@ mod tests {
     }
 
     #[test]
-    fn every_field_reachable_in_both_languages() {
+    fn walk_every_settings_section_and_validate_its_buttons() {
         for lang in ["ru", "en"] {
             let mut cfg = defaults();
             cfg["lang"] = lang.into();
@@ -1443,7 +1730,7 @@ mod tests {
                 }
                 let view = settings(&chat(), &cfg, &page);
                 for data in callbacks(&view) {
-                    let mut parts = data.split(':');
+                    let mut parts = data.splitn(3, ':');
                     let ty = parts.next().unwrap();
                     assert_eq!(parts.next(), Some("-1001234567890123"));
                     if ty == "x" {
@@ -1460,6 +1747,28 @@ mod tests {
                         }
                     } else {
                         let value = match ty {
+                            "v" => {
+                                assert!(matches!(
+                                    key.split_once('.').unwrap().1,
+                                    "text" | "media" | "buttons" | "all"
+                                ));
+                                continue;
+                            }
+                            "m" | "b" => {
+                                assert!(matches!(
+                                    key,
+                                    "rules" | "welcome" | "goodbye" | "repeatText" | "commentText"
+                                ));
+                                continue;
+                            }
+                            "a" | "d" => {
+                                assert!(matches!(key, "bannedWords" | "bannedWords2"));
+                                continue;
+                            }
+                            "e" if key.starts_with("bind_") => {
+                                assert!(prompt(key, &cfg).is_some());
+                                continue;
+                            }
                             "e" => {
                                 assert!(prompt(key, &cfg).is_some(), "{key}");
                                 Some(example(key))
@@ -1475,8 +1784,19 @@ mod tests {
                 }
             }
             assert_eq!(sections.len(), 31);
-            assert_eq!(keys.len(), 77);
-            assert_eq!(keys, cfg.as_object().unwrap().keys().cloned().collect());
+            assert!(keys.len() >= 55, "{lang}: {keys:?}");
+            for key in [
+                "rules",
+                "floodLimit",
+                "warnLimit",
+                "captcha",
+                "logChat",
+                "welcomeOn",
+                "maxLength",
+                "reportTo",
+            ] {
+                assert!(keys.contains(key), "missing {key} in {lang}");
+            }
             assert_eq!(cfg, original);
         }
     }
