@@ -364,6 +364,13 @@ impl App {
             if id == uid
                 && chat["type"] == "private"
                 && name == "start"
+                && let Some(token) = text(&cmd["args"]).strip_prefix("verify_")
+            {
+                return self.open_verification(user, token, now).await;
+            }
+            if id == uid
+                && chat["type"] == "private"
+                && name == "start"
                 && let Some(token) = text(&cmd["args"]).strip_prefix("perms_")
             {
                 return self.open_permissions(uid, token, now).await;
@@ -465,6 +472,8 @@ fn public_error(error: &anyhow::Error) -> String {
         "Нет доступа ",
         "Пользователь ",
         "Эта кнопка ",
+        "Эта проверка ",
+        "Проверка уже ",
         "Откройте ",
     ]
     .into_iter()

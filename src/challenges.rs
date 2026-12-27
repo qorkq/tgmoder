@@ -32,19 +32,32 @@ pub fn duration(seconds: i64) -> String {
 }
 
 pub fn format_template(raw: &str, user: &Value, chat: &Value, timeout: i64) -> String {
+    expand(raw, user, chat, timeout, true)
+}
+
+pub fn plain_template(raw: &str, user: &Value, chat: &Value, timeout: i64) -> String {
+    expand(raw, user, chat, timeout, false)
+}
+
+fn expand(raw: &str, user: &Value, chat: &Value, timeout: i64, html: bool) -> String {
+    let literal = |v: &str| if html { escape(v) } else { v.to_owned() };
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"\{(?i:MENTION|TIMER|USERNAME|NAME|ID|GROUP|TITLE)\}").unwrap()
     });
     let id = num(&user["id"]);
-    let label = escape(&name(user));
-    let name = escape(text(&user["first_name"]));
-    let title = escape(text(&chat["title"]));
+    let label = literal(&name(user));
+    let name = literal(text(&user["first_name"]));
+    let title = literal(text(&chat["title"]));
     let timer = duration(timeout);
-    let link = format!("<a href=\"tg://user?id={id}\">{label}</a>");
+    let link = if html {
+        format!("<a href=\"tg://user?id={id}\">{label}</a>")
+    } else {
+        label.clone()
+    };
     let mut result = String::new();
     let mut previous = 0;
     for m in TOKEN.find_iter(raw) {
-        result.push_str(&escape(&raw[previous..m.start()]));
+        result.push_str(&literal(&raw[previous..m.start()]));
         match m.as_str().to_ascii_uppercase().as_str() {
             "{MENTION}" => result.push_str(&link),
             "{TIMER}" => result.push_str(&timer),
@@ -56,7 +69,7 @@ pub fn format_template(raw: &str, user: &Value, chat: &Value, timeout: i64) -> S
         }
         previous = m.end();
     }
-    result.push_str(&escape(&raw[previous..]));
+    result.push_str(&literal(&raw[previous..]));
     result
 }
 

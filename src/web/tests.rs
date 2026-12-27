@@ -1,0 +1,243 @@
+use super::*;
+use crate::{api::Api, app::App};
+use std::{cell::RefCell, rc::Rc};
+use tgmoderator::storage::Store;
+
+const TOKEN: &str = "999:AAAAAAAAAAAAAAAAAAAAAAAAA";
+const GROUP: i64 = -1001;
+const MEMBER: i64 = 42;
+
+struct Guard {
+    app: App,
+    calls: Rc<RefCell<Vec<(String, Value)>>>,
+}
+
+impl Guard {
+    fn new() -> Result<Self> {
+        let calls: Rc<RefCell<Vec<(String, Value)>>> = Rc::default();
+        let log = calls.clone();
+        let mut api = Api::new(TOKEN)?;
+        api.mock = Some(Box::new(move |method, body| {
+            log.borrow_mut().push((method.into(), body.clone()));
+            Ok(match method {
+                "getChatMember" => json!({"user":{"id":body["user_id"]},"status":"left"}),
+                _ => json!(true),
+            })
+        }));
+        let app = App {
+            api,
+            store: Store::open(":memory:")?,
+            bot: json!({"id":999,"username":"ExampleBot"}),
+        };
+        Ok(Self { app, calls })
+    }
+    async fn challenge(&self, settings: Value, query: &str, now: i64) -> Result<Value> {
+        self.app.store.save(GROUP, &settings, now)?;
+        let config = self.app.config(GROUP)?;
+        let chat = json!({"id":GROUP,"title":"Группа <&>","type":"supergroup"});
+        let user = json!({"id":MEMBER,"first_name":"Тест <&>"});
+        let request = json!({"chat":chat,"from":user,"query_id":query,"user_chat_id":42000});
+        let ctx = self
+            .app
+            .context(&chat, &user, &request, &config, "user", now);
+        let done = ctx
+            .native_guard(&request, query, Some("https://example.org/admit/".parse()?))
+            .await?;
+        assert!(done);
+        let state = self.app.store.get("captcha:-1001:42", now)?;
+        let calls = self.calls.borrow();
+        let (method, body) = calls.last().unwrap();
+        assert_eq!(method, "sendChatJoinRequestWebApp");
+        assert_eq!(body["chat_join_request_query_id"], query);
+        assert_eq!(
+            body["web_app_url"],
+            format!("https://example.org/admit/?s={}", text(&state["web"]["id"]))
+        );
+        assert!(!text(&body["web_app_url"]).contains(TOKEN));
+        Ok(state)
+    }
+    fn results(&self) -> Vec<String> {
+        self.calls
+            .borrow()
+            .iter()
+            .filter(|(k, _)| k == "answerChatJoinRequestQuery")
+            .map(|(_, body)| text(&body["result"]).to_owned())
+            .collect()
+    }
+}
+
+fn identity(query: &str, now: i64) -> auth::Identity {
+    auth::Identity {
+        actor: MEMBER,
+        group: Some(GROUP),
+        issued: now,
+        query: Some(query.into()),
+    }
+}
+fn signed(query: &str, actor: i64, now: i64) -> String {
+    let fields = [
+        ("auth_date", now.to_string()),
+        ("chat", format!(r#"{{"id":{GROUP}}}"#)),
+        ("chat_join_request_query_id", query.to_string()),
+        ("user", format!(r#"{{"id":{actor}}}"#)),
+    ];
+    let raw = fields
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sig = hmac::sign(&auth::key(TOKEN), raw.as_bytes());
+    let hash = sig
+        .as_ref()
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect::<String>();
+    let mut encoder = url::form_urlencoded::Serializer::new(String::new());
+    for (name, value) in fields {
+        encoder.append_pair(name, &value);
+    }
+    encoder.append_pair("hash", &hash).finish()
+}
+fn submission(state: &Value, answer: Value) -> session::Submission {
+    session::Submission {
+        identity: identity(text(&state["query"]), 100),
+        token: text(&state["web"]["id"]).to_owned(),
+        answer,
+        provider: None,
+        proof_fingerprint: None,
+    }
+}
+
+#[tokio::test]
+async fn native_guard_approval_requires_signed_identity_bound_to_the_actual_query() -> Result<()> {
+    let guard = Guard::new()?;
+    let now = Utc::now().timestamp();
+    let state=guard.challenge(json!({"botGuard":true,"guardRules":true,"guardCaptcha":true,"guardMode":"quiz","rules":"Без рекламы",
+        "guardQuestion":"Выберите цвет","guardAnswers":["Красный","Зелёный"]}),"request1",now).await?;
+    let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let root = format!("http://{}", server.local_addr()?);
+    let task = async {
+        let client = reqwest::Client::builder().no_proxy().build()?;
+        let root_page = client.get(&root).send().await?;
+        assert_eq!(root_page.headers()["cache-control"], "no-store");
+        assert!(root_page.headers().contains_key("content-security-policy"));
+        assert!(root_page.text().await?.contains("telegram-web-app.js"));
+        assert_eq!(
+            client
+                .get(format!("{root}/healthz"))
+                .send()
+                .await?
+                .text()
+                .await?,
+            "ok"
+        );
+        let s = &state["web"]["id"];
+        let check = |auth: String| {
+            client
+                .post(format!("{root}/api/check"))
+                .json(&json!({"session":s,"initData":auth}))
+                .send()
+        };
+        assert_eq!(check("tampered".into()).await?.status(), 401);
+        assert_eq!(check(signed("request1", 43, now)).await?.status(), 410);
+        assert_eq!(check(signed("request2", 42, now)).await?.status(), 410);
+        let valid = signed("request1", 42, now);
+        let view = check(valid.clone()).await?.json::<Value>().await?;
+        assert_eq!(view["rules"], "Без рекламы");
+        assert_eq!(view["mode"], "quiz");
+        assert_eq!(view["choices"].as_array().unwrap().len(), 2);
+        for key in ["correct", "user", "nonce", "query", "secret"] {
+            assert!(view.get(key).is_none());
+        }
+        let post = |answer: Value| {
+            client
+                .post(format!("{root}/api/submit"))
+                .json(&json!({"session":s,"initData":valid,"answer":answer}))
+                .send()
+        };
+        assert!(
+            !post(json!({"choice":state["correct"]}))
+                .await?
+                .status()
+                .is_success()
+        );
+        assert!(
+            !post(json!({"rules":true,"choice":777}))
+                .await?
+                .status()
+                .is_success()
+        );
+        assert!(guard.results().is_empty());
+        let reply = post(json!({"rules":true,"choice":state["correct"]}))
+            .await?
+            .json::<Value>()
+            .await?;
+        assert_eq!(reply["passed"], true);
+        assert_eq!(
+            post(json!({"rules":true,"choice":state["correct"]}))
+                .await?
+                .status(),
+            410
+        );
+        assert_eq!(guard.results(), vec!["approve"]);
+        assert!(guard.app.store.get("captcha:-1001:42", 0)?.is_null());
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::select! {
+        result=serve_on(&guard.app,TOKEN,server)=>panic!("server stopped: {result:?}"),
+        result=task=>result,
+    }
+}
+
+#[tokio::test]
+async fn staged_requests_expire_and_obey_manual_approval_and_refusal() -> Result<()> {
+    for (case, result) in [
+        ("accept", "approve"),
+        ("manual", "queue"),
+        ("refuse", "decline"),
+        ("timeout", "decline"),
+    ] {
+        let guard = Guard::new()?;
+        let cfg = json!({"botGuard":true,"guardRules":true,"rules":"Пункт 1","captchaTime":15,
+            "approval":if case=="manual"{"manual"}else{"off"}});
+        let state = guard.challenge(cfg, "query", 100).await?;
+        let submit = || submission(&state, json!({"rules":case!="refuse"}));
+        if case == "timeout" {
+            assert!(session::finish(&guard.app, submit(), 115).await.is_err());
+            guard.app.sweep(115).await?;
+        } else {
+            session::finish(&guard.app, submit(), 110).await?;
+        }
+        assert!(session::finish(&guard.app, submit(), 116).await.is_err());
+        assert_eq!(guard.results(), vec![result]);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_browser_cannot_assert_provider_success_or_reuse_a_superseded_request() -> Result<()> {
+    let guard = Guard::new()?;
+    let cfg = json!({"botGuard":true,"guardCaptcha":true,"guardMode":"math"});
+    let old = guard.challenge(cfg.clone(), "one", 100).await?;
+    let mut state = guard.challenge(cfg, "two", 100).await?;
+    assert!(
+        session::inspect(
+            &guard.app,
+            text(&old["web"]["id"]),
+            &identity("one", 100),
+            100
+        )
+        .is_err()
+    );
+    for mode in ["turnstile", "hcaptcha", "recaptcha"] {
+        state["mode"] = json!(mode);
+        guard.app.store.put("captcha:-1001:42", &state, 280)?;
+        let fake = submission(
+            &state,
+            json!({"verified":true,"success":true,"token":"unverified","choice":0}),
+        );
+        assert!(session::finish(&guard.app, fake, 101).await.is_err());
+    }
+    assert!(guard.results().is_empty());
+    Ok(())
+}

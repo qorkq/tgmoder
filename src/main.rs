@@ -21,6 +21,7 @@ mod tests;
 mod translation;
 mod users;
 mod warning_panel;
+mod web;
 mod web_config;
 
 use anyhow::{Context as _, Result, ensure};
@@ -172,5 +173,5 @@ async fn main() -> Result<()> {
         "Бот @{} подключён. Получаю обновления.",
         text(&app.bot["username"])
     );
-    tokio::select! {result=app.poll()=>result, _=shutdown()=>Ok(())}
+    tokio::select! {result=app.poll()=>result, result=web::serve(&app,token.trim())=>result, _=shutdown()=>Ok(())}
 }

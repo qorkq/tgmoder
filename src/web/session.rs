@@ -1,0 +1,281 @@
+//! Durable, single-use checks for both native guard requests and the private
+//! Web App button. The public response is built from an explicit allowlist.
+use super::{auth::Identity, provider::Provider};
+use crate::{
+    app::{App, Context, num, render, text},
+    challenges, web_config,
+};
+use anyhow::{Context as _, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+pub fn new_id() -> String {
+    format!("{:032x}", rand::random::<u128>())
+}
+pub fn url(session: &str) -> Result<String> {
+    let mut url =
+        web_config::web_url().context("Укажите публичный HTTPS-адрес мини-приложения.")?;
+    url.query_pairs_mut().append_pair("s", session);
+    Ok(url.into())
+}
+fn pointer(session: &str) -> String {
+    format!("web:{session}")
+}
+fn challenge_key(group: i64, actor: i64) -> String {
+    format!("captcha:{group}:{actor}")
+}
+
+pub(crate) fn button(ctx: &Context<'_>, session: &str, private: bool) -> Result<Value> {
+    let title = challenges::value(ctx.config, "captchaWebButton", "Пройти проверку");
+    Ok(if private {
+        json!({"text":title,"web_app":{"url":url(session)?}})
+    } else {
+        json!({"text":title,"url":format!("https://t.me/{}?start=verify_{session}",text(&ctx.bot["username"]))})
+    })
+}
+
+pub fn register(ctx: &Context<'_>, state: &Value) -> Result<()> {
+    if let Some(session) = state["web"]["id"].as_str() {
+        ctx.store.put(
+            &pointer(session),
+            &json!({"group":ctx.group(),"actor":ctx.actor()}),
+            num(&state["expires"]),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn forget(ctx: &Context<'_>, state: &Value) -> Result<()> {
+    if let Some(session) = state["web"]["id"].as_str() {
+        ctx.store.remove(&pointer(session))?;
+    }
+    Ok(())
+}
+
+fn session_for(app: &App, token: &str, uid: i64, now: i64) -> Result<Value> {
+    ensure!(
+        token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Недействительная проверка."
+    );
+    let link = app.store.get(&pointer(token), now)?;
+    ensure!(
+        link["actor"] == uid && uid > 0,
+        "Эта проверка завершилась или предназначена другому участнику."
+    );
+    let state = app
+        .store
+        .get(&challenge_key(num(&link["group"]), uid), now)?;
+    ensure!(
+        state["web"]["id"] == token
+            && state["chat"]["id"] == link["group"]
+            && state["user"]["id"] == uid
+            && num(&state["expires"]) > now,
+        "Проверка уже завершилась."
+    );
+    Ok(state)
+}
+
+fn public_view(state: &Value, now: i64) -> Value {
+    let web = &state["web"];
+    let mode = text(&state["mode"]);
+    let key = Provider::parse(mode).and_then(|p| p.site_key());
+    json!({"mode":mode,"siteKey":key,"group":state["chat"]["title"],
+        "seconds":(num(&state["expires"])-now).max(0),"rules":web["rules"],
+        "question":web["question"],"choices":web["choices"],"image":web["image"]})
+}
+
+pub(super) fn inspect(app: &App, token: &str, identity: &Identity, now: i64) -> Result<Value> {
+    let state = session_for(app, token, identity.actor, now)?;
+    ensure!(
+        identity.matches(&state),
+        "Проверка открыта для другой заявки."
+    );
+    Ok(public_view(&state, now))
+}
+
+pub(super) struct Submission {
+    pub identity: Identity,
+    pub token: String,
+    pub answer: Value,
+    pub provider: Option<Provider>,
+    pub proof_fingerprint: Option<String>,
+}
+
+fn evaluate(state: &Value, submission: &Submission) -> Result<bool> {
+    let answer = &submission.answer;
+    if state["web"]["rules"].is_string() {
+        ensure!(answer["rules"].is_boolean(), "Нужно подтвердить правила.");
+        if answer["rules"] == false {
+            return Ok(false);
+        }
+    }
+    let mode = text(&state["mode"]);
+    if let Some(provider) = Provider::parse(mode) {
+        ensure!(
+            submission.provider == Some(provider) && submission.proof_fingerprint.is_some(),
+            "Нужна проверка провайдера."
+        );
+        return Ok(true);
+    }
+    match mode {
+        "rules" if state["web"]["rules"].is_string() => Ok(true),
+        "button" | "guard_button" if answer["confirm"] == true => Ok(true),
+        "math" | "quiz" | "images" => {
+            let index = answer["choice"].as_u64().context("Выберите ответ.")?;
+            ensure!(
+                state["web"]["choices"]
+                    .as_array()
+                    .is_some_and(|v| index < v.len() as u64),
+                "Укажите вариант из списка."
+            );
+            Ok(state["correct"] == index)
+        }
+        _ => anyhow::bail!("Недействительный ответ."),
+    }
+}
+
+pub(super) async fn finish(app: &App, submission: Submission, now: i64) -> Result<Value> {
+    let state = session_for(app, &submission.token, submission.identity.actor, now)?;
+    ensure!(
+        submission.identity.matches(&state),
+        "Эта проверка предназначена для другой заявки."
+    );
+    let correct = evaluate(&state, &submission)?;
+    if let Some(fingerprint) = &submission.proof_fingerprint {
+        let key = format!("used-provider:{fingerprint}");
+        ensure!(
+            app.store.get(&key, now)?.is_null(),
+            "Проверка уже использована."
+        );
+        app.store.put(&key, &json!(true), now + 600)?;
+    }
+    let group = &state["chat"];
+    let cfg = app.config(num(&group["id"]))?;
+    let ctx = app.context(group, &state["user"], &Value::Null, &cfg, "user", now);
+    let status = ctx.finish_challenge(&state, correct).await?;
+    let passed = correct
+        && (status.starts_with("Проверка пройдена") || status.starts_with("Заявка одобрена"));
+    Ok(json!({"done":true,"passed":passed,"message":status}))
+}
+
+impl App {
+    pub async fn open_verification(&self, user: &Value, token: &str, now: i64) -> Result<()> {
+        let actor = num(&user["id"]);
+        let state = session_for(self, token, actor, now)?;
+        ensure!(
+            state["request"] == false
+                && state["query"].is_null()
+                && Provider::parse(text(&state["mode"])).is_some(),
+            "Эта проверка открывается из исходного сообщения."
+        );
+        let group = &state["chat"];
+        let cfg = self.config(num(&group["id"]))?;
+        let ctx = self.context(group, user, &Value::Null, &cfg, "user", now);
+        self.api.send(actor,json!({"text":format!("🧠 Проверка для группы «{}»\n\nНажмите кнопку. После успешной проверки вы сможете писать в группе.",text(&group["title"])),
+            "reply_markup":{"inline_keyboard":[[button(&ctx,token,true)?]]}})).await?;
+        Ok(())
+    }
+}
+
+impl Context<'_> {
+    pub(crate) async fn answer_join_query(&self, query: &str, result: &str) -> Result<()> {
+        self.api
+            .call(
+                "answerChatJoinRequestQuery",
+                json!({"chat_join_request_query_id":query,"result":result}),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn native_guard(
+        &self,
+        request: &Value,
+        query: &str,
+        base: Option<reqwest::Url>,
+    ) -> Result<bool> {
+        let cfg = self.config;
+        if cfg["botGuard"] != true || base.is_none() {
+            self.answer_join_query(query, "queue").await?;
+            // A queued request can still be handled via the temporary private
+            // chat. Never approve a request simply because HTTPS is unavailable.
+            return Ok(request["user_chat_id"].is_null()
+                || (cfg["botGuard"] != true && cfg["approval"] == "off"));
+        }
+        let rules = cfg["guardRules"] == true;
+        let mode = if cfg["guardCaptcha"] == true {
+            challenges::value(cfg, "guardMode", "math")
+        } else if rules {
+            "rules"
+        } else {
+            "guard_button"
+        };
+        if web_config::missing(mode).is_some() {
+            self.answer_join_query(query, "queue").await?;
+            return Ok(true);
+        }
+        let key = challenge_key(self.group(), self.actor());
+        let session = new_id();
+        let mut endpoint = base.unwrap();
+        endpoint.query_pairs_mut().append_pair("s", &session);
+        let timeout = cfg["captchaTime"].as_i64().unwrap_or(180).clamp(15, 240);
+        let expires = self.now + timeout;
+        let rules = rules.then(|| {
+            render(
+                challenges::value(cfg, "rules", "Правила группы пока не опубликованы."),
+                self.user,
+                self.chat,
+            )
+        });
+        let (question, choices, correct, image) = match mode {
+            "math" => {
+                let (q, c, i) = challenges::arithmetic();
+                (q, c, i, None)
+            }
+            "quiz" => {
+                let (c, i) = challenges::shuffled(challenges::quiz_options(cfg, true));
+                let q = challenges::plain_template(
+                    challenges::value(cfg, "guardQuestion", challenges::QUIZ_TEXT),
+                    self.user,
+                    self.chat,
+                    timeout,
+                );
+                (q, c, i, None)
+            }
+            "images" => {
+                let (bytes, c, i) = crate::image_challenge::generate();
+                (
+                    "Выберите эмодзи, который соответствует картинке".to_owned(),
+                    c,
+                    i,
+                    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes))),
+                )
+            }
+            _ => (String::new(), vec![], 0, None),
+        };
+        let state = json!({"chat":self.chat,"user":self.user,"nonce":session,"request":true,"guard":true,"query":query,
+            "target":request["user_chat_id"],"manual":cfg["approval"]=="manual","guardPenalty":cfg["guardPenalty"],
+            "expires":expires,"mode":mode,"correct":correct,
+            "web":{"id":session,"created":self.now,"rules":rules,"question":question,"choices":choices,"image":image}});
+        self.store.put(&key, &state, expires)?;
+        register(self, &state)?;
+        let sent = tokio::time::timeout(
+            Duration::from_secs(6),
+            self.api.call(
+                "sendChatJoinRequestWebApp",
+                json!({
+                    "chat_join_request_query_id":query,"web_app_url":endpoint.as_str()
+                }),
+            ),
+        )
+        .await;
+        if !matches!(sent, Ok(Ok(_))) {
+            self.store.remove(&key)?;
+            forget(self, &state)?;
+            self.answer_join_query(query, "queue").await?;
+            return Ok(true);
+        }
+        Ok(true)
+    }
+}

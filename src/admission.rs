@@ -191,6 +191,7 @@ impl Context<'_> {
     }
 
     async fn remove_prompt(&self, state: &Value) {
+        let _ = crate::web::session::forget(self, state);
         for mid in state["extra"]
             .as_array()
             .into_iter()
@@ -369,18 +370,23 @@ impl Context<'_> {
     }
 
     pub async fn request(&self, request: &Value) -> Result<()> {
-        if let Some(query) = request["query_id"].as_str() {
-            self.api
-                .call(
-                    "answerChatJoinRequestQuery",
-                    json!({
-                        "chat_join_request_query_id":query,"result":"queue"
-                    }),
-                )
-                .await?;
-            return Ok(());
-        }
         let mode = request_mode(self.config, id(self.user));
+        if let Some(query) = request["query_id"].as_str() {
+            if mode == Request::Decline {
+                return self.answer_join_query(query, "decline").await;
+            }
+            let existing = self.store.get(&self.admission_key("captcha"), self.now)?;
+            if existing["query"] == query {
+                return Ok(());
+            }
+            self.store.remove(&self.admission_key("verified"))?;
+            if self
+                .native_guard(request, query, crate::web_config::web_url())
+                .await?
+            {
+                return Ok(());
+            }
+        }
         self.cancel_challenge().await?;
         self.store.remove(&self.admission_key("verified"))?;
         match mode {
@@ -479,6 +485,16 @@ impl Context<'_> {
         if !request && let Some(topic) = self.config["captchaTopic"].as_i64().filter(|t| *t > 0) {
             payload["message_thread_id"] = json!(topic);
         }
+        let mut web = Value::Null;
+        if crate::web::provider::Provider::parse(mode).is_some() {
+            if let Some(error) = crate::web_config::missing(mode) {
+                anyhow::bail!(error);
+            }
+            let session = crate::web::session::new_id();
+            let button = crate::web::session::button(self, &session, request)?;
+            payload["reply_markup"] = json!({"inline_keyboard":[[button]]});
+            web = json!({"id":session,"created":self.now});
+        }
         let mut extra = vec![];
         if mode == "rules" && !guard {
             let rules = render(
@@ -526,7 +542,7 @@ impl Context<'_> {
         let state = json!({
             "chat":self.chat,"user":self.user,"nonce":nonce,"target":target,"message_id":mid,
             "correct":correct,"n":choices.len(),"until":until,"expires":deadline,"manual":manual,
-            "request":request,"mode":mode,"extra":extra,"guard":guard,
+            "request":request,"web":web,"mode":mode,"extra":extra,"guard":guard,
             "thenCaptcha":rules_first && self.config["guardCaptcha"]==true,
             "guardPenalty":self.config["guardPenalty"],
             "deleteService":self.config["captchaDeleteService"]==true,
@@ -536,6 +552,10 @@ impl Context<'_> {
         let key = self.admission_key("captcha");
         if let Err(e) = self.store.put(&key, &state, deadline) {
             self.remove_prompt(&state).await;
+            return Err(e);
+        }
+        if let Err(e) = crate::web::session::register(self, &state) {
+            self.cancel_challenge().await?;
             return Err(e);
         }
         if !request {
@@ -558,10 +578,19 @@ impl Context<'_> {
         Ok(())
     }
 
+    async fn resolve_challenge(&self, state: &Value, approve: bool) -> Result<()> {
+        if let Some(query) = state["query"].as_str() {
+            self.answer_join_query(query, if approve { "approve" } else { "decline" })
+                .await
+        } else {
+            self.resolve_request(approve).await
+        }
+    }
+
     async fn challenge_failure(&self, challenge: &Value) -> Result<()> {
         if challenge["request"] == true {
             if challenge["manual"] != true && self.config["approval"] != "manual" {
-                self.resolve_request(false).await?;
+                self.resolve_challenge(challenge, false).await?;
                 if challenge["guard"] == true
                     && challenge["guardPenalty"] == "ban"
                     && let Err(e) = self
@@ -575,6 +604,8 @@ impl Context<'_> {
                 {
                     eprintln!("Заявка отклонена, заблокировать участника не удалось: {e}");
                 }
+            } else if let Some(query) = challenge["query"].as_str() {
+                self.answer_join_query(query, "queue").await?;
             }
             self.log(&format!("Проверка заявки не пройдена · {}", self.actor()))
                 .await;
@@ -697,7 +728,7 @@ impl Context<'_> {
         if state["request"] == true {
             let mode = request_mode(self.config, self.actor());
             if mode == Request::Decline {
-                self.resolve_request(false).await?;
+                self.resolve_challenge(state, false).await?;
                 return Ok("Вступление закрыто.".into());
             }
             if state["thenCaptcha"] == true
@@ -725,7 +756,7 @@ impl Context<'_> {
                     Request::Queue | Request::Challenge { manual: true, .. }
                 );
             if !manual && !self.request_profile_ok().await? {
-                self.resolve_request(false).await?;
+                self.resolve_challenge(state, false).await?;
                 return Ok("Заявка отклонена по правилам группы.".into());
             }
             let key = self.admission_key("verified");
@@ -735,6 +766,12 @@ impl Context<'_> {
                 self.now + if manual { 86400 } else { 300 },
             )?;
             if manual {
+                if let Some(query) = state["query"].as_str()
+                    && let Err(e) = self.answer_join_query(query, "queue").await
+                {
+                    self.store.remove(&key)?;
+                    return Err(e);
+                }
                 self.log(&format!(
                     "Заявка проверена · {}. Ожидает решения администратора.",
                     self.actor()
@@ -755,7 +792,7 @@ impl Context<'_> {
                     eprintln!("Не удалось отправить приветствие в личный чат: {e}");
                 }
             }
-            if let Err(e) = self.resolve_request(true).await {
+            if let Err(e) = self.resolve_challenge(state, true).await {
                 self.store.remove(&key)?;
                 return Err(e);
             }
