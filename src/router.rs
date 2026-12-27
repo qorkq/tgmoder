@@ -444,6 +444,14 @@ impl App {
                         "main"
                     })
                 }
+                "start" if matches!(text(&cmd["args"]), "support" | "support_en") => {
+                    settings::help(if en || cmd["args"] == "support_en" {
+                        "support_en"
+                    } else {
+                        "support"
+                    })
+                }
+                "support" => settings::help(if en { "support_en" } else { "support" }),
                 "help" => settings::help(if en { "main_en" } else { "main" }),
                 "lang" => match text(&cmd["args"]).trim().to_lowercase().as_str() {
                     language @ ("ru" | "en") => {
@@ -453,6 +461,9 @@ impl App {
                     }
                     _ => settings::help("languages"),
                 },
+                "cancel" => {
+                    json!({"text":if en {"There is no pending input."} else {"Сейчас я не жду ввода."},"reply_markup":{"remove_keyboard":true}})
+                }
                 "settings" | "pvtconfig" => self.my_groups(uid, 0, now).await?,
                 _ => settings::home(&self.bot, en),
             };
@@ -685,11 +696,12 @@ impl Context<'_> {
             "start" => {
                 self.api.send(chat, panel::intro(chat)).await?;
             }
-            "help" => {
-                let (label, page) = if en {
-                    ("Command reference", "help_en")
-                } else {
-                    ("Объяснение команд", "help")
+            "help" | "support" => {
+                let (label, page) = match (name, en) {
+                    ("support", true) => ("Support", "support_en"),
+                    ("support", false) => ("Помощь с ботом", "support"),
+                    (_, true) => ("Command reference", "help_en"),
+                    (_, false) => ("Объяснение команд", "help"),
                 };
                 self.send(
                     &format!(
@@ -699,6 +711,18 @@ impl Context<'_> {
                     json!({"parse_mode":"HTML","link_preview_options":{"is_disabled":true}}),
                 )
                 .await?;
+            }
+            "cancel" => {
+                let key = format!("invite-input:{chat}:{}", self.actor());
+                let waiting = !self.store.get(&key, self.now)?.is_null();
+                self.store.remove(&key)?;
+                let body = match (waiting, en) {
+                    (true, false) => "Ввод отменён.",
+                    (false, false) => "Сейчас я не жду ввода.",
+                    (true, true) => "Input cancelled.",
+                    (false, true) => "There is no pending input.",
+                };
+                self.send(body, json!({})).await?;
             }
             "translate" => self.translate(text(&cmd["args"])).await?,
             "topic_default" | "topic_captcha" => {

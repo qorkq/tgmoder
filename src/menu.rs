@@ -60,6 +60,84 @@ const MODERATION: &[(&str, &str)] = &[
     ("reload", "Обновить список администраторов"),
 ];
 
+const PRIVATE_TOOLS: &[(&str, &str)] = &[
+    ("multisend", "Опубликовать сообщение в нескольких группах"),
+    ("lang", "Язык личного меню"),
+    ("support", "Помощь с настройкой и сообщения об ошибках"),
+    ("cancel", "Отменить ввод"),
+];
+const GROUP_TOOLS: &[(&str, &str)] = &[
+    ("geturl", "Ссылка на сообщение в ответе"),
+    ("pinned", "Последнее закреплённое сообщение"),
+    ("support", "Помощь с ботом"),
+    ("cancel", "Отменить ввод"),
+];
+const ADMIN_TOOLS: &[(&str, &str)] = &[
+    ("delwarn", "Удалить сообщение и выдать предупреждение"),
+    ("delmute", "Удалить сообщение и ограничить автора"),
+    ("delban", "Удалить сообщение и заблокировать автора"),
+    ("delkick", "Удалить сообщение и исключить автора"),
+    ("mutelist", "Список ограниченных участников"),
+    ("banlist", "Список заблокированных участников"),
+    ("warnlist", "Участники с предупреждениями"),
+    ("role", "Назначить роль участнику"),
+    ("unrole", "Снять выбранную роль"),
+    ("listroles", "Участники с особыми ролями"),
+    ("mod", "Назначить модератора"),
+    ("unmod", "Снять роль модератора"),
+    ("send", "Отправить сообщение от имени бота"),
+    ("admin", "Назначить администратора Telegram"),
+    ("unadmin", "Снять права администратора Telegram"),
+    ("silence", "Включить режим тишины"),
+    ("unsilence", "Выключить режим тишины"),
+    ("protection", "Включить усиленную проверку новичков"),
+    ("unprotection", "Завершить усиленную проверку"),
+    ("block", "Заблокировать стикер, набор или GIF"),
+    ("unblock", "Снять блокировку стикера, набора или GIF"),
+    ("antiflood", "Настроить защиту от флуда"),
+    ("badd", "Добавить запрещённые слова"),
+    ("bdel", "Удалить слова из первого списка"),
+    ("b2add", "Добавить слова во второй список"),
+    ("b2del", "Удалить слова из второго списка"),
+    ("personal", "Создать персональную команду"),
+    ("unpersonal", "Удалить персональную команду"),
+    ("alias", "Добавить другое имя команды"),
+    ("unalias", "Удалить другое имя команды"),
+    ("reply", "Настроить ответ на фразу"),
+    ("unreply", "Удалить ответ на фразу"),
+    ("commands", "Показать персональные команды"),
+    ("pin", "Закрепить сообщение"),
+    ("npin", "Закрепить с уведомлением"),
+    ("spin", "Закрепить без уведомления"),
+    ("unpin", "Открепить сообщение"),
+    ("unpinall", "Снять все закрепления в группе или теме"),
+    ("repin", "Повторно закрепить с уведомлением"),
+    ("editpin", "Изменить закреплённое сообщение бота"),
+    ("delpin", "Удалить закреплённое сообщение"),
+    ("log", "Скопировать сообщение в журнал"),
+    ("logdel", "Сохранить в журнале и удалить из группы"),
+    ("intervention", "Позвать команду группы"),
+    ("mmute", "Ограничить нескольких участников"),
+    ("mban", "Заблокировать нескольких участников"),
+    ("mkick", "Исключить нескольких участников"),
+    ("munmute", "Снять ограничения с нескольких участников"),
+    ("munban", "Разблокировать нескольких участников"),
+    ("inactives", "Найти неактивных участников"),
+    ("top10", "Самые активные участники"),
+    ("graphic", "График численности группы"),
+    ("chatid", "Узнать ID группы и темы"),
+    (
+        "whosettings",
+        "Выбрать администраторов с доступом к настройкам",
+    ),
+    ("backup", "Получить копию настроек в личке"),
+    ("restore", "Восстановить настройки из копии"),
+    ("lang", "Язык группы"),
+    ("game", "Сыграть вдвоём"),
+    ("dice", "Бросить один или несколько кубиков"),
+    ("lotteria", "Выбрать случайного участника"),
+];
+
 /// Upgrade only known complete menu revisions. Leave custom commands intact.
 pub async fn initialize(api: &Api) -> Result<()> {
     for (kind, commands) in [
@@ -91,11 +169,117 @@ pub async fn initialize(api: &Api) -> Result<()> {
             "all_private_chats" => items.extend(entries(PRIVATE_SETTINGS)),
             _ => {}
         }
-        if *existing == items || (!existing.is_empty() && !original && !previous) {
+        let prior = *existing == items;
+        if kind == "all_private_chats" {
+            items.extend(entries(PRIVATE_TOOLS));
+        } else {
+            items.extend(entries(GROUP_TOOLS));
+            if kind == "all_chat_administrators" {
+                items.extend(entries(ADMIN_TOOLS));
+            }
+        }
+        if *existing == items || (!existing.is_empty() && !original && !previous && !prior) {
             continue;
         }
         api.call("setMyCommands", json!({"scope":scope, "commands":items}))
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        cell::RefCell,
+        collections::{BTreeMap, BTreeSet},
+        rc::Rc,
+    };
+    use tgmoderator::commands;
+
+    #[tokio::test]
+    async fn menus_upgrade_once_and_only_offer_valid_commands() -> Result<()> {
+        let mut api = Api::new("999:AAAAAAAAAAAAAAAAAAAAAAAAA")?;
+        let original: Vec<_> = entries(MANAGEMENT)
+            .chain(entries(GROUP))
+            .chain(entries(NEW_MANAGEMENT))
+            .chain(entries(NEW_GROUP))
+            .chain(entries(MODERATION))
+            .collect();
+        let scopes = Rc::new(RefCell::new(BTreeMap::from([(
+            "all_chat_administrators".to_owned(),
+            json!(original),
+        )])));
+        let logged = scopes.clone();
+        let count = Rc::new(std::cell::Cell::new(0));
+        let writes = count.clone();
+        api.mock = Some(Box::new(move |method, body| {
+            let scope = body["scope"]["type"].as_str().unwrap();
+            match method {
+                "getMyCommands" => Ok(logged
+                    .borrow()
+                    .get(scope)
+                    .cloned()
+                    .unwrap_or_else(|| json!([]))),
+                "setMyCommands" => {
+                    logged
+                        .borrow_mut()
+                        .insert(scope.into(), body["commands"].clone());
+                    writes.set(writes.get() + 1);
+                    Ok(json!(true))
+                }
+                _ => unreachable!(),
+            }
+        }));
+        initialize(&api).await?;
+        initialize(&api).await?;
+        assert_eq!(count.get(), 3);
+        for (scope, menu) in scopes.borrow().iter() {
+            let list = menu.as_array().unwrap();
+            assert!(
+                (1..=100).contains(&list.len()),
+                "{scope} has {} entries",
+                list.len()
+            );
+            let mut seen = BTreeSet::new();
+            for entry in list {
+                let cmd = entry["command"].as_str().unwrap();
+                assert!(seen.insert(cmd), "Duplicate /{cmd}");
+                assert!(
+                    (1..=32).contains(&cmd.len())
+                        && cmd
+                            .bytes()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                );
+                assert!(
+                    (1..=256).contains(&entry["description"].as_str().unwrap().chars().count())
+                );
+                let role = if scope == "all_group_chats" {
+                    "user"
+                } else {
+                    "owner"
+                };
+                assert_eq!(
+                    commands::allowed(&json!({"role":role,"name":commands::canonical(cmd)})),
+                    true,
+                    "{cmd}"
+                );
+            }
+            assert!(seen.contains("support"));
+            if scope == "all_chat_administrators" {
+                assert!(seen.is_superset(&BTreeSet::from([
+                    "link",
+                    "role",
+                    "unrole",
+                    "graphic",
+                    "protection",
+                    "backup",
+                    "warnlist"
+                ])));
+            } else {
+                assert!(!seen.contains("ban"));
+            }
+        }
+        Ok(())
+    }
 }

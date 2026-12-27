@@ -241,7 +241,10 @@ impl App {
         }
         let command = commands::parse(&json!({"text":value,"username":self.bot["username"]}));
         let name = text(&command["name"]);
-        if matches!(name, "cancel" | "start" | "settings" | "help") {
+        if matches!(
+            name,
+            "cancel" | "start" | "settings" | "help" | "support" | "lang"
+        ) {
             self.store.remove(&key)?;
             if name == "cancel" {
                 self.api

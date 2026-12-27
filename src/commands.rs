@@ -8,6 +8,7 @@ pub fn canonical(name: &str) -> &str {
         "старт" => "start",
         "перевод" | "перевести" | "trad" => "translate",
         "помощь" | "команды" => "help",
+        "поддержка" => "support",
         "модер" | "мод" => "mod",
         "снятьмод" => "unmod",
         "роль" => "role",
@@ -257,8 +258,8 @@ pub fn allowed(input: &Value) -> Value {
     let name = input["name"].as_str().unwrap_or("");
     let admin = matches!(role, "owner" | "admin" | "cofounder");
     let permitted = match name {
-        "start" | "help" | "cancel" | "rules" | "link" | "me" | "staff" | "geturl" | "pinned"
-        | "report" | "fileid" | "translate" => true,
+        "start" | "help" | "support" | "cancel" | "rules" | "link" | "me" | "staff" | "geturl"
+        | "pinned" | "report" | "fileid" | "translate" => true,
         "reload" | "info" | "infopvt" | "ban" | "kick" | "unban" | "warn" | "unwarn" | "warns"
         | "multiban" | "multikick" | "multiunban" | "dice" | "slot" | "lotteria" | "game" => {
             admin || role == "moderator"
@@ -281,9 +282,9 @@ pub fn allowed(input: &Value) -> Value {
         "restore" | "multisend" => admin,
         "lang" => admin,
         _ if role_shortcut(name).is_some() => admin,
-        "role" | "unrole" | "listroles" | "settings" | "delwarn" | "delban" | "delmute"
-        | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin" | "delpin"
-        | "repin" | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic"
+        "role" | "unrole" | "listroles" | "settings" | "pvtconfig" | "delwarn" | "delban"
+        | "delmute" | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin"
+        | "delpin" | "repin" | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic"
         | "topic_default" | "topic_captcha" | "delall" | "delallgo" | "multidel" => admin,
         _ => false,
     };

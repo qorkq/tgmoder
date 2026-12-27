@@ -1839,7 +1839,18 @@ mod tests {
             }
         }
         for page in [
-            "home", "basic", "advanced", "expert", "pro", "team", "roles", "info", "clone",
+            "home",
+            "basic",
+            "advanced",
+            "expert",
+            "pro",
+            "team",
+            "roles",
+            "info",
+            "clone",
+            "support",
+            "admission_help",
+            "rights_help",
         ] {
             assert!(
                 seen.contains(page) && seen.contains(&format!("{page}_en")),

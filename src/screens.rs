@@ -69,7 +69,7 @@ pub fn home(bot: &Value, en: bool) -> Value {
                 "h:groups.0",
             )],
             vec![
-                l.go("⛑ Поддержка", "⛑ Support", "main"),
+                l.go("⛑ Поддержка", "⛑ Support", "support"),
                 l.go("Информация 💬", "Information 💬", "info"),
             ],
             vec![button(
@@ -118,6 +118,22 @@ pub fn help(page: &str) -> Value {
     let page = page.strip_suffix("_en").unwrap_or(page);
     let back = l.go("🔙 Вернуться к помощи", "🔙 Back to help", "main");
     let text = match page {
+        "support"=>return screen(l.pick(
+            "<b>⛑ Поддержка</b>\n\nЕсли бот не отвечает, откройте «Мои группы» и проверьте его права. Для разбора жалобы в группе ответьте на сообщение командой /report.\n\nОб ошибке в боте можно сообщить на GitHub. Обращение увидят все. Не публикуйте токены, личную переписку и ссылки в закрытые группы.",
+            "<b>⛑ Support</b>\n\nIf the bot is not responding, open My groups and check its permissions. To report a group message, reply to it with /report.\n\nYou can report a bot issue on GitHub. Reports are public. Keep tokens, personal messages and private invites out of reports."),
+            vec![
+                vec![l.go("📖 Объяснение команд","📖 Command reference","main")],
+                vec![l.go("🧠 Капча и страж","🧠 Captcha and guard","admission_help"), l.go("🛠 Права бота","🛠 Bot rights","rights_help")],
+                vec![button(l.pick("⚙️ Мои группы","⚙️ My groups"),"h:groups.0")],
+                vec![link(l.pick("Сообщить об ошибке","Report a bug"),"https://github.com/qorkq/tgmoder/issues/new")],
+                vec![l.go("🔙 Назад","🔙 Back","home")]
+            ]),
+        "admission_help"=>l.pick(
+            "<b>🧠 Капча и страж</b>\n\n<b>После вступления</b>\nОткройте /settings → «Капча». Включите проверку, выберите задание, время и наказание. Нажмите «Предпросмотр». Боту нужно право ограничивать участников.\n\n<b>До вступления</b>\nВ «Боте-страже» выберите правила или капчу. Проверьте подключение и право приглашать участников. Чтобы использовать мини-приложение на входе, назначьте бота стражем в Telegram. Для обычных заявок доступна проверка в личке.\n\nДля ссылки с заявками отправьте в группе <code>/link 1д заявка</code> и подтвердите создание.",
+            "<b>🧠 Captcha and guard</b>\n\n<b>After joining</b>\nOpen /settings → Captcha. Select a challenge, time limit and penalty. Preview the challenge. The bot must be able to restrict members.\n\n<b>Before joining</b>\nOpen Guard bot, select rules or a challenge, and check its connection and invite rights. Assign this bot as the group guard in Telegram to use the Mini App. Ordinary join requests can be checked in private messages.\n\nTo require approval, send <code>/link 1d request</code> and confirm."),
+        "rights_help"=>l.pick(
+            "<b>🛠 Права бота</b>\n\nДобавьте бота в супергруппу и назначьте администратором.\n\n• Удаление сообщений — фильтры и очистка чата.\n• Блокировка пользователей — капча, мут, бан и исключение.\n• Пригласительные ссылки — приглашения и заявки.\n• Закрепление сообщений — команды закрепления.\n\nПосле изменения прав отправьте /reload в группе. Для личных отчётов откройте личный чат с ботом и нажмите /start.",
+            "<b>🛠 Bot permissions</b>\n\nAdd the bot to a supergroup and promote it.\n\n• Delete messages for filters and cleanup.\n• Restrict members for captcha, mutes, kicks and bans.\n• Invite users for new links and join requests.\n• Pin messages for pin commands.\n\nRun /reload in the group after changing its rights. Start a private chat with /start to receive private reports."),
         "languages" => return screen("🇷🇺 Выберите язык · 🇬🇧 Choose a language", vec![vec![button("🇷🇺 Русский","h:home"),button("🇬🇧 English","h:home_en")]]),
         "pro" => return screen(l.pick("<b>Руководства Pro</b>\n\nНастройте уведомления команды и роли участников.", "<b>Pro guides</b>\n\nLearn how to configure staff notifications and member roles."), vec![
             vec![l.go("👷 Установить группу Персонала","👷 Set staff group","team")],
@@ -313,6 +329,7 @@ Statistics start when the bot joins.
         ]);
     }
     rows.push(vec![match page {
+        "rights_help" | "admission_help" => l.go("🔙 Поддержка", "🔙 Support", "support"),
         "roles" | "team" => l.go("🔙 Руководства Pro", "🔙 Pro guides", "pro"),
         "info" => l.go("🔙 Назад", "🔙 Back", "home"),
         _ => back,
