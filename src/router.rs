@@ -355,6 +355,13 @@ impl App {
         };
         let name = text(&cmd["name"]);
         if id > 0 {
+            if id == uid
+                && chat["type"] == "private"
+                && name == "start"
+                && let Some(token) = text(&cmd["args"]).strip_prefix("perms_")
+            {
+                return self.open_permissions(uid, token, now).await;
+            }
             if name == "start"
                 && let Some(group) = text(&cmd["args"])
                     .strip_prefix("settings_")

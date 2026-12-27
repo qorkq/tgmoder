@@ -8,6 +8,7 @@ mod mentions;
 mod menu;
 mod moderation;
 mod panel;
+mod permissions;
 mod repeat;
 mod reports;
 mod router;

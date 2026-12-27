@@ -42,6 +42,11 @@ impl Card {
         );
     }
 
+    fn permission_link(&mut self, bot: &Value) -> Value {
+        self.state["permissions"] = json!(true);
+        json!({"text":"🕹 Разрешения","url":format!("https://t.me/{}?start=perms_{}",text(&bot["username"]),self.token)})
+    }
+
     async fn publish(
         mut self,
         ctx: &Context<'_>,
@@ -94,7 +99,11 @@ impl Context<'_> {
         match action.as_str() {
             "warn" => card.row(&[("❌ Отмена", "cancel")]),
             "ban" => card.row(&[("✅ Разблокировать", "unban")]),
-            "mute" => card.row(&[("✅ Снять ограничение", "unmute")]),
+            "mute" => {
+                card.row(&[("✅ Снять ограничение", "unmute")]);
+                let link = card.permission_link(self.bot);
+                card.rows[0].insert(0, link);
+            }
             "warns" => self.warning_controls(&mut card)?,
             _ => {}
         }

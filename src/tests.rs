@@ -26,9 +26,11 @@ impl Fixture {
                     } else {
                         "member"
                     };
-                    json!({"status":status,"can_change_info":true, "user":{"id":uid,"first_name":"Test"}})
+                    json!({"status":status,"can_change_info":true,"can_restrict_members":true, "user":{"id":uid,"first_name":"Test"}})
                 }
-                "getChat" => json!({"id":body["chat_id"],"title":"Группа","type":"supergroup"}),
+                "getChat" => {
+                    json!({"id":body["chat_id"],"title":"Группа","type":"supergroup","permissions":app::permissions(true)})
+                }
                 "sendMessage" => json!({"chat":{"id":body["chat_id"]},"message_id":88}),
                 "getMyCommands" if body["scope"]["type"] == "all_group_chats" => {
                     json!([{"command":"existing"}])
@@ -799,5 +801,46 @@ async fn warning_policy_and_chat_scoped_clear_require_fresh_confirmation() -> Re
     assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
     assert_eq!(f.app.store.member(-1002, 42)?["warns"], 1);
     assert_eq!(f.app.store.warning_list(-1001, 42)?[0]["reason"], "новая");
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_permission_editor_preserves_unrelated_rights_and_rejects_stale_saves() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    f.message(-1001, 10, 1, "/mute 42 5m").await?;
+    let post = f.requests("sendMessage").pop().unwrap();
+    let url = text(&post["reply_markup"]["inline_keyboard"][0][0]["url"]);
+    let command = format!("/start {}", url.split_once("?start=").unwrap().1);
+    assert!(f.message(11, 11, 2, &command).await.is_err());
+    f.message(10, 10, 3, &command).await?;
+    let draft = f.requests("sendMessage").pop().unwrap();
+    let toggle = callback_for(&draft, "Фото ❌");
+    let original = callback_for(&draft, "Сохранить ✔️");
+    f.click(10, 10, &toggle).await?;
+    let save = callback_for(
+        &f.requests("editMessageText").pop().unwrap(),
+        "Сохранить ✔️",
+    );
+    f.click(10, 10, &original).await?;
+    f.click(11, 11, &save).await?;
+    f.admin.set(false);
+    f.click(10, 10, &save).await?;
+    f.admin.set(true);
+    live.borrow_mut()["can_send_videos"] = json!(true);
+    f.click(10, 10, &save).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    live.borrow_mut()["can_send_videos"] = json!(false);
+    f.click(10, 10, &save).await?;
+    f.click(10, 10, &save).await?;
+    let changes = f.requests("restrictChatMember");
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0]["until_date"], changes[1]["until_date"]);
+    assert_eq!(changes[1]["permissions"]["can_send_photos"], true);
+    assert_eq!(changes[1]["permissions"]["can_send_messages"], false);
+    assert_eq!(changes[1]["permissions"]["can_pin_messages"], false);
+    assert_eq!(changes[1]["permissions"]["can_invite_users"], false);
+    assert_eq!(changes[1]["use_independent_chat_permissions"], true);
     Ok(())
 }
