@@ -1,0 +1,859 @@
+//! Group membership, join requests, and short-lived challenges. Telegram can
+//! report one change through both a service message and a chat_member update.
+use crate::app::{Context, permissions, render};
+use anyhow::{Context as _, Result};
+use rand::{Rng, seq::SliceRandom};
+use serde_json::{Value, json};
+
+fn id(v: &Value) -> i64 {
+    v["id"].as_i64().unwrap_or_default()
+}
+
+fn label<'a>(config: &'a Value, field: &str, fallback: &'a str) -> &'a str {
+    config[field]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(fallback)
+}
+
+fn blocked(config: &Value, uid: i64) -> bool {
+    config["blacklist"]
+        .as_array()
+        .is_some_and(|ids| ids.contains(&json!(uid)))
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Request {
+    Queue,
+    Approve,
+    Decline,
+    Challenge { math: bool, manual: bool },
+}
+
+fn request_mode(cfg: &Value, uid: i64) -> Request {
+    let approval = cfg["approval"].as_str().unwrap_or("off");
+    if blocked(cfg, uid) || cfg["lockJoin"] == true || approval == "decline" {
+        return Request::Decline;
+    }
+    let guard = cfg["botGuard"] == true;
+    if guard || approval == "captcha" {
+        return Request::Challenge {
+            math: approval == "captcha" || (guard && cfg["guardCaptcha"] == true),
+            manual: approval == "manual",
+        };
+    }
+    if approval == "auto" {
+        Request::Approve
+    } else {
+        Request::Queue
+    }
+}
+
+fn question(math: bool, accept_rules: bool) -> (String, Vec<String>, usize) {
+    if !math {
+        let button = if accept_rules {
+            "✅ Принимаю правила"
+        } else {
+            "✅ Подтвердить заявку"
+        };
+        return (
+            "Нажмите кнопку, чтобы подтвердить заявку.".into(),
+            vec![button.into()],
+            0,
+        );
+    }
+    let mut rng = rand::rng();
+    let a = rng.random_range(2..=15);
+    let b = rng.random_range(1..=12);
+    let sum = a + b;
+    let mut answers = vec![sum];
+    while answers.len() < 4 {
+        let alternate = rng.random_range(2..=28);
+        if !answers.contains(&alternate) {
+            answers.push(alternate);
+        }
+    }
+    answers.shuffle(&mut rng);
+    let correct = answers.iter().position(|v| *v == sum).unwrap();
+    (
+        format!("Сколько будет {a} + {b}?"),
+        answers.iter().map(i32::to_string).collect(),
+        correct,
+    )
+}
+
+fn callback(chat: i64, user: i64, nonce: &str, index: usize) -> String {
+    format!("c:{chat}:{user}:{nonce}:{index}")
+}
+
+// Bind to both the Telegram message and this instance of the challenge. A
+// stale keyboard after a rejoin, a forwarded copy or another user cannot pass.
+fn check_button(
+    state: &Value,
+    msg: &Value,
+    data: &str,
+    chat: i64,
+    user: i64,
+    bot: i64,
+) -> Option<bool> {
+    if user <= 0
+        || bot <= 0
+        || chat >= 0
+        || id(&state["chat"]) != chat
+        || id(&state["user"]) != user
+        || id(&msg["from"]) != bot
+        || msg["message_id"].as_i64()? <= 0
+        || msg["message_id"] != state["message_id"]
+        || msg["chat"]["id"] != state["target"]
+    {
+        return None;
+    }
+    let index = data.rsplit_once(':')?.1.parse::<usize>().ok()?;
+    if index >= usize::try_from(state["n"].as_u64()?).ok()?
+        || data != callback(chat, user, state["nonce"].as_str()?, index)
+    {
+        return None;
+    }
+    Some(state["correct"].as_u64()? == index as u64)
+}
+
+fn own_restriction(member: &Value, until: i64) -> bool {
+    member["status"] == "restricted"
+        && member["is_member"] == true
+        && member["can_send_messages"] == false
+        && !member.as_object().is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|(key, value)| key.starts_with("can_send_") && value == true)
+        })
+        && until > 0
+        && member["until_date"] == until
+}
+
+impl Context<'_> {
+    fn admission_key(&self, name: &str) -> String {
+        format!("{name}:{}:{}", id(self.chat), id(self.user))
+    }
+
+    fn membership_change(&self, kind: &str) -> Result<bool> {
+        let key = self.admission_key("membership");
+        if self.store.get(&key, self.now)? == kind {
+            return Ok(false);
+        }
+        self.store
+            .observe(id(self.chat), self.user, self.now, kind)?;
+        self.store.put(&key, &json!(kind), self.now + 300)?;
+        Ok(true)
+    }
+
+    async fn admission_text(&self, target: i64, template: &str) -> Result<()> {
+        let text = render(template, self.user, self.chat);
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        self.api
+            .call("sendMessage", json!({"chat_id":target, "text":text}))
+            .await?;
+        Ok(())
+    }
+
+    async fn welcome_member(&self) -> Result<()> {
+        if self.config["welcomeOn"] == true {
+            self.admission_text(
+                id(self.chat),
+                label(
+                    self.config,
+                    "welcome",
+                    "👋 Добро пожаловать в {group}, {name}!",
+                ),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn admission_member(&self, user: i64) -> Result<Value> {
+        self.api
+            .call(
+                "getChatMember",
+                json!({"chat_id":id(self.chat),"user_id":user}),
+            )
+            .await
+    }
+
+    async fn remove_prompt(&self, state: &Value) {
+        if let (Some(chat), Some(message)) =
+            (state["target"].as_i64(), state["message_id"].as_i64())
+        {
+            let _ = self
+                .api
+                .call(
+                    "deleteMessage",
+                    json!({"chat_id":chat,"message_id":message}),
+                )
+                .await;
+        }
+    }
+
+    async fn cancel_challenge(&self) -> Result<()> {
+        let key = self.admission_key("captcha");
+        let state = self.store.get(&key, 0)?;
+        if state.is_object() {
+            self.store.remove(&key)?;
+            self.remove_prompt(&state).await;
+        }
+        Ok(())
+    }
+
+    pub async fn joined(&self, inviter: &Value) -> Result<()> {
+        let chat = id(self.chat);
+        let uid = id(self.user);
+        if uid == id(self.bot) || !self.membership_change("join")? {
+            return Ok(());
+        }
+        self.cancel_challenge().await?;
+        self.store.put(
+            &self.admission_key("recentJoin"),
+            &Value::Bool(true),
+            self.now + 60,
+        )?;
+        let verified_key = self.admission_key("verified");
+        let verified = self.store.get(&verified_key, self.now)? == true;
+        self.store.remove(&verified_key)?;
+        let inviter_id = id(inviter);
+        let invited = inviter_id > 0
+            && inviter_id != uid
+            && inviter_id != id(self.bot)
+            && inviter["is_bot"] != true;
+        if matches!(self.role, "owner" | "admin") {
+            return Ok(());
+        }
+
+        let bot = self.user["is_bot"] == true;
+        let cfg = self.config;
+        let sanction = if blocked(cfg, uid) {
+            Some(("ban", "Чёрный список"))
+        } else if cfg["lockJoin"] == true {
+            Some(("kick", "Вступление закрыто"))
+        } else if cfg["lockMass"] == true && self.store.recent_joins(chat, self.now)? >= 10 {
+            Some(("kick", "Массовое вступление"))
+        } else if bot && cfg["blockBots"] == true {
+            let by_admin = inviter_id > 0
+                && matches!(
+                    self.admission_member(inviter_id).await?["status"].as_str(),
+                    Some("creator" | "administrator")
+                );
+            (!by_admin).then_some(("kick", "Добавлять ботов могут только администраторы"))
+        } else {
+            None
+        };
+        if let Some((action, reason)) = sanction {
+            self.punish(uid, action, 0, reason).await?;
+            return Ok(());
+        }
+        if bot {
+            return Ok(());
+        }
+        if invited {
+            self.store.invite(chat, inviter_id)?;
+        }
+        if self.role == "user" {
+            if cfg["checkJoin"] != false && self.check_profile().await? {
+                return Ok(());
+            }
+            if !verified && cfg["captcha"] == true {
+                return self.issue_challenge(chat, true, false, false).await;
+            }
+        }
+        self.welcome_member().await
+    }
+
+    pub async fn left(&self) -> Result<()> {
+        let uid = id(self.user);
+        if uid == id(self.bot) || !self.membership_change("leave")? {
+            return Ok(());
+        }
+        self.cancel_challenge().await?;
+        self.store.remove(&self.admission_key("verified"))?;
+        let key = self.admission_key("recentJoin");
+        let quick = self.store.get(&key, self.now)? == true;
+        self.store.remove(&key)?;
+        let actor = id(self.message);
+        if self.role == "user"
+            && (actor == 0 || actor == uid)
+            && (self.config["lockLeave"] == true || (self.config["lockRejoin"] == true && quick))
+            // A timed ban or an already completed rejoin must not silently
+            // become a permanent ban when a delayed departure event arrives.
+            && self.admission_member(uid).await?["status"] == "left"
+        {
+            self.punish(uid, "ban", 0, "Блокировка после выхода")
+                .await?;
+        }
+        if self.config["goodbyeOn"] == true {
+            self.admission_text(
+                id(self.chat),
+                label(self.config, "goodbye", "👋 До свидания, {name}!"),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn resolve_request(&self, approve: bool) -> Result<()> {
+        let method = if approve {
+            "approveChatJoinRequest"
+        } else {
+            "declineChatJoinRequest"
+        };
+        self.api
+            .call(
+                method,
+                json!({"chat_id":id(self.chat),"user_id":id(self.user)}),
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn request(&self, request: &Value) -> Result<()> {
+        if let Some(query) = request["query_id"].as_str() {
+            self.api
+                .call(
+                    "answerChatJoinRequestQuery",
+                    json!({
+                        "chat_join_request_query_id":query,"result":"queue"
+                    }),
+                )
+                .await?;
+            return Ok(());
+        }
+        let mode = request_mode(self.config, id(self.user));
+        self.cancel_challenge().await?;
+        self.store.remove(&self.admission_key("verified"))?;
+        match mode {
+            Request::Queue => Ok(()),
+            Request::Decline => self.resolve_request(false).await,
+            Request::Approve => self.resolve_request(true).await,
+            Request::Challenge { math, manual } => {
+                let target = request["user_chat_id"]
+                    .as_i64()
+                    .context("У заявки нет личного чата")?;
+                if self.config["botGuard"] == true {
+                    if self.config["guardWelcome"] == true {
+                        self.admission_text(
+                            target,
+                            label(
+                                self.config,
+                                "welcome",
+                                "👋 {name}, получена ваша заявка в {group}.",
+                            ),
+                        )
+                        .await?;
+                    }
+                    if self.config["guardRules"] == true {
+                        self.admission_text(
+                            target,
+                            label(
+                                self.config,
+                                "rules",
+                                "В группе пока нет опубликованных правил.",
+                            ),
+                        )
+                        .await?;
+                    }
+                }
+                self.issue_challenge(target, math, true, manual).await
+            }
+        }
+    }
+
+    async fn issue_challenge(
+        &self,
+        target: i64,
+        math: bool,
+        request: bool,
+        manual: bool,
+    ) -> Result<()> {
+        let chat = id(self.chat);
+        let uid = id(self.user);
+        // Never replace a restriction set by staff, even temporarily.
+        if !request && self.admission_member(uid).await?["status"] != "member" {
+            return Ok(());
+        }
+        let timeout = self.config["captchaTime"]
+            .as_i64()
+            .unwrap_or(120)
+            .clamp(30, 240);
+        let nonce = format!("{:016x}", rand::random::<u64>());
+        let (question, choices, correct) =
+            question(math, request && self.config["guardRules"] == true);
+        let buttons: Vec<Value> = choices
+            .iter()
+            .enumerate()
+            .map(|(i, answer)| json!({"text":answer,"callback_data":callback(chat,uid,&nonce,i)}))
+            .collect();
+        let name = self.user["first_name"].as_str().unwrap_or("Участник");
+        let group = self.chat["title"].as_str().unwrap_or("группа");
+        let text = format!(
+            "🧠 {name}, проверка для «{group}».\n{question}\nВремя на ответ — {timeout} сек."
+        );
+        let message = self
+            .api
+            .call(
+                "sendMessage",
+                json!({
+                    "chat_id":target,"text":text,"reply_markup":{"inline_keyboard":[buttons]}
+                }),
+            )
+            .await?;
+        let mid = message["message_id"]
+            .as_i64()
+            .context("Telegram не вернул ID капчи")?;
+        // A batched update may have waited while other users were processed.
+        // Use the time Telegram actually posted the question. An until_date
+        // less than 30 seconds in the future would create a permanent mute.
+        let deadline = message["date"].as_i64().unwrap_or(self.now).max(self.now) + timeout;
+        let until = deadline + 90;
+        let target = message["chat"]["id"].as_i64().unwrap_or(target);
+        let state = json!({
+            "chat":self.chat,"user":self.user,"nonce":nonce,"target":target,"message_id":mid,
+            "correct":correct,"n":choices.len(),"until":until,"expires":deadline,"manual":manual,
+            "request":request,"action":label(self.config,"captchaAction","kick"),
+            "seconds":self.config["duration"].as_i64().unwrap_or(3600)
+        });
+        let key = self.admission_key("captcha");
+        if let Err(e) = self.store.put(&key, &state, deadline) {
+            self.remove_prompt(&state).await;
+            return Err(e);
+        }
+        if !request {
+            // Keep the release automatic even if this process stops or its DB is lost.
+            let result = self
+                .api
+                .call(
+                    "restrictChatMember",
+                    json!({
+                        "chat_id":chat,"user_id":uid,"permissions":permissions(false),
+                        "use_independent_chat_permissions":true,"until_date":until
+                    }),
+                )
+                .await;
+            if let Err(e) = result {
+                self.cancel_challenge().await?;
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    async fn challenge_failure(&self, challenge: &Value) -> Result<()> {
+        if challenge["request"] == true {
+            if challenge["manual"] != true && self.config["approval"] != "manual" {
+                self.resolve_request(false).await?;
+            }
+            self.log(&format!("Проверка заявки не пройдена · {}", self.actor()))
+                .await;
+        } else {
+            // If another moderator changed the restriction or approved a
+            // different user state in the meantime, that decision takes priority.
+            let live = self.admission_member(self.actor()).await?;
+            if own_restriction(&live, challenge["until"].as_i64().unwrap_or(0)) {
+                let action = label(challenge, "action", "kick");
+                let seconds = if action == "kick" {
+                    0
+                } else {
+                    challenge["seconds"].as_i64().unwrap_or(3600)
+                };
+                self.punish(self.actor(), action, seconds, "Не пройдена капча")
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn expire(&self, challenge: &Value) -> Result<()> {
+        let saved = self.store.get(&self.admission_key("captcha"), 0)?;
+        if !challenge["nonce"].is_string()
+            || saved["nonce"] != challenge["nonce"]
+            || challenge["expires"]
+                .as_i64()
+                .is_none_or(|expires| expires > self.now)
+        {
+            return Ok(());
+        }
+        self.challenge_failure(challenge).await?;
+        self.remove_prompt(challenge).await;
+        Ok(())
+    }
+
+    pub async fn captcha_answer(&self, data: &str) -> Result<String> {
+        let key = self.admission_key("captcha");
+        let state = self.store.get(&key, self.now)?;
+        // A retry of the expiry job can extend storage TTL, never the deadline.
+        if state["expires"].as_i64().is_none_or(|t| t <= self.now) {
+            return Ok("Это чужая или устаревшая проверка.".into());
+        }
+        let Some(correct) = check_button(
+            &state,
+            self.message,
+            data,
+            self.group(),
+            self.actor(),
+            id(self.bot),
+        ) else {
+            return Ok("Это чужая или устаревшая проверка.".into());
+        };
+        // Consume the keyboard before any await. The local process serializes
+        // updates and deadlines. On a transient API failure the same user may retry.
+        self.store.remove(&key)?;
+        let outcome = self.complete_challenge(&state, correct).await;
+        if outcome.is_err() {
+            self.store
+                .put(&key, &state, state["expires"].as_i64().unwrap_or(self.now))?;
+        } else {
+            self.remove_prompt(&state).await;
+        }
+        outcome
+    }
+
+    async fn complete_challenge(&self, state: &Value, correct: bool) -> Result<String> {
+        if !correct {
+            self.challenge_failure(state).await?;
+            return Ok("Неверный ответ. Проверка не пройдена.".into());
+        }
+        if state["request"] == true {
+            let mode = request_mode(self.config, self.actor());
+            if mode == Request::Decline {
+                self.resolve_request(false).await?;
+                return Ok("Вступление закрыто.".into());
+            }
+            let manual = state["manual"] == true
+                || matches!(
+                    mode,
+                    Request::Queue | Request::Challenge { manual: true, .. }
+                );
+            let key = self.admission_key("verified");
+            self.store.put(
+                &key,
+                &Value::Bool(true),
+                self.now + if manual { 86400 } else { 300 },
+            )?;
+            if manual {
+                self.log(&format!(
+                    "Заявка проверена · {}. Ожидает решения администратора.",
+                    self.actor()
+                ))
+                .await;
+                return Ok("Проверка пройдена. Заявка ожидает решения администратора.".into());
+            }
+            if let Err(e) = self.resolve_request(true).await {
+                self.store.remove(&key)?;
+                return Err(e);
+            }
+            Ok("Заявка одобрена! Добро пожаловать!".into())
+        } else {
+            let live = self.admission_member(self.actor()).await?;
+            let until = state["until"].as_i64().unwrap_or(0);
+            if !own_restriction(&live, until) {
+                return Ok("Права уже изменены администратором.".into());
+            }
+            self.api.call("restrictChatMember",json!({
+                "chat_id":self.group(),"user_id":self.actor(),"permissions":permissions(true),
+                "use_independent_chat_permissions":true
+            })).await?;
+            // A failed greeting must never make the solved challenge reusable.
+            let group = Context {
+                chat: &state["chat"],
+                ..*self
+            };
+            if let Err(error) = group.welcome_member().await {
+                eprintln!("Не удалось отправить приветствие: {error}");
+            }
+            Ok("Проверка пройдена! Теперь можно писать.".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{api::Api, app::App};
+    use std::{cell::RefCell, rc::Rc};
+    use tgmoderator::storage::Store;
+
+    type Calls = Rc<RefCell<Vec<(String, Value)>>>;
+    const KEY: &str = "captcha:-1001:42";
+
+    fn mock_app() -> Result<(App, Calls)> {
+        let calls = Calls::default();
+        let log = calls.clone();
+        let mut api = Api::new("999:AAAAAAAAAAAAAAAAAAAAAAAAA")?;
+        api.mock = Some(Box::new(move |method, body| {
+            let mut rows = log.borrow_mut();
+            rows.push((method.into(), body.clone()));
+            Ok(match method {
+                "sendMessage" => json!({"message_id":51,"chat":{"id":body["chat_id"]}}),
+                "getChatMember" => {
+                    let until = rows
+                        .iter()
+                        .rev()
+                        .find(|(method, _)| method == "restrictChatMember")
+                        .and_then(|(_, body)| body["until_date"].as_i64());
+                    match until {
+                        None => json!({"status":"member","user":{"id":body["user_id"]}}),
+                        Some(at) => json!({"status":"restricted","user":{"id":body["user_id"]},
+                            "is_member":true,"can_send_messages":false,"until_date":at}),
+                    }
+                }
+                _ => Value::Bool(true),
+            })
+        }));
+        Ok((
+            App {
+                api,
+                store: Store::open(":memory:")?,
+                bot: json!({"id":999}),
+            },
+            calls,
+        ))
+    }
+
+    fn count(calls: &Calls, method: &str) -> usize {
+        calls.borrow().iter().filter(|(m, _)| m == method).count()
+    }
+
+    fn answer(state: &Value) -> (String, Value) {
+        (
+            callback(
+                -1001,
+                42,
+                state["nonce"].as_str().unwrap(),
+                state["correct"].as_u64().unwrap() as usize,
+            ),
+            json!({"chat":{"id":state["target"]},"message_id":state["message_id"],"from":{"id":999}}),
+        )
+    }
+
+    #[test]
+    fn arithmetic_choices_are_distinct_and_buttons_fit_telegram() {
+        for _ in 0..50 {
+            let (q, mut choices, correct) = question(true, false);
+            let sum: i32 = q
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|n| n.parse::<i32>().ok())
+                .sum();
+            assert_eq!(choices[correct], sum.to_string());
+            choices.sort();
+            choices.dedup();
+            assert_eq!(choices.len(), 4);
+        }
+        let max = (1_i64 << 52) - 1;
+        assert!(callback(-max, max, "123456789abcdef0", 3).len() <= 64);
+        assert!(own_restriction(
+            &json!({"status":"restricted","is_member":true,"can_send_messages":false,"until_date":100}),
+            100
+        ));
+        assert!(!own_restriction(
+            &json!({"status":"restricted","is_member":true,"can_send_messages":false,"until_date":0}),
+            100
+        ));
+    }
+
+    #[test]
+    fn guard_and_approval_precedence() {
+        assert_eq!(request_mode(&json!({}), 42), Request::Queue);
+        assert_eq!(
+            request_mode(&json!({"approval":"manual"}), 42),
+            Request::Queue
+        );
+        assert_eq!(
+            request_mode(&json!({"approval":"auto"}), 42),
+            Request::Approve
+        );
+        assert_eq!(
+            request_mode(&json!({"approval":"captcha"}), 42),
+            Request::Challenge {
+                math: true,
+                manual: false
+            }
+        );
+        assert_eq!(
+            request_mode(&json!({"botGuard":true}), 42),
+            Request::Challenge {
+                math: false,
+                manual: false
+            }
+        );
+        assert_eq!(
+            request_mode(
+                &json!({"approval":"manual","botGuard":true,"guardCaptcha":true}),
+                42
+            ),
+            Request::Challenge {
+                math: true,
+                manual: true
+            }
+        );
+        assert_eq!(
+            request_mode(&json!({"approval":"decline","botGuard":true}), 42),
+            Request::Decline
+        );
+        assert_eq!(
+            request_mode(&json!({"approval":"auto","blacklist":[42]}), 42),
+            Request::Decline
+        );
+    }
+
+    #[tokio::test]
+    async fn private_guard_binds_message_and_does_not_repeat_at_join() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001,"title":"Группа"});
+        let user = json!({"id":42,"first_name":"Тест"});
+        let cfg = json!({"botGuard":true,"guardRules":true,"guardWelcome":true,"approval":"off",
+            "captcha":true,"rules":"Не флудить","checkJoin":false});
+        let empty = json!({});
+        let ctx = app.context(&chat, &user, &empty, &cfg, "user", 10);
+        ctx.request(&json!({"user_chat_id":42000})).await?;
+        assert_eq!(count(&calls, "sendMessage"), 3);
+        let state = app.store.get(KEY, 10)?;
+        assert_eq!(state["n"], 1);
+        let (data, msg) = answer(&state);
+        assert!(check_button(&state, &msg, &data, -1001, 43, 999).is_none());
+        assert!(check_button(&state, &msg, &data, -1001, 42, 998).is_none());
+        assert!(
+            check_button(
+                &state,
+                &msg,
+                &data.replace("c:-1001:", "c:-1002:"),
+                -1001,
+                42,
+                999
+            )
+            .is_none()
+        );
+        let mut stale = msg.clone();
+        stale["message_id"] = json!(40);
+        assert!(check_button(&state, &stale, &data, -1001, 42, 999).is_none());
+        let reply = app.context(&chat, &user, &msg, &cfg, "user", 12);
+        reply.captcha_answer(&data).await?;
+        reply.captcha_answer(&data).await?;
+        assert_eq!(count(&calls, "approveChatJoinRequest"), 1);
+        assert_eq!(count(&calls, "deleteMessage"), 1);
+        ctx.joined(&json!({"id":51})).await?;
+        ctx.joined(&json!({"id":51})).await?;
+        assert_eq!(app.store.member(-1001, 51)?["invited"], 1);
+        assert_eq!(count(&calls, "restrictChatMember"), 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn group_challenge_is_temporary_and_respects_staff_changes() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001,"title":"Группа"});
+        let user = json!({"id":42,"first_name":"Иван"});
+        let cfg = json!({"captcha":true,"captchaTime":30,"checkJoin":false,
+            "welcomeOn":true,"welcome":"Привет, {name}! {group}"});
+        let empty = json!({});
+        let ctx = app.context(&chat, &user, &empty, &cfg, "user", 100);
+        ctx.joined(&user).await?;
+        let state = app.store.get(KEY, 100)?;
+        assert_eq!(state["until"], 220);
+        let (data, msg) = answer(&state);
+        let bare_chat = json!({"id":-1001});
+        let answerer = app.context(&bare_chat, &user, &msg, &cfg, "user", 110);
+        answerer.captcha_answer(&data).await?;
+        assert!(app.store.get(KEY, 0)?.is_null());
+        assert_eq!(count(&calls, "restrictChatMember"), 2);
+        assert!(
+            calls
+                .borrow()
+                .iter()
+                .any(|(_, v)| v["text"] == "Привет, Иван! Группа")
+        );
+        ctx.left().await?;
+        ctx.joined(&user).await?;
+        let new_state = app.store.get(KEY, 100)?;
+        let (new_data, new_msg) = answer(&new_state);
+        assert!(check_button(&new_state, &msg, &data, -1001, 42, 999).is_none());
+        calls
+            .borrow_mut()
+            .push(("restrictChatMember".into(), json!({"until_date":1000})));
+        let reply = app.context(&chat, &user, &new_msg, &cfg, "user", 120);
+        let before = count(&calls, "restrictChatMember");
+        reply.captcha_answer(&new_data).await?;
+        assert_eq!(count(&calls, "restrictChatMember"), before);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tenth_join_and_blacklist_are_enforced_once() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001});
+        let cfg = json!({"lockMass":true,"checkJoin":false,"blacklist":[15]});
+        for n in 1..=10 {
+            let user = json!({"id":n});
+            let ctx = app.context(&chat, &user, &Value::Null, &cfg, "user", 10);
+            ctx.joined(&user).await?;
+            ctx.joined(&user).await?;
+        }
+        assert_eq!(app.store.recent_joins(-1001, 10)?, 10);
+        assert_eq!(count(&calls, "unbanChatMember"), 1);
+        assert_eq!(count(&calls, "banChatMember"), 0);
+        let blacklisted = json!({"id":15});
+        app.context(&chat, &blacklisted, &Value::Null, &cfg, "user", 11)
+            .joined(&blacklisted)
+            .await?;
+        assert_eq!(count(&calls, "banChatMember"), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn departure_by_admin_never_converts_to_a_permaban() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001});
+        let user = json!({"id":42});
+        let by_admin = json!({"id":70});
+        let cfg = json!({"lockLeave":true,"goodbyeOn":true,"goodbye":"Пока, {id}!"});
+        let ctx = app.context(&chat, &user, &by_admin, &cfg, "user", 15);
+        ctx.left().await?;
+        ctx.left().await?;
+        assert_eq!(count(&calls, "getChatMember"), 0);
+        assert_eq!(count(&calls, "banChatMember"), 0);
+        assert_eq!(count(&calls, "sendMessage"), 1);
+        assert_eq!(calls.borrow()[0].1["text"], "Пока, 42!");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn expired_button_does_not_approve_and_manual_requests_are_queued() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001});
+        let user = json!({"id":42});
+        let cfg = json!({"approval":"captcha","captchaTime":30});
+        let empty = json!({});
+        let ctx = app.context(&chat, &user, &empty, &cfg, "user", 100);
+        ctx.request(&json!({"query_id":"xyz"})).await?;
+        assert_eq!(
+            calls.borrow()[0].1,
+            json!({"chat_join_request_query_id":"xyz","result":"queue"})
+        );
+        ctx.request(&json!({"user_chat_id":42})).await?;
+        let state = app.store.get(KEY, 100)?;
+        let (data, msg) = answer(&state);
+        let late = app.context(&chat, &user, &msg, &cfg, "user", 130);
+        app.store.put(KEY, &state, 145)?; // expiry task rescheduled after network error
+        late.captcha_answer(&data).await?;
+        assert_eq!(count(&calls, "approveChatJoinRequest"), 0);
+        late.expire(&state).await?;
+        assert_eq!(count(&calls, "declineChatJoinRequest"), 1);
+        let cfg = json!({"approval":"manual","botGuard":true});
+        let manual = app.context(&chat, &user, &empty, &cfg, "user", 140);
+        manual.request(&json!({"user_chat_id":42})).await?;
+        let (data, msg) = answer(&app.store.get(KEY, 140)?);
+        app.context(&chat, &user, &msg, &cfg, "user", 145)
+            .captcha_answer(&data)
+            .await?;
+        assert_eq!(count(&calls, "approveChatJoinRequest"), 0);
+        assert_eq!(count(&calls, "declineChatJoinRequest"), 1);
+        Ok(())
+    }
+}

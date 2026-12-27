@@ -1,0 +1,156 @@
+mod actions;
+mod admission;
+mod api;
+mod app;
+mod menu;
+mod panel;
+mod router;
+
+use anyhow::{Context as _, Result, ensure};
+use api::Api;
+use app::{App, num, text};
+use chrono::Utc;
+use serde_json::{Value, json};
+use std::time::Duration;
+use tgmoderator::{settings, storage::Store};
+use tokio::time::{self, MissedTickBehavior};
+
+const UPDATES: &[&str] = &[
+    "message",
+    "edited_message",
+    "my_chat_member",
+    "chat_member",
+    "chat_join_request",
+    "callback_query",
+];
+
+impl App {
+    async fn sweep(&self, now: i64) -> Result<()> {
+        for (key, challenge) in self.store.due("captcha:", now)? {
+            let chat = &challenge["chat"];
+            let config = self.config(num(&chat["id"]))?;
+            let ctx = self.context(chat, &challenge["user"], &Value::Null, &config, "user", now);
+            match ctx.expire(&challenge).await {
+                Ok(()) => self.store.remove(&key)?,
+                Err(e) => {
+                    eprintln!("Не удалось завершить проверку: {e}");
+                    if now - num(&challenge["expires"]) >= 240 {
+                        self.store.remove(&key)?
+                    } else {
+                        self.store.put(&key, &challenge, now + 15)?;
+                    }
+                }
+            }
+        }
+        for (chat, content) in self.store.due_repeats(now)? {
+            if let Err(e) = self.api.send(chat, json!({"text":content})).await {
+                eprintln!("Публикация: {e}");
+            }
+        }
+        Ok(())
+    }
+
+    async fn poll(&self) -> Result<()> {
+        let mut tick = time::interval(Duration::from_secs(2));
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut last_cleanup = 0;
+        let key = format!("offset:{}", self.bot["id"]);
+        let mut offset = num(&self.store.get(&key, Utc::now().timestamp())?);
+        let mut failures = 0;
+        let mut connected = false;
+        loop {
+            let call = self.api.call(
+                "getUpdates",
+                json!({"timeout":if connected {30} else {0},"offset":offset,"allowed_updates":UPDATES}),
+            );
+            tokio::pin!(call);
+            let result = loop {
+                tokio::select! {
+                    res=&mut call=>break res,
+                    _=tick.tick()=>{
+                        let now=Utc::now().timestamp();
+                        self.sweep(now).await?;
+                        if now-last_cleanup>=300 {self.store.cleanup(now)?;last_cleanup=now;}
+                    }
+                }
+            };
+            let batch = match result {
+                Ok(v) => {
+                    if !connected {
+                        eprintln!("Telegram принимает запросы на получение обновлений.");
+                        connected = true;
+                    }
+                    failures = 0;
+                    v
+                }
+                Err(e) => {
+                    failures = (failures + 1).min(5);
+                    eprintln!("Опрос Telegram: {e}");
+                    if e.to_string().contains("409") || e.to_string().contains("401") {
+                        return Err(e);
+                    }
+                    time::sleep(Duration::from_secs(1 << failures)).await;
+                    continue;
+                }
+            };
+            for update in batch
+                .as_array()
+                .context("Telegram вернул некорректный список обновлений")?
+            {
+                let Some(id) = update["update_id"].as_i64() else {
+                    continue;
+                };
+                if id < offset {
+                    continue;
+                }
+                let now = Utc::now().timestamp();
+                if let Err(e) = self.update(update, now).await {
+                    eprintln!("Не удалось обработать событие {id}: {e}");
+                }
+                // Do not replay actions after restarts. Telegram may randomize
+                // the next ID after a week without updates.
+                offset = id + 1;
+                self.store.put(&key, &json!(offset), now + 6 * 86400)?;
+            }
+        }
+    }
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM");
+        tokio::select! { _=term.recv()=>{}, _=tokio::signal::ctrl_c()=>{} }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    let token = std::env::var("BOT_TOKEN").context("Укажите BOT_TOKEN")?;
+    let api = Api::new(token.trim())?;
+    let bot = api.call("getMe", json!({})).await?;
+    let webhook = api.call("getWebhookInfo", json!({})).await?;
+    ensure!(
+        text(&webhook["url"]).is_empty(),
+        "Уже подключён webhook. Остановите его перед запуском."
+    );
+    let db = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "moderator.sqlite3".into());
+    let app = App {
+        api,
+        store: Store::open(&db)?,
+        bot,
+    };
+    if let Err(e) = menu::initialize(&app.api).await {
+        eprintln!("Не удалось настроить меню команд: {e}");
+    }
+    eprintln!(
+        "Бот @{} подключён. Получаю обновления.",
+        text(&app.bot["username"])
+    );
+    tokio::select! {result=app.poll()=>result, _=shutdown()=>Ok(())}
+}
