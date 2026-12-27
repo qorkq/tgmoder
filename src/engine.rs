@@ -1,0 +1,758 @@
+//! Pure moderation decisions. The caller handles staff exemptions, storage and
+//! side effects. One update produces at most one sanction, even for many matches.
+use serde_json::{Value, json};
+
+fn items(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+fn visible(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !matches!(c,
+                '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' |
+                '\u{2060}'..='\u{2069}' | '\u{feff}'
+            )
+        })
+        .collect()
+}
+
+fn script(c: char) -> &'static str {
+    match c as u32 {
+        0x0041..=0x005a
+        | 0x0061..=0x007a
+        | 0xc0..=0x024f
+        | 0x1e00..=0x1eff
+        | 0xff21..=0xff3a
+        | 0xff41..=0xff5a => "latin",
+        0x400..=0x52f | 0x1c80..=0x1c8f | 0x2de0..=0x2dff | 0xa640..=0xa69f => "cyrillic",
+        0x600..=0x6ff
+        | 0x750..=0x77f
+        | 0x870..=0x8ff
+        | 0xfb50..=0xfdff
+        | 0xfe70..=0xfeff
+        | 0x1ee00..=0x1eeff => "arabic",
+        0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0x20000..=0x323af => "chinese",
+        0x590..=0x5ff | 0xfb1d..=0xfb4f => "hebrew",
+        0x900..=0x97f | 0xa8e0..=0xa8ff => "devanagari",
+        _ => "",
+    }
+}
+
+fn minute(value: &Value, fallback: i64) -> i64 {
+    let parse = || {
+        let (h, m) = value.as_str()?.split_once(':')?;
+        let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
+        (h < 24 && m < 60).then_some(i64::from(h) * 60 + i64::from(m))
+    };
+    parse().unwrap_or(fallback)
+}
+
+fn night(now: i64, config: &Value) -> bool {
+    let offset = config["timezone"].as_i64().unwrap_or(3).clamp(-12, 14);
+    let at = (now.div_euclid(60) + offset * 60).rem_euclid(1440);
+    let start = minute(&config["nightStart"], 23 * 60);
+    let end = minute(&config["nightEnd"], 7 * 60);
+    if start <= end {
+        start <= at && at < end
+    } else {
+        start <= at || at < end
+    }
+}
+
+fn same_or_subdomain(host: &str, domain: &str) -> bool {
+    !domain.is_empty()
+        && (host == domain || host.strip_suffix(domain).is_some_and(|p| p.ends_with('.')))
+}
+
+struct Link<'a> {
+    host: String,
+    path: &'a str,
+    telegram: bool,
+}
+
+impl<'a> Link<'a> {
+    fn parse(raw: &'a str, entity: bool) -> Option<Self> {
+        let raw = raw
+            .trim()
+            .trim_end_matches(['.', '!', '?', ':', ')', ']', '}', '»']);
+        let (scheme, address) = raw
+            .split_once("://")
+            .filter(|(scheme, _)| scheme.chars().all(|c| c.is_ascii_alphabetic()))
+            .unwrap_or(("", raw));
+        if scheme.eq_ignore_ascii_case("tg") {
+            if let Some(domain) = address.strip_prefix("resolve?domain=") {
+                return Some(Self {
+                    host: "t.me".into(),
+                    path: domain.split('&').next()?,
+                    telegram: true,
+                });
+            }
+            return Some(Self {
+                host: "tg:".into(),
+                path: address,
+                telegram: true,
+            });
+        }
+        let end = address.find(['/', '?', '#', '\\']).unwrap_or(address.len());
+        let authority = &address[..end];
+        let path = address[end..].trim_start_matches('/').trim_end_matches('/');
+        if !entity && scheme.is_empty() && authority.contains('@') {
+            return None; // plain email
+        }
+        let host_port = authority.rsplit('@').next()?;
+        let host = match host_port.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() => h,
+            _ => host_port,
+        };
+        let host = host.trim_end_matches('.').to_lowercase();
+        if !entity && scheme.is_empty() {
+            let (before, suffix) = host.rsplit_once('.')?;
+            if before.is_empty()
+                || suffix.chars().count() < 2
+                || !suffix.chars().all(char::is_alphabetic)
+                || !before
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.'))
+            {
+                return None;
+            }
+        }
+        let telegram = ["t.me", "telegram.me", "telegram.dog"]
+            .iter()
+            .any(|d| same_or_subdomain(&host, d));
+        Some(Self {
+            host,
+            path,
+            telegram,
+        })
+    }
+
+    fn allowed(&self, exceptions: &[Value]) -> bool {
+        exceptions.iter().filter_map(Value::as_str).any(|s| {
+            let Some(other) = Link::parse(s, true) else {
+                return false;
+            };
+            if other.path.is_empty() {
+                return same_or_subdomain(&self.host, &other.host);
+            }
+            // A path exception belongs to that host only. In particular,
+            // channel.t.me/name and t.me/name can open different channels.
+            if self.host != other.host
+                || self.path.split('/').any(|p| {
+                    matches!(
+                        p.to_ascii_lowercase().as_str(),
+                        ".." | "%2e%2e" | ".%2e" | "%2e."
+                    )
+                })
+            {
+                return false;
+            }
+            if self.telegram
+                && other
+                    .path
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return self
+                    .path
+                    .split(['/', '?', '#'])
+                    .next()
+                    .is_some_and(|s| s.eq_ignore_ascii_case(other.path));
+            }
+            self.path == other.path
+                || self
+                    .path
+                    .strip_prefix(other.path)
+                    .is_some_and(|p| p.starts_with(['/', '?', '#']))
+        })
+    }
+}
+
+#[derive(Default)]
+struct TextFlags {
+    telegram: bool,
+    external: bool,
+    mentions: u64,
+    foreign_bot: bool,
+}
+
+impl TextFlags {
+    fn link(&mut self, s: &str, entity: bool, exceptions: &[Value]) {
+        let Some(url) = Link::parse(s, entity) else {
+            return;
+        };
+        if url.allowed(exceptions) {
+            return;
+        }
+        if url.telegram {
+            self.telegram = true;
+        } else {
+            self.external = true;
+        }
+    }
+
+    fn command(&mut self, token: &str, username: &str) {
+        if let Some((cmd, other)) = token
+            .strip_prefix(['/', '.', '!'])
+            .and_then(|v| v.split_once('@'))
+        {
+            let name = other
+                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .next()
+                .unwrap_or("");
+            if !cmd.is_empty()
+                && cmd.chars().all(|c| c == '_' || c.is_alphanumeric())
+                && !name.is_empty()
+                && !name.eq_ignore_ascii_case(username)
+            {
+                self.foreign_bot = true;
+            }
+        }
+    }
+
+    fn inspect(
+        raw: &str,
+        clean: &str,
+        entities: &Value,
+        username: &str,
+        exceptions: &[Value],
+    ) -> Self {
+        let mut flags = Self::default();
+        let mut mentions = 0;
+        let mut named = 0;
+        // Telegram counts entity offsets and lengths in UTF-16, not UTF-8 bytes.
+        let mut units = None;
+        for entity in items(entities) {
+            match entity["type"].as_str().unwrap_or("") {
+                "text_mention" => named += 1,
+                "mention" => mentions += 1,
+                "text_link" => {
+                    if let Some(url) = entity["url"].as_str() {
+                        flags.link(url, true, exceptions);
+                    }
+                }
+                ty @ ("url" | "bot_command") => {
+                    let content =
+                        units.get_or_insert_with(|| raw.encode_utf16().collect::<Vec<_>>());
+                    let extract = || {
+                        let pos = usize::try_from(entity["offset"].as_u64()?).ok()?;
+                        let len = usize::try_from(entity["length"].as_u64()?).ok()?;
+                        String::from_utf16(content.get(pos..pos.checked_add(len)?)?).ok()
+                    };
+                    if let Some(text) = extract() {
+                        if ty == "url" {
+                            flags.link(&text, true, exceptions);
+                        } else {
+                            flags.command(&text, username);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut plain = 0;
+        for token in clean.split(|c: char| c.is_whitespace() || "()[]{}<>\"'«»,;".contains(c)) {
+            if token.starts_with(['/', '.', '!']) && token.contains('@') {
+                flags.command(token, username);
+            } else if let Some(after) = token.strip_prefix('@') {
+                if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                    plain += 1;
+                }
+            } else if token.contains('.') || token.contains("://") {
+                flags.link(token, false, exceptions);
+            }
+        }
+        flags.mentions = (named + mentions).max(plain);
+        flags
+    }
+}
+
+fn blocked_script(text: &str, alphabets: &Value) -> bool {
+    let alphabets = items(alphabets);
+    text.chars().any(|c| {
+        let name = script(c);
+        !name.is_empty() && c.is_alphabetic() && alphabets.iter().any(|v| v == name)
+    })
+}
+
+fn blocked_word(text: &str, banned: &Value) -> bool {
+    let lower = text.to_lowercase();
+    items(banned)
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|w| visible(w.trim()).to_lowercase())
+        .any(|w| !w.is_empty() && lower.contains(&w))
+}
+
+// Only inspect textual labels available to the bot. This is not a vision model.
+fn adult_label(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("18+")
+        || lower.contains('🔞')
+        || lower.split(|c: char| !c.is_alphabetic()).any(|word| {
+            word.starts_with("порно")
+                || word.starts_with("porn")
+                || matches!(
+                    word,
+                    "xxx"
+                        | "nsfw"
+                        | "onlyfans"
+                        | "xvideos"
+                        | "xhamster"
+                        | "hentai"
+                        | "хентай"
+                        | "эротика"
+                        | "nudes"
+                        | "секс"
+                        | "sex"
+                        | "сексвидео"
+                )
+        })
+}
+
+fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
+    let user = &input["message"]["from"];
+    let config = &input["config"];
+    if user["username"].as_str().unwrap_or("").trim().is_empty() {
+        hit("checks", "У участника нет имени пользователя");
+    }
+    let surname = user["last_name"].as_str().unwrap_or("").trim();
+    if surname.is_empty() {
+        hit("surname", "Не указана фамилия");
+    }
+    if input["hasAvatar"] == false {
+        hit("avatar", "Нет фотографии профиля");
+    }
+    if input["subscribed"] == false {
+        hit("subscription", "Нет обязательной подписки");
+    }
+    if input["invited"]
+        .as_u64()
+        .is_some_and(|n| n < config["inviteCount"].as_u64().unwrap_or(1))
+    {
+        hit("checkInvite", "Приглашено недостаточно участников");
+    }
+    if active(config, "nameFilter") || active(config, "spamName") {
+        let name = visible(&format!(
+            "{} {}",
+            user["first_name"].as_str().unwrap_or(""),
+            surname
+        ));
+        if active(config, "nameFilter") && blocked_script(&name, &config["nameAlphabets"]) {
+            hit("nameFilter", "Запрещённый алфавит в имени");
+        }
+        if active(config, "spamName") && blocked_word(&name, &config["bannedWords"]) {
+            hit("spamName", "Запрещённое слово в имени");
+        }
+    }
+}
+
+fn active(config: &Value, rule: &str) -> bool {
+    !matches!(config[rule].as_str(), None | Some("off"))
+}
+
+fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
+    let msg = &input["message"];
+    let config = &input["config"];
+    let raw = msg["text"]
+        .as_str()
+        .or_else(|| msg["caption"].as_str())
+        .unwrap_or("");
+    let clean = visible(raw);
+    let active = |rule: &str| active(config, rule);
+    let entities = if msg["text"].is_string() {
+        &msg["entities"]
+    } else {
+        &msg["caption_entities"]
+    };
+
+    if msg["sender_chat"]["type"] == "channel" && msg["is_automatic_forward"] != true {
+        hit("channel", "Сообщение от имени канала");
+    }
+    if msg["message_thread_id"].is_number()
+        && items(&config["topicIds"]).contains(&msg["message_thread_id"])
+    {
+        hit("topics", "Публикации в этой теме запрещены");
+    }
+    if config["discussionOnly"] == true && input["isDiscussion"] != true {
+        hit(
+            "discussionOnly",
+            "Разрешены только комментарии к публикациям канала",
+        );
+    }
+    if !msg["external_reply"].is_null()
+        || !msg["quote"].is_null()
+        || items(entities).iter().any(|e| {
+            matches!(
+                e["type"].as_str(),
+                Some("blockquote" | "expandable_blockquote")
+            )
+        })
+    {
+        hit("quote", "Цитирование запрещено");
+    }
+    if input["duplicate"] == true {
+        hit("repeated", "Повтор сообщения");
+    }
+    if active("porn")
+        && (input["nsfw"] == true
+            || adult_label(&clean)
+            || ["document", "video", "animation", "audio"]
+                .iter()
+                .filter_map(|ty| msg[*ty]["file_name"].as_str())
+                .any(|file| adult_label(&visible(file))))
+    {
+        hit("porn", "Нежелательный контент 18+");
+    }
+    if input["edited"] != true
+        && input["floodCount"].as_u64().unwrap_or(0)
+            >= config["floodLimit"].as_u64().unwrap_or(5).max(1)
+    {
+        hit("flood", "Слишком много сообщений подряд");
+    }
+    if active("night") && night(input["now"].as_i64().unwrap_or(0), config) {
+        hit("night", "Действует ночной режим");
+    }
+    if !msg["forward_origin"].is_null() || !msg["forward_date"].is_null() {
+        hit("forward", "Пересланное сообщение");
+    }
+    if active("media")
+        && items(&config["mediaTypes"])
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|ty| !msg[ty].is_null() && !(ty == "document" && !msg["animation"].is_null()))
+    {
+        hit("media", "Запрещённый тип медиа");
+    }
+    if active("length") && raw.chars().count() as u64 > config["maxLength"].as_u64().unwrap_or(1000)
+    {
+        hit("length", "Превышена длина сообщения");
+    }
+    if active("alphabet") && blocked_script(&clean, &config["alphabets"]) {
+        hit("alphabet", "Запрещённый алфавит");
+    }
+    if active("words") && blocked_word(&clean, &config["bannedWords"]) {
+        hit("words", "Запрещённое слово");
+    }
+    if ["links", "telegram", "mentions", "block"]
+        .iter()
+        .any(|r| active(r))
+    {
+        let bot = input["username"]
+            .as_str()
+            .unwrap_or("")
+            .trim_start_matches('@');
+        let flags = TextFlags::inspect(raw, &clean, entities, bot, items(&config["allowedLinks"]));
+        if flags.telegram {
+            hit("telegram", "Ссылка Telegram");
+        }
+        if flags.external {
+            hit("links", "Внешняя ссылка");
+        }
+        if flags.mentions > config["maxMentions"].as_u64().unwrap_or(3) {
+            hit("mentions", "Слишком много упоминаний");
+        }
+        if flags.foreign_bot {
+            hit("block", "Команда другого бота");
+        }
+    }
+}
+
+pub fn evaluate(input: &Value) -> Value {
+    let config = &input["config"];
+    let mut best = (0, "", "", "");
+    let mut hit = |rule: &'static str, reason: &'static str| {
+        let action = match rule {
+            "flood" => config[rule].as_str().unwrap_or("delete"),
+            "topics" | "discussionOnly" => "delete",
+            _ => config[rule].as_str().unwrap_or("off"),
+        };
+        let weight = match action {
+            "ban" => 5,
+            "kick" => 4,
+            "mute" => 3,
+            "warn" => 2,
+            "delete" => 1,
+            _ => return,
+        };
+        if weight > best.0 {
+            best = (weight, rule, action, reason);
+        }
+    };
+    let join = input["join"] == true;
+    let msg = &input["message"];
+    if (!join || config["checkJoin"] != false)
+        && msg["from"].is_object()
+        && msg["sender_chat"].is_null()
+    {
+        profile_checks(input, &mut hit);
+    }
+    if !join {
+        message_checks(input, &mut hit);
+    }
+    let (_, rule, action, reason) = best;
+    if rule.is_empty() {
+        return Value::Null;
+    }
+    let seconds = config["duration"]
+        .as_u64()
+        .filter(|v| *v == 0 || (60..=31_536_000).contains(v))
+        .unwrap_or(3600);
+    let delete = action == "delete"
+        || if rule == "flood" {
+            config["floodDelete"] != false
+        } else {
+            config["keepMessages"] != true
+        };
+    json!({ "rule":rule, "action":action, "reason":reason, "seconds":seconds, "delete":delete })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn decision(message: Value, config: Value) -> Value {
+        evaluate(&json!({"message":message, "config":config, "username":"GuardBot"}))
+    }
+
+    #[test]
+    fn only_flood_on_fifth_message_is_enabled_by_default() {
+        let mut input = json!({"message":{"text":"t.me/forbidden","from":{}}, "config":{},
+            "now":0,"isNew":true,"duplicate":true,"nsfw":true,"floodCount":4});
+        assert!(evaluate(&input).is_null());
+        input["floodCount"] = json!(5);
+        assert_eq!(evaluate(&input)["rule"], "flood");
+        assert_eq!(evaluate(&input)["action"], "delete");
+        input["config"] = json!({"floodDelete":false,"keepMessages":true});
+        assert_eq!(evaluate(&input)["delete"], true);
+        input["config"]["flood"] = json!("off");
+        assert!(evaluate(&input).is_null());
+    }
+
+    #[test]
+    fn captions_and_hidden_links_use_real_destinations() {
+        let cfg =
+            json!({"links":"warn", "telegram":"mute","allowedLinks":["example.com","t.me/safe"]});
+        for link in [
+            "https://EXAMPLE.COM:443/news",
+            "https://a.example.com",
+            "https://t.me/safe/2",
+            "https://t.me/SAFE?start=2",
+            "tg://resolve?domain=safe",
+        ] {
+            let msg =
+                json!({"caption":"👍 сайт","caption_entities":[{"type":"text_link","url":link}]});
+            assert_eq!(decision(msg, cfg.clone()), Value::Null, "{link}");
+        }
+        for link in [
+            "https://badexample.com",
+            "https://example.com@evil.com",
+            "https://example.com.evil.com",
+        ] {
+            let msg =
+                json!({"caption":"👍 сайт","caption_entities":[{"type":"text_link","url":link}]});
+            assert_eq!(decision(msg, cfg.clone())["rule"], "links", "{link}");
+        }
+        for link in [
+            "t.me/unsafe",
+            "https://t.me/safe_extra",
+            "https://t.me/safe/../other",
+            "https://other.t.me/safe",
+            "tg://resolve?domain=unsafe",
+            "telegram.me/test",
+        ] {
+            assert_eq!(
+                decision(json!({"text":link}), cfg.clone())["rule"],
+                "telegram",
+                "{link}"
+            );
+        }
+        let msg = json!({"text":"👍t.me/test", "entities":[{"type":"url","offset":2,"length":9}]});
+        assert!(decision(json!({"text":"Т.е. ничего?"}), cfg.clone()).is_null());
+        assert_eq!(decision(msg, cfg)["rule"], "telegram");
+    }
+
+    #[test]
+    fn mentions_and_commands() {
+        let config = json!({"mentions":"warn","maxMentions":1,"block":"delete"});
+        assert_eq!(
+            decision(json!({"text":"/ping@GUARDBOT @someone"}), config.clone()),
+            Value::Null
+        );
+        assert_eq!(
+            decision(json!({"text":"/ping@OtherBot"}), config.clone())["rule"],
+            "block"
+        );
+        assert_eq!(
+            decision(json!({"text":".бан@OtherBot"}), config.clone())["rule"],
+            "block"
+        );
+        assert!(decision(json!({"text":".mute@GuardBot"}), config.clone()).is_null());
+        assert_eq!(
+            decision(json!({"text":"@first @second"}), config.clone())["rule"],
+            "mentions"
+        );
+        let text =
+            json!({"text":"@first Alice","entities":[{"type":"mention"},{"type":"text_mention"}]});
+        assert_eq!(decision(text, config)["rule"], "mentions");
+    }
+
+    #[test]
+    fn flood_edits_repeats_and_priority() {
+        let mut data = json!({"config":{"flood":"mute", "repeated":"delete", "duration":300,
+                    "keepMessages":true, "words":"ban", "bannedWords":["казино"]}, "message":{"text":"привет"}, "floodCount":4});
+        assert!(evaluate(&data).is_null());
+        data["floodCount"] = json!(5);
+        assert_eq!(evaluate(&data)["action"], "mute");
+        assert_eq!(evaluate(&data)["seconds"], 300);
+        assert_eq!(evaluate(&data)["delete"], true);
+        data["config"]["floodDelete"] = json!(false);
+        assert_eq!(evaluate(&data)["delete"], false);
+        data["edited"] = json!(true);
+        assert!(evaluate(&data).is_null());
+        data["duplicate"] = json!(true);
+        assert_eq!(evaluate(&data)["rule"], "repeated");
+        assert_eq!(evaluate(&data)["delete"], true);
+        data["message"]["text"] = json!("КаЗИ\u{200b}нО");
+        assert_eq!(evaluate(&data)["rule"], "words");
+        assert_eq!(evaluate(&data)["delete"], false);
+    }
+
+    #[test]
+    fn night_is_local_and_end_exclusive() {
+        let mut v = json!({"message":{},"config":{"night":"delete"}});
+        for (now, active) in [
+            (0, true),
+            (3 * 3600 + 3599, true),
+            (4 * 3600, false),
+            (19 * 3600, false),
+            (20 * 3600, true),
+        ] {
+            v["now"] = json!(now);
+            assert_eq!(!evaluate(&v).is_null(), active, "{now}");
+        }
+        v["config"] = json!({"night":"warn","nightStart":"08:15","nightEnd":"09:00","timezone":-5});
+        v["now"] = json!(13 * 3600 + 15 * 60);
+        assert_eq!(evaluate(&v)["rule"], "night");
+        v["now"] = json!(14 * 3600);
+        assert!(evaluate(&v).is_null());
+    }
+
+    #[test]
+    fn alphabet_length_and_media() {
+        for (c, a) in [
+            ("Я", "cyrillic"),
+            ("好", "chinese"),
+            ("é", "latin"),
+            ("م", "arabic"),
+            ("ש", "hebrew"),
+            ("भ", "devanagari"),
+        ] {
+            assert_eq!(
+                decision(
+                    json!({"caption":c}),
+                    json!({"alphabet":"warn","alphabets":[a]})
+                )["rule"],
+                "alphabet"
+            );
+        }
+        let config = json!({"length":"delete","maxLength":2,"media":"mute","mediaTypes":["document","voice"]});
+        assert!(decision(json!({"text":"😀я"}), config.clone()).is_null());
+        assert_eq!(
+            decision(json!({"caption":"😀яя"}), config.clone())["rule"],
+            "length"
+        );
+        assert!(decision(json!({"animation":{},"document":{}}), config.clone()).is_null());
+        assert_eq!(decision(json!({"voice":{}}), config)["rule"], "media");
+    }
+
+    #[test]
+    fn checks_and_channels() {
+        let mut input = json!({"config":{"channel":"warn","checks":"kick","forward":"delete","porn":"ban"},
+            "message":{"from":{},"sender_chat":{"type":"channel"},"forward_origin":{}}});
+        assert_eq!(evaluate(&input)["rule"], "channel");
+        input["message"]["is_automatic_forward"] = json!(true);
+        assert_eq!(evaluate(&input)["rule"], "forward");
+        input["message"]
+            .as_object_mut()
+            .unwrap()
+            .remove("sender_chat");
+        assert_eq!(evaluate(&input)["rule"], "checks");
+        input["nsfw"] = json!(true);
+        assert_eq!(evaluate(&input)["rule"], "porn");
+    }
+
+    #[test]
+    fn joins_are_separate_from_message_moderation() {
+        let mut input = json!({"config":{"checks":"warn","night":"ban","words":"ban","bannedWords":["spam"]},
+            "message":{"text":"spam","from":{"first_name":"A"}},"join":true,"floodCount":500});
+        assert_eq!(evaluate(&input)["rule"], "checks");
+        input["config"]["checkJoin"] = json!(false);
+        assert!(evaluate(&input).is_null());
+        input["join"] = json!(false);
+        input["message"]["text"] = json!("обычное сообщение");
+        input["now"] = json!(36000);
+        assert_eq!(evaluate(&input)["rule"], "checks");
+        input["message"]["from"]["username"] = json!("User");
+        assert_eq!(evaluate(&input)["rule"], "flood");
+    }
+
+    #[test]
+    fn profile_criteria_are_independent_and_require_known_results() {
+        let mut input = json!({"message":{"from":{"first_name":"Иван","username":"u"}},
+            "config":{"avatar":"warn","subscription":"kick","checkInvite":"mute"}});
+        assert!(evaluate(&input).is_null());
+        input["hasAvatar"] = json!(false);
+        assert_eq!(evaluate(&input)["rule"], "avatar");
+        input["invited"] = json!(0);
+        assert_eq!(evaluate(&input)["rule"], "checkInvite");
+        input["invited"] = json!(1);
+        assert_eq!(evaluate(&input)["rule"], "avatar");
+        input["config"]["inviteCount"] = json!(2);
+        assert_eq!(evaluate(&input)["rule"], "checkInvite");
+        input["subscribed"] = json!(false);
+        assert_eq!(evaluate(&input)["rule"], "subscription");
+        input["config"] = json!({"surname":"kick"});
+        assert_eq!(evaluate(&input)["rule"], "surname");
+        input["message"]["from"]["last_name"] = json!("ИсПыТАНИЕ");
+        assert!(evaluate(&input).is_null());
+        input["config"] = json!({"nameFilter":"warn","nameAlphabets":["cyrillic"]});
+        assert_eq!(evaluate(&input)["rule"], "nameFilter");
+        input["config"] = json!({"spamName":"ban","bannedWords":["испытание"]});
+        assert_eq!(evaluate(&input)["rule"], "spamName");
+    }
+
+    #[test]
+    fn quote_topics_and_discussion() {
+        for msg in [
+            json!({"external_reply":{}}),
+            json!({"quote":{"text":"..."}}),
+            json!({"text":"...","entities":[{"type":"blockquote"}]}),
+            json!({"caption":"...","caption_entities":[{"type":"expandable_blockquote"}]}),
+        ] {
+            assert_eq!(decision(msg, json!({"quote":"delete"}))["rule"], "quote");
+        }
+        let mut input = json!({"message":{"message_thread_id":12},"config":{"topicIds":[12,15]}});
+        assert_eq!(evaluate(&input)["rule"], "topics");
+        input["message"]["message_thread_id"] = json!(14);
+        assert!(evaluate(&input).is_null());
+        input["config"]["discussionOnly"] = json!(true);
+        assert_eq!(evaluate(&input)["rule"], "discussionOnly");
+        input["isDiscussion"] = json!(true);
+        assert!(evaluate(&input).is_null());
+    }
+
+    #[test]
+    fn local_adult_filter_checks_labels_without_downloading_media() {
+        let cfg = json!({"porn":"delete"});
+        for msg in [
+            json!({"text":"🔞"}),
+            json!({"caption":"18+"}),
+            json!({"document":{"file_name":"video_XXX_2026.mp4"}}),
+            json!({"video":{"file_name":"ПОРНО.mp4"}}),
+        ] {
+            assert_eq!(decision(msg, cfg.clone())["rule"], "porn");
+        }
+        assert!(decision(json!({"text":"Секстант в Essex","photo":[{}]}), cfg).is_null());
+    }
+}

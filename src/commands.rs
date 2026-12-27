@@ -1,0 +1,269 @@
+//! Parsing and access checks are deliberately independent of Telegram I/O.
+use serde_json::{Value, json};
+
+const MAX_DURATION: u32 = 365 * 86_400;
+
+fn canonical(name: &str) -> &str {
+    match name {
+        "старт" => "start",
+        "помощь" | "команды" => "help",
+        "модер" | "мод" => "mod",
+        "снятьмод" => "unmod",
+        "роль" => "role",
+        "настройки" | "параметры" => "settings",
+        "обновить" => "reload",
+        "бан" | "забанить" => "ban",
+        "разбан" | "разбанить" => "unban",
+        "мут" | "замутить" | "ро" | "ro" => "mute",
+        "размут" | "размутить" | "снятьмут" | "unro" => "unmute",
+        "кик" | "кикнуть" | "исключить" => "kick",
+        "варн" | "пред" | "предупреждение" => "warn",
+        "разварн" | "анварн" | "снятьварн" => "unwarn",
+        "варны" | "преды" | "предупреждения" => "warns",
+        "делварн" | "дв" => "delwarn",
+        "удалить" | "дел" => "del",
+        "логдел" => "logdel",
+        "инфо" | "кто" => "info",
+        "инфолс" => "infopvt",
+        "админы" | "администраторы" | "модеры" => "staff",
+        "админ" | "жалоба" | "репорт" => "report",
+        "я" | "профиль" => "me",
+        "правила" => "rules",
+        "ссылка" => "link",
+        "закреп" | "закрепить" => "pin",
+        "откреп" | "открепить" => "unpin",
+        "список" => "list",
+        "статистика" => "trend",
+        "график" => "graphic",
+        "отмена" => "cancel",
+        _ => name,
+    }
+}
+
+fn first(s: &str) -> (&str, &str) {
+    match s.split_once(char::is_whitespace) {
+        Some((head, tail)) => (head, tail.trim_start()),
+        None => (s, ""),
+    }
+}
+
+fn multiplier(unit: &str) -> Option<u32> {
+    Some(match unit {
+        "s" | "sec" | "с" | "сек" | "секунда" | "секунды" | "секунд" => 1,
+        "m" | "min" | "м" | "мин" | "минута" | "минуты" | "минут" => 60,
+        "h" | "hr" | "ч" | "час" | "часа" | "часов" => 3_600,
+        "d" | "д" | "день" | "дня" | "дней" | "сутки" | "суток" => 86_400,
+        "w" | "н" | "нед" | "неделя" | "недели" | "недель" => 604_800,
+        _ => return None,
+    })
+}
+
+// Time is optional. Reject a malformed duration rather than silently issuing
+// a permanent sanction. Telegram treats very short / very long bans as permanent.
+fn duration(mut tail: &str) -> Option<(u32, &str)> {
+    let mut total = 0u32;
+    let mut found = false;
+    loop {
+        if tail.starts_with(['-', '+', '−', '.', ','])
+            && tail.chars().nth(1).is_some_and(char::is_numeric)
+        {
+            return None;
+        }
+        if !tail.starts_with(|c: char| c.is_numeric()) {
+            break;
+        }
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let amount = tail[..digits].parse::<u32>().ok()?;
+        let piece = tail[digits..].trim_start();
+        let end = piece
+            .find(|c: char| !c.is_alphabetic())
+            .unwrap_or(piece.len());
+        let factor = multiplier(&piece[..end].to_lowercase())?;
+        total = total.checked_add(amount.checked_mul(factor)?)?;
+        found = true;
+        tail = &piece[end..];
+        if !tail.is_empty() && !tail.starts_with(|c: char| c.is_ascii_digit() || c.is_whitespace())
+        {
+            return None;
+        }
+        tail = tail.trim_start();
+    }
+    if found && !(60..=MAX_DURATION).contains(&total) {
+        return None;
+    }
+    Some((total, tail))
+}
+
+fn is_handle(s: &str) -> bool {
+    (1..=32).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+pub fn parse(input: &Value) -> Value {
+    let text = input["text"].as_str().unwrap_or("").trim();
+    let Some(body) = text.strip_prefix(['/', '!', '.']) else {
+        return Value::Null;
+    };
+    let (head, args) = first(body);
+    let name = match head.split_once('@') {
+        Some((cmd, bot)) => {
+            let mine = input["username"]
+                .as_str()
+                .unwrap_or("")
+                .trim_start_matches('@');
+            if !is_handle(bot) || !bot.eq_ignore_ascii_case(mine) {
+                return Value::Null;
+            }
+            cmd
+        }
+        None => head,
+    };
+    if name.is_empty()
+        || name.chars().count() > 32
+        || !name.chars().all(|c| c == '_' || c.is_alphanumeric())
+    {
+        return Value::Null;
+    }
+    let lower = name.to_lowercase();
+    let name = canonical(&lower);
+    let (arg, rest) = first(args);
+    let timed = matches!(
+        name,
+        "ban" | "mute" | "delban" | "delmute" | "warn" | "delwarn"
+    );
+    let id = !arg.is_empty() && arg.bytes().all(|c| c.is_ascii_digit());
+    let by_reply = timed && input["hasReply"].as_bool() == Some(true);
+    let (target, tail) = if (id && !by_reply) || arg.strip_prefix('@').is_some_and(is_handle) {
+        (arg, rest)
+    } else {
+        ("", args)
+    };
+    let time = if timed {
+        duration(tail)
+    } else {
+        Some((0, tail))
+    };
+    let (seconds, reason) = time.unwrap_or((0, tail));
+    json!({
+        "name": name, "args": args, "target": target, "seconds": seconds,
+        "reason": reason, "invalidDuration": time.is_none()
+    })
+}
+
+pub fn allowed(input: &Value) -> Value {
+    let role = input["role"].as_str().unwrap_or("user");
+    let name = input["name"].as_str().unwrap_or("");
+    let admin = matches!(role, "owner" | "admin" | "cofounder");
+    let permitted = match name {
+        "start" | "help" | "cancel" | "rules" | "link" | "me" | "staff" | "geturl" | "pinned"
+        | "report" | "admin" | "fileid" => true,
+        "reload" | "info" | "infopvt" | "ban" | "kick" | "unban" | "warn" | "unwarn" | "warns" => {
+            admin || role == "moderator"
+        }
+        "mute" | "unmute" => admin || matches!(role, "moderator" | "muter"),
+        "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
+        "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "send"
+        | "intervention" | "inactives" | "pin" | "editpin" | "delpin" | "repin" | "unpin"
+        | "list" | "graphic" | "trend" => admin,
+        _ => false,
+    };
+    Value::Bool(permitted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn cmd(text: &str) -> Value {
+        parse(&json!({"text": text, "username": "OurBot"}))
+    }
+
+    #[test]
+    fn command_scope_and_aliases() {
+        for s in [
+            "hello /mute",
+            "/ban@other_bot 1",
+            "/ban@@OurBot 1",
+            " / ban",
+            ".",
+            "/!test",
+        ] {
+            assert_eq!(cmd(s), Value::Null, "{s}");
+        }
+        assert_eq!(
+            cmd("/BaN@ourBOT 123456 2д4ч30м флуд"),
+            json!({
+                "name":"ban", "target":"123456", "seconds":189000, "reason":"флуд",
+                "args":"123456 2д4ч30м флуд", "invalidDuration":false
+            })
+        );
+        assert_eq!(cmd("!МУТ @Anyone 1 ч 5 минут грубость")["seconds"], 3900);
+        assert_eq!(cmd(".мут 15m\nпричина")["reason"], "причина");
+        assert_eq!(cmd("/myTEAM_2")["name"], "myteam_2");
+        assert_eq!(cmd("/pin 2h exam")["args"], "2h exam");
+        assert_eq!(cmd("/ban @a спам")["seconds"], 0);
+        assert_eq!(cmd("/ban @a спам")["invalidDuration"], false);
+        assert_eq!(cmd("/ban @a спам")["reason"], "спам");
+    }
+
+    #[test]
+    fn malformed_durations_do_not_become_forever() {
+        for t in [
+            "0m",
+            "5",
+            "1.5h",
+            ".5h",
+            "20s",
+            "2ч5",
+            "555555555555555h",
+            "-3d",
+            "30х",
+            "2m30z",
+            "366d",
+            "99999999w",
+            "1d -2h",
+        ] {
+            let c = cmd(&format!("/mute @u {t}"));
+            assert_eq!(c["invalidDuration"], true, "{t}");
+        }
+        assert_eq!(cmd("/ban @u 365d")["seconds"], MAX_DURATION);
+        assert_eq!(cmd("/ban @u 60s")["seconds"], 60);
+        let c = parse(&json!({"text": "/mute 20", "hasReply":true}));
+        assert_eq!(c["invalidDuration"], true);
+    }
+
+    #[test]
+    fn dot_commands_keep_target_duration_and_required_role() {
+        let c = cmd(".МУТ@OurBot 123456 2ч15м реклама");
+        assert_eq!(c["target"], "123456");
+        assert_eq!(c["seconds"], 8100);
+        assert_eq!(c["reason"], "реклама");
+        assert_eq!(allowed(&json!({"role":"user","name":c["name"]})), false);
+        assert_eq!(allowed(&json!({"role":"muter","name":c["name"]})), true);
+        assert!(cmd(".ban@AnotherBot 123456 30d").is_null());
+        assert_eq!(cmd(".ban @target 35000d")["invalidDuration"], true);
+    }
+
+    #[test]
+    fn access_is_by_command_not_a_single_staff_flag() {
+        for (role, name, expected) in [
+            ("owner", "pin", true),
+            ("admin", "delwarn", true),
+            ("moderator", "delwarn", false),
+            ("moderator", "ban", true),
+            ("muter", "ban", false),
+            ("muter", "mute", true),
+            ("manager", "logdel", true),
+            ("cleaner", "settings", false),
+            ("user", "geturl", true),
+            ("user", "fileid", true),
+            ("free", "warn", false),
+            ("user", "info", false),
+            ("user", "unknown", false),
+        ] {
+            assert_eq!(
+                allowed(&json!({ "name": name, "role": role })),
+                expected,
+                "{role} {name}"
+            );
+        }
+    }
+}
