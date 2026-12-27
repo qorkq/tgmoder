@@ -308,3 +308,25 @@ async fn magic_uses_the_sticker_senders_permissions() -> Result<()> {
     assert!(f.app.config(-1001)?["magic"]["sticker1"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn service_switches_and_edits_apply_only_to_matching_messages() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "t:-1001:deletePins").await?;
+    f.click(10, 10, "t:-1001:deleteEdited").await?;
+    for (key, id) in [("new_chat_title", 41), ("pinned_message", 42)] {
+        f.app.update(&json!({"message":{"chat":chat_info(-1001),"sender_chat":chat_info(-1001),"message_id":id,(key):"test"}}),100).await?;
+    }
+    for id in [10, 11] {
+        f.app.update(&json!({"edited_message":{"chat":chat_info(-1001),"from":{"id":id},"message_id":id,"text":"/ban 42"}}),100).await?;
+    }
+    assert!(f.requests("banChatMember").is_empty());
+    assert_eq!(
+        f.requests("deleteMessage"),
+        vec![
+            json!({"chat_id":-1001,"message_id":42}),
+            json!({"chat_id":-1001,"message_id":11})
+        ]
+    );
+    Ok(())
+}

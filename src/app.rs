@@ -394,9 +394,12 @@ impl Context<'_> {
             self.store
                 .record(chat, self.message, num(&self.config["floodWindow"]))?
         };
-        let hit = self
-            .decision(false, edited, count, duplicate, discussion)
-            .await?;
+        let hit = if edited && self.config["deleteEdited"] == true {
+            json!({"delete":true,"action":"delete","reason":"Редактирование сообщения"})
+        } else {
+            self.decision(false, edited, count, duplicate, discussion)
+                .await?
+        };
         if hit.is_null() {
             return Ok(false);
         }

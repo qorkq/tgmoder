@@ -1,7 +1,7 @@
 //! Admin panels may live in the group or a private chat. A callback is only
 //! a navigation hint. We re-fetch the user's current rights on every mutation.
 use crate::{
-    app::{App, admin, num, render, text},
+    app::{App, admin, num, present, render, text},
     templates,
 };
 
@@ -62,6 +62,22 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use tgmoderator::{commands, settings};
 
+fn view(chat: &Value, config: &Value, page: &str) -> Value {
+    let id = num(&chat["id"]);
+    crate::cleanup::render(id, config, page)
+        .unwrap_or_else(|| settings::settings(chat, config, page))
+}
+
+fn edit_page<'a>(field: &str, page: &'a str) -> &'a str {
+    match field.split('.').next().unwrap_or_default() {
+        "deleteCommands" => "delete_commands",
+        "silent" if page == "warnings" => "delete_silent",
+        "deleteService" => "delete_service",
+        "keepMessages" => "delete_auto",
+        _ => page,
+    }
+}
+
 fn pending(chat: i64, user: i64) -> String {
     format!("edit:{chat}:{user}")
 }
@@ -83,24 +99,33 @@ pub fn intro(id: i64) -> Value {
 }
 
 impl App {
-    async fn panel_chat(&self, group: i64, user: i64) -> Result<Value> {
+    pub(crate) async fn panel_chat(&self, group: i64, user: i64) -> Result<Value> {
         ensure!(
-            group < 0 && admin(&self.role(group, user).await?),
+            group < 0 && user > 0,
             "Настройки доступны только администраторам этой группы."
         );
         let live = self
             .api
             .call("getChatMember", json!({"chat_id":group,"user_id":user}))
             .await?;
-        if self.config(group)?["requireChangeInfo"] == true && live["status"] == "administrator" {
-            ensure!(
-                live["can_change_info"] == true,
+        ensure!(
+            present(&live) && live["user"]["id"] == user,
+            "Участник больше не состоит в группе."
+        );
+        match text(&live["status"]) {
+            "creator" => {}
+            "administrator" => ensure!(
+                self.config(group)?["requireChangeInfo"] != true || live["can_change_info"] == true,
                 "Настройки может менять администратор с правом изменения профиля группы."
-            );
+            ),
+            _ => ensure!(
+                self.store.member(group, user)?["role"] == "cofounder",
+                "Настройки доступны только администраторам этой группы."
+            ),
         }
         let chat = self.api.call("getChat", json!({"chat_id":group})).await?;
         ensure!(
-            matches!(text(&chat["type"]), "group" | "supergroup"),
+            chat["id"] == group && matches!(text(&chat["type"]), "group" | "supergroup"),
             "Выберите группу для управления."
         );
         Ok(chat)
@@ -109,10 +134,7 @@ impl App {
     pub async fn private_panel(&self, user: i64, group: i64) -> Result<()> {
         let chat = self.panel_chat(group, user).await?;
         self.api
-            .send(
-                user,
-                settings::settings(&chat, &self.config(group)?, "main"),
-            )
+            .send(user, view(&chat, &self.config(group)?, "main"))
             .await?;
         Ok(())
     }
@@ -190,13 +212,11 @@ impl App {
         }
         self.store.save(group, &config, now)?;
         self.store.remove(&key)?;
-        self.api
-            .send(id, settings::settings(&chat, &config, &page))
-            .await?;
+        self.api.send(id, view(&chat, &config, &page)).await?;
         Ok(true)
     }
 
-    async fn edit(&self, msg: &Value, mut payload: Value) -> Result<()> {
+    pub(crate) async fn edit(&self, msg: &Value, mut payload: Value) -> Result<()> {
         payload["chat_id"] = msg["chat"]["id"].clone();
         payload["message_id"] = msg["message_id"].clone();
         self.api.call("editMessageText", payload).await?;
@@ -213,6 +233,9 @@ impl App {
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
         );
+        if data.starts_with("clean:") {
+            return self.cleanup_callback(q, now).await;
+        }
         if data.starts_with("report:") {
             return self.resolve_report(q, now).await;
         }
@@ -277,7 +300,7 @@ impl App {
                 let payload = if key == "choose" {
                     choose(group, &self.bot)
                 } else {
-                    settings::settings(&chat, &config, key)
+                    view(&chat, &config, key)
                 };
                 self.edit(m, payload).await?;
             }
@@ -286,7 +309,7 @@ impl App {
                     settings::change(&config, key, None).map_err(anyhow::Error::msg)?;
                 self.store.save(group, &next, now)?;
                 self.store.remove(&state)?;
-                self.edit(m, settings::settings(&chat, &next, &page))
+                self.edit(m, view(&chat, &next, edit_page(key, &page)))
                     .await?;
             }
             "v" => {

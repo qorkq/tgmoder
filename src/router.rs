@@ -7,28 +7,7 @@ use serde_json::{Value, json};
 use tgmoderator::{bindings, commands, settings};
 
 fn is_service(m: &Value) -> bool {
-    [
-        "new_chat_members",
-        "left_chat_member",
-        "group_chat_created",
-        "supergroup_chat_created",
-        "new_chat_title",
-        "new_chat_photo",
-        "delete_chat_photo",
-        "pinned_message",
-        "video_chat_started",
-        "video_chat_ended",
-        "forum_topic_created",
-        "forum_topic_edited",
-        "forum_topic_closed",
-        "forum_topic_reopened",
-        "message_auto_delete_timer_changed",
-        "migrate_from_chat_id",
-        "migrate_to_chat_id",
-        "boost_added",
-    ]
-    .iter()
-    .any(|key| !m[*key].is_null())
+    crate::cleanup::remove_service(m, &json!({"deleteService":true}))
 }
 fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
     let file = m["sticker"]["file_unique_id"]
@@ -154,7 +133,7 @@ impl App {
         let user = &m["from"];
         let uid = num(&user["id"]);
         let by_channel = m["sender_chat"].is_object();
-        if id == 0 || (edited && id > 0) || m["sender_chat"]["id"] == id {
+        if id == 0 || (edited && id > 0) {
             return Ok(());
         }
         if id < 0 && is_service(m) {
@@ -164,7 +143,7 @@ impl App {
             if let Some(left) = m.get("left_chat_member") {
                 self.membership(chat, left, user, false, now).await?;
             }
-            if self.store.config(id)?["deleteService"] == true {
+            if crate::cleanup::remove_service(m, &self.config(id)?) {
                 self.api
                     .call(
                         "deleteMessage",
@@ -172,6 +151,9 @@ impl App {
                     )
                     .await?;
             }
+            return Ok(());
+        }
+        if m["sender_chat"]["id"] == id {
             return Ok(());
         }
         if (!by_channel && (uid == 0 || user["is_bot"] == true))
@@ -187,6 +169,9 @@ impl App {
             return Ok(());
         }
         let config = self.config(id)?;
+        if id < 0 && !edited {
+            self.track_message(m, &config, now)?;
+        }
         let cmd = if by_channel || edited {
             Value::Null
         } else {

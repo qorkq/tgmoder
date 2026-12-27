@@ -39,6 +39,15 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS window_sender ON messages(chat, sender, at);
 CREATE INDEX IF NOT EXISTS window_time ON messages(at);
+CREATE TABLE IF NOT EXISTS deletion_queue (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat INTEGER NOT NULL, message_id INTEGER NOT NULL,
+    sent INTEGER NOT NULL, due INTEGER NOT NULL,
+    UNIQUE (chat, message_id)
+);
+CREATE INDEX IF NOT EXISTS deletion_history ON deletion_queue(chat, sent, message_id);
+CREATE INDEX IF NOT EXISTS deletion_expiry ON deletion_queue(sent);
+CREATE INDEX IF NOT EXISTS deletion_timer ON deletion_queue(due) WHERE due > 0;
 CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY, value TEXT NOT NULL, expires INTEGER NOT NULL
 );
@@ -297,12 +306,20 @@ impl Store {
         } else {
             now + seconds
         };
-        self.0.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)
+        let tx = self.write()?;
+        tx.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)
             VALUES (?1,?2,?3,?4,?5)
             ON CONFLICT(chat) DO UPDATE SET config=excluded.config, repeat_text=excluded.repeat_text,
                 period=excluded.period, next_send=CASE
                     WHEN excluded.repeat_text!=repeat_text OR excluded.period!=period THEN excluded.next_send
                     ELSE next_send END", params![chat,config.to_string(),text,seconds,next])?;
+        if config["deleteAfter"].as_i64().unwrap_or_default() == 0 {
+            tx.execute(
+                "UPDATE deletion_queue SET due=0 WHERE chat=?1 AND due>0",
+                [chat],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -399,12 +416,111 @@ impl Store {
     pub fn cleanup(&self, now: i64) -> Result<()> {
         let tx = self.write()?;
         tx.execute("DELETE FROM messages WHERE at<=?1-300", [now])?;
+        tx.execute("DELETE FROM deletion_queue WHERE sent<=?1-172800", [now])?;
         tx.execute("DELETE FROM arrivals WHERE at<=?1-60", [now])?;
         tx.execute(
             "DELETE FROM state WHERE expires>0 AND expires<=?1
             AND (substr(key,1,8)!='captcha:' OR expires<=?1-86400)",
             [now],
         )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+// The history for manual cleanup contains only identifiers and timestamps.
+// In particular, it is independent of the sender and duplicate detection data.
+impl Store {
+    pub fn track_deletion(&self, chat: i64, id: i64, sent: i64, due: i64) -> Result<()> {
+        self.0
+            .prepare_cached(
+                "INSERT INTO deletion_queue(chat, message_id, sent, due) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(chat,message_id) DO NOTHING",
+            )?
+            .execute([chat, id, sent, due])?;
+        Ok(())
+    }
+
+    // A preview stores constant-size bounds, even for a very large group. The
+    // sequence cutoff excludes updates arriving late with an older message date.
+    pub fn deletion_preview(&self, chat: i64, now: i64, limit: Option<i64>) -> Result<Value> {
+        Ok(self
+            .0
+            .query_row(
+                "SELECT COUNT(*) OVER (), MAX(seq) OVER (), sent, message_id FROM (
+                SELECT seq, sent, message_id FROM deletion_queue
+                 WHERE chat=?1 AND sent>?2-172800 AND sent<=?2
+                 ORDER BY sent DESC, message_id DESC LIMIT ?3
+             ) ORDER BY sent, message_id LIMIT 1",
+                [chat, now, limit.map_or(-1, |n| n.clamp(1, 100))],
+                |r| {
+                    Ok(json!({
+                        "count":r.get::<_,i64>(0)?, "cutoff":r.get::<_,i64>(1)?,
+                        "oldest":r.get::<_,i64>(2)?, "first":r.get::<_,i64>(3)?, "until":now
+                    }))
+                },
+            )
+            .optional()?
+            .unwrap_or(Value::Null))
+    }
+
+    pub fn deletion_batch(&self, chat: i64, now: i64, preview: &Value) -> Result<Vec<i64>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT message_id FROM deletion_queue WHERE chat=?1 AND sent>?2-172800
+             AND sent<=?6 AND seq<=?3 AND (sent,message_id)>=(?4,?5)
+             ORDER BY sent, message_id LIMIT 100",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                chat,
+                now,
+                preview["cutoff"].as_i64(),
+                preview["oldest"].as_i64(),
+                preview["first"].as_i64(),
+                preview["until"].as_i64()
+            ],
+            |r| r.get::<_, i64>(0),
+        )?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    // Consume the exact snapshot before contacting Telegram, so duplicated
+    // updates and simultaneous clicks cannot submit the same request twice.
+    pub fn consume_preview(&self, key: &str, state: &Value, now: i64) -> Result<bool> {
+        Ok(self.0.execute(
+            "DELETE FROM state WHERE key=?1 AND value=?2 AND expires>?3",
+            params![key, state.to_string(), now],
+        )? == 1)
+    }
+
+    pub fn due_deletions(&self, now: i64) -> Result<Vec<(i64, i64)>> {
+        self.0
+            .prepare_cached("DELETE FROM deletion_queue WHERE sent<=?1-172800")?
+            .execute([now])?;
+        let mut stmt = self.0.prepare_cached(
+            "SELECT chat, message_id FROM deletion_queue
+             WHERE due>0 AND due<=?1 ORDER BY due LIMIT 500",
+        )?;
+        let rows = stmt.query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn finish_deletions(&self, chat: i64, ids: &[i64], retry: Option<i64>) -> Result<()> {
+        let tx = self.write()?;
+        if let Some(at) = retry {
+            let mut stmt = tx.prepare_cached(
+                "UPDATE deletion_queue SET due=?3 WHERE chat=?1 AND message_id=?2",
+            )?;
+            for &id in ids {
+                stmt.execute([chat, id, at])?;
+            }
+        } else {
+            let mut stmt =
+                tx.prepare_cached("DELETE FROM deletion_queue WHERE chat=?1 AND message_id=?2")?;
+            for &id in ids {
+                stmt.execute([chat, id])?;
+            }
+        }
         tx.commit()?;
         Ok(())
     }

@@ -2,6 +2,7 @@ mod actions;
 mod admission;
 mod api;
 mod app;
+mod cleanup;
 mod menu;
 mod panel;
 mod reports;
@@ -30,6 +31,7 @@ const UPDATES: &[&str] = &[
 
 impl App {
     async fn sweep(&self, now: i64) -> Result<()> {
+        self.sweep_deletions(now).await?;
         for (key, challenge) in self.store.due("captcha:", now)? {
             let chat = &challenge["chat"];
             let config = self.config(num(&chat["id"]))?;
