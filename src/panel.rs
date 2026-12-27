@@ -215,6 +215,10 @@ impl App {
             group < 0 && user > 0,
             "Настройки доступны только администраторам этой группы."
         );
+        ensure!(
+            self.store.upgraded_to(group)?.is_none(),
+            "Откройте настройки новой супергруппы."
+        );
         let live = self
             .api
             .call("getChatMember", json!({"chat_id":group,"user_id":user}))
@@ -399,6 +403,10 @@ impl App {
         ensure!(
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
+        );
+        ensure!(
+            id > 0 || self.store.upgraded_to(id)?.is_none(),
+            "Откройте настройки новой супергруппы."
         );
         if data.starts_with("popup:") || data.starts_with("dismiss:") {
             return self.response_button(q, now).await;

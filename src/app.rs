@@ -138,6 +138,10 @@ impl App {
     }
 
     pub async fn role(&self, group: i64, id: i64) -> Result<String> {
+        ensure!(
+            self.store.upgraded_to(group)?.is_none(),
+            "Откройте настройки новой супергруппы."
+        );
         let live = self
             .api
             .call("getChatMember", json!({"chat_id":group,"user_id":id}))

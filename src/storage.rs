@@ -13,6 +13,8 @@ mod history;
 #[path = "list_storage.rs"]
 mod list_storage;
 pub use list_storage::ListEntry;
+#[path = "migration.rs"]
+mod migration;
 #[path = "named_grants.rs"]
 mod named_grants;
 #[path = "population.rs"]
@@ -40,6 +42,9 @@ CREATE TABLE IF NOT EXISTS members (
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS member_handles ON members(chat, username, changed DESC);
+CREATE TABLE IF NOT EXISTS group_upgrades (
+    old_chat INTEGER PRIMARY KEY, new_chat INTEGER NOT NULL UNIQUE
+);
 CREATE TABLE IF NOT EXISTS management_chats(
     actor INTEGER NOT NULL, chat INTEGER NOT NULL, PRIMARY KEY(actor,chat)
 );
@@ -407,6 +412,14 @@ impl Store {
 
     fn write_settings(tx: &Transaction<'_>, chat: i64, config: &Value) -> Result<()> {
         ensure!(config.is_object(), "Настройки должны быть объектом");
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM group_upgrades WHERE old_chat=?1)",
+                [chat],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "Откройте настройки новой супергруппы."
+        );
         // Preserve the original table layout when upgrading existing databases.
         // Each recurring publication now has its own persistent state entry.
         tx.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)

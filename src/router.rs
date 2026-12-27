@@ -98,6 +98,34 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
     cmd
 }
 
+fn upgrade_pair(m: &Value) -> Option<(i64, i64)> {
+    if [
+        "forward_origin",
+        "forward_date",
+        "guest_bot_caller_user",
+        "guest_bot_caller_chat",
+        "via_bot",
+        "text",
+        "caption",
+    ]
+    .iter()
+    .any(|key| !m[*key].is_null())
+        || m["is_automatic_forward"] == true
+    {
+        return None;
+    }
+    let id = m["chat"]["id"].as_i64()?;
+    match (
+        text(&m["chat"]["type"]),
+        m["migrate_from_chat_id"].as_i64(),
+        m["migrate_to_chat_id"].as_i64(),
+    ) {
+        ("group", None, Some(next)) => Some((id, next)),
+        ("supergroup", Some(previous), None) => Some((previous, id)),
+        _ => None,
+    }
+}
+
 impl App {
     fn is_bound_media(&self, m: &Value) -> bool {
         let media = m["sticker"]["file_unique_id"]
@@ -113,6 +141,27 @@ impl App {
     pub async fn update(&self, u: &Value, now: i64) -> Result<()> {
         self.store.expire_roles(now)?;
         self.store.expire_warnings(now)?;
+        if let Some((old, new)) = upgrade_pair(&u["message"]) {
+            if self.store.upgrade_group(old, new)? {
+                self.schedule_repeats(new, &self.config(new)?, now)?;
+            }
+            return Ok(());
+        }
+        let source = [
+            "message",
+            "edited_message",
+            "chat_member",
+            "my_chat_member",
+            "chat_join_request",
+        ]
+        .into_iter()
+        .find_map(|kind| u[kind]["chat"]["id"].as_i64());
+        if let Some(group) = source
+            && group < 0
+            && self.store.upgraded_to(group)?.is_some()
+        {
+            return Ok(());
+        }
         if let Some(q) = u.get("callback_query") {
             let response = self.callback(q, now).await;
             let (answer, alert) = match response {

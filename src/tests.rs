@@ -4829,3 +4829,68 @@ async fn list_code_grants_a_single_group_link_only_after_fresh_telegram_authoriz
     assert_eq!(db.editable_list(&id, 55, 111)?["count"], 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn both_telegram_upgrade_events_share_one_migration_and_one_schedule() -> Result<()> {
+    for old_first in [true, false] {
+        let f = Fixture::new()?;
+        let (old, new) = (-23, -1000000000023i64);
+        let cfg = json!({"rules":"Правила","repeatText":"Расписание","repeatEnabled1":true,
+            "repeatMode1":"messages","repeatInterval1":2,"deleteService":true});
+        let db = &f.app.store;
+        db.save(old, &cfg, 90)?;
+        db.observe(old, &json!({"id":42}), 90, "message")?;
+        f.app.schedule_repeats(old, &cfg, 90)?;
+        f.app.repeat_message(old, &cfg, 91)?;
+        let from =
+            json!({"message":{"chat":chat_info(new),"message_id":51,"migrate_from_chat_id":old}});
+        let to = json!({"message":{"chat":{"type":"group","id":old},"message_id":50,"migrate_to_chat_id":new}});
+        let pair = if old_first {
+            [&to, &from]
+        } else {
+            [&from, &to]
+        };
+        for u in pair.into_iter().cycle().take(4) {
+            f.app.update(u, 100).await?;
+        }
+        assert_eq!(db.config(new)?["rules"], "Правила");
+        assert_eq!(db.member(new, 42)?["count"], 1);
+        assert!(db.get("repeat:-23:1", 0)?.is_null());
+        assert_eq!(db.get(&format!("repeat:{new}:1"), 0)?["count"], 1);
+        f.click(10, 10, "t:-23:welcomeOn").await?;
+        f.message(old, 10, 53, "/ban 42").await?;
+        assert!(db.config(old)?.as_object().unwrap().is_empty());
+        assert!(f.requests("banChatMember").is_empty());
+        assert!(f.requests("deleteMessage").is_empty());
+        f.app.repeat_message(new, &f.app.config(new)?, 110)?;
+        f.app.sweep_repeats(111).await?;
+        let sent = f.requests("sendMessage");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["chat_id"], new);
+        assert_eq!(sent[0]["text"], "Расписание");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn text_replies_and_forwarded_messages_cannot_migrate_group_settings() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(-7, &json!({"rules":"Защищено"}), 90)?;
+    for item in [
+        json!({"text":"migrate_from_chat_id","migrate_from_chat_id":-7}),
+        json!({"reply_to_message":{"migrate_from_chat_id":-7}}),
+        json!({"forward_origin":{"type":"user"},"migrate_from_chat_id":-7}),
+        json!({"migrate_to_chat_id":-7}),
+        json!({"migrate_from_chat_id":-7,"migrate_to_chat_id":-8}),
+    ] {
+        let mut m = item;
+        m["chat"] = chat_info(-1001);
+        m["message_id"] = json!(20);
+        m["from"] = json!({"id":42});
+        f.app.update(&json!({"message":m}), 100).await?;
+    }
+    f.app.update(&json!({"edited_message":{"chat":chat_info(-1001),"message_id":1,"migrate_from_chat_id":-7}}),101).await?;
+    assert_eq!(f.app.store.config(-7)?["rules"], "Защищено");
+    assert!(f.app.store.upgraded_to(-7)?.is_none());
+    Ok(())
+}
