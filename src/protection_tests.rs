@@ -129,7 +129,7 @@ async fn captcha_cannot_disclose_protected_rules_in_the_combined_message() -> Re
         60,
         false,
     );
-    assert!(q.protected && q.body.contains("представьтесь"));
+    assert!(q.protected && q.body.contains("напишите пару слов о себе"));
     Ok(())
 }
 

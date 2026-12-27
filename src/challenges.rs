@@ -11,32 +11,26 @@ use serde_json::Value;
 use std::sync::LazyLock;
 
 pub const BUTTON_TEXT: &str =
-    "{MENTION}, нажмите кнопку ниже в течение {TIMER}, чтобы иметь возможность писать в группе👇🏻";
-pub const BUTTON_LABEL: &str = "👉🏻 Я не бот! 👈🏻";
-pub const QUIZ_TEXT: &str = "{MENTION}, нажмите на эмодзи с лошадью 👇🏻";
-pub const QUIZ_OPTIONS: [&str; 4] = ["🐴", "😀", "❤️", "💎"];
-pub const PRESENT_TEXT: &str =
-    "{MENTION}, представьтесь в течение {TIMER}. Напишите несколько слов о себе в этой группе 👇🏻";
+    "{MENTION}, подтвердите вход в группу, чтобы начать общение.\nВремя на проверку — {TIMER}.";
+pub const BUTTON_LABEL: &str = "Подтвердить вход";
+pub const PRESENT_TEXT: &str = "{MENTION}, напишите пару слов о себе прямо в чат. Подойдёт обычное сообщение без ссылок и упоминаний.\nУ вас {TIMER}.";
 pub const RULES_TEXT: &str =
-    "{MENTION}, прочитайте правила группы и примите их в течение {TIMER} 👇🏻";
+    "{MENTION}, прочитайте правила и выберите, принимаете ли вы их.\nВремя на ответ — {TIMER}.";
 pub const WEB_TEXT: &str =
-    "{MENTION}, пройдите проверку в течение {TIMER}, чтобы писать в группе 👇🏻";
+    "{MENTION}, откройте проверку по кнопке. После неё вернитесь в группу.\nУ вас {TIMER}.";
 
+// Keep units independent of the case required by the administrator's template.
 pub fn duration(seconds: i64) -> String {
-    match seconds {
-        15 | 30 => format!("{seconds} секунд"),
-        60 => "1 минуты".into(),
-        n if n % 60 == 0 => format!("{} минут", n / 60),
-        n => format!("{n} сек."),
+    let (minutes, rest) = (seconds / 60, seconds % 60);
+    match (minutes, rest) {
+        (0, n) => format!("{n} с"),
+        (n, 0) => format!("{n} мин"),
+        (m, s) => format!("{m} мин {s} с"),
     }
 }
 
 pub fn format_template(raw: &str, user: &Value, chat: &Value, timeout: i64) -> String {
     expand(raw, user, chat, timeout, true)
-}
-
-pub fn plain_template(raw: &str, user: &Value, chat: &Value, timeout: i64) -> String {
-    expand(raw, user, chat, timeout, false)
 }
 
 fn expand(raw: &str, user: &Value, chat: &Value, timeout: i64, html: bool) -> String {
@@ -80,20 +74,95 @@ pub fn value<'a>(cfg: &'a Value, key: &str, fallback: &'a str) -> &'a str {
         .unwrap_or(fallback)
 }
 
-pub fn quiz_options(config: &Value, guard: bool) -> Vec<String> {
-    let key = if guard {
-        "guardAnswers"
-    } else {
-        "captchaAnswers"
-    };
-    if let Some(list) = config[key].as_array().filter(|l| {
-        (2..=8).contains(&l.len())
-            && l.iter()
-                .all(|v| !text(v).trim().is_empty() && text(v).chars().count() <= 40)
-    }) {
-        return list.iter().map(|v| text(v).to_string()).collect();
+const SYMBOLS: [(&str, &str); 12] = [
+    ("🧭", "компас"),
+    ("🎒", "рюкзак"),
+    ("📷", "фотоаппарат"),
+    ("⛺️", "палатку"),
+    ("🚲", "велосипед"),
+    ("⛵️", "парусник"),
+    ("🎈", "воздушный шар"),
+    ("🎸", "гитару"),
+    ("🔑", "ключ"),
+    ("🌵", "кактус"),
+    ("🚁", "вертолёт"),
+    ("🍎", "яблоко"),
+];
+
+/// The first answer is correct until shuffled. A stored question or its
+/// answers take precedence over generated challenges, including old imports.
+pub struct Quiz {
+    pub prompt: String,
+    pub answers: Vec<String>,
+    pub generated: bool,
+}
+
+impl Quiz {
+    pub fn new(cfg: &Value, guard: bool) -> Self {
+        let (question_key, answers_key) = if guard {
+            ("guardQuestion", "guardAnswers")
+        } else {
+            ("captchaQuestion", "captchaAnswers")
+        };
+        let question = value(cfg, question_key, "");
+        let stored = cfg[answers_key].as_array().filter(|l| {
+            (2..=8).contains(&l.len())
+                && l.iter()
+                    .all(|v| !text(v).trim().is_empty() && text(v).chars().count() <= 40)
+        });
+        if question.is_empty() && stored.is_none() {
+            let mut symbols = SYMBOLS;
+            symbols.shuffle(&mut rand::rng());
+            let prompt = format!(
+                "{{MENTION}}, найдите {} среди значков.\nВремя на ответ — {{TIMER}}.",
+                symbols[0].1
+            );
+            let answers = symbols[..4]
+                .iter()
+                .map(|(icon, _)| icon.to_string())
+                .collect();
+            return Self {
+                prompt,
+                answers,
+                generated: true,
+            };
+        }
+        let answers = match stored {
+            Some(list) => list.iter().map(|v| text(v).to_owned()).collect(),
+            // These answers accompanied user-defined questions in older exports.
+            None => ["🐴", "😀", "❤️", "💎"].map(str::to_string).to_vec(),
+        };
+        Self {
+            prompt: question.to_owned(),
+            answers,
+            generated: false,
+        }
     }
-    QUIZ_OPTIONS.map(str::to_string).to_vec()
+
+    /// An imported answer set may have no question. Make it playable without
+    /// interpreting an answer such as "{NAME}" as an administrator template.
+    pub fn render(&self, user: &Value, chat: &Value, timeout: i64, html: bool) -> String {
+        let prompt = expand(&self.prompt, user, chat, timeout, html);
+        if !prompt.trim().is_empty() {
+            return prompt;
+        }
+        let lead = expand(
+            "{MENTION}, выберите кнопку с надписью",
+            user,
+            chat,
+            timeout,
+            html,
+        );
+        let target = if html {
+            escape(&self.answers[0])
+        } else {
+            self.answers[0].clone()
+        };
+        format!(
+            "{lead} «{target}».\nВремя на ответ — {}.",
+            duration(timeout)
+        )
+    }
 }
 
 pub fn shuffled(mut choices: Vec<String>) -> (Vec<String>, usize) {
@@ -141,7 +210,6 @@ pub fn question(
         let rendered = format_template(raw, user, chat, timeout);
         if rendered.trim().is_empty() {
             let fallback = match mode {
-                "quiz" => QUIZ_TEXT,
                 "rules" => RULES_TEXT,
                 "presentation" => PRESENT_TEXT,
                 "recaptcha" | "turnstile" | "hcaptcha" => WEB_TEXT,
@@ -158,7 +226,9 @@ pub fn question(
             let (png, options, correct) = crate::image_challenge::generate();
             image = Some(png);
             (
-                formatted("{MENTION}, выберите эмодзи, который соответствует картинке 👇🏻"),
+                formatted(
+                    "{MENTION}, какой значок совпадает с рисунком?\nВремя на ответ — {TIMER}.",
+                ),
                 options,
                 correct,
             )
@@ -166,29 +236,25 @@ pub fn question(
         "math" => {
             let (q, answers, correct) = arithmetic();
             (
-                formatted(&format!(
-                    "{{MENTION}}, решите пример в течение {{TIMER}} 👇🏻\n\n{q}"
-                )),
+                formatted(&format!("{{MENTION}}, выберите ответ за {{TIMER}}.\n\n{q}")),
                 answers,
                 correct,
             )
         }
         "quiz" => {
-            let (answers, correct) = shuffled(quiz_options(cfg, guard));
-            let key = if guard {
-                "guardQuestion"
-            } else {
-                "captchaQuestion"
-            };
-            (formatted(value(cfg, key, QUIZ_TEXT)), answers, correct)
+            let quiz = Quiz::new(cfg, guard);
+            protected = crate::rich_text::has_protection(&quiz.prompt);
+            let prompt = quiz.render(user, chat, timeout, true);
+            let (answers, correct) = shuffled(quiz.answers);
+            (prompt, answers, correct)
         }
         "rules" => {
             let body = formatted(value(cfg, "captchaRulesText", RULES_TEXT));
             (
                 body,
                 vec![
-                    value(cfg, "captchaRulesButton", "✅ Принимаю правила").into(),
-                    "❌ Отказываюсь".into(),
+                    value(cfg, "captchaRulesButton", "Принимаю правила").into(),
+                    "Не принимаю".into(),
                 ],
                 0,
             )
@@ -202,8 +268,8 @@ pub fn question(
             (formatted(value(cfg, "captchaWebText", WEB_TEXT)), vec![], 0)
         }
         "guard_button" => (
-            "Нажмите кнопку, чтобы подтвердить заявку.".into(),
-            vec!["✅ Подтвердить заявку".into()],
+            "Подтвердите, что хотите вступить в эту группу.".into(),
+            vec!["Подтверждаю заявку".into()],
             0,
         ),
         _ => (
@@ -260,13 +326,37 @@ mod tests {
                 false,
             );
             assert_eq!(q.choices[q.correct], "первый");
-            assert!(
-                q.body
-                    .contains("{TIMER}&lt;X&gt;</a> &lt;&amp;&gt; 3 минут")
-            );
+            assert!(q.body.contains("{TIMER}&lt;X&gt;</a> &lt;&amp;&gt; 3 мин"));
             let guard = question("quiz", &cfg, &Value::Null, &Value::Null, 180, true);
-            assert_eq!(guard.choices[guard.correct], "🐴");
+            let expected = SYMBOLS
+                .iter()
+                .find(|(icon, _)| guard.choices[guard.correct] == *icon)
+                .unwrap();
+            assert!(guard.body.contains(expected.1));
+            assert_eq!(
+                guard
+                    .choices
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                4
+            );
         }
+    }
+
+    #[test]
+    fn missing_quiz_prompts_do_not_expand_answer_text_or_confuse_the_two_checks() {
+        let input = json!({"captchaAnswers":["{NAME} & <>","не то"],
+                           "guardQuestion":"<protected>\nКакой ответ?","guardAnswers":["да","нет"]});
+        let user = json!({"id":4,"first_name":"Тест"});
+        let group = question("quiz", &input, &user, &Value::Null, 90, false);
+        assert_eq!(group.choices[group.correct], "{NAME} & <>");
+        assert!(group.body.contains("«{NAME} &amp; &lt;&gt;»"));
+        assert!(group.body.contains("1 мин 30 с"));
+        assert!(!group.protected);
+        let guard = question("quiz", &input, &user, &Value::Null, 90, true);
+        assert_eq!(guard.choices[guard.correct], "да");
+        assert!(guard.protected && !guard.body.contains("protected"));
     }
 
     #[test]

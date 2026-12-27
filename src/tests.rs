@@ -996,8 +996,8 @@ async fn group_button_uses_local_time_limit_and_only_the_newcomer_can_press_it()
     )?;
     f.join(-1001, 42, 33).await?;
     let notice = f.requests("sendMessage").pop().unwrap();
-    let data = callback_for(&notice, "👉🏻 Я не бот! 👈🏻");
-    assert!(text(&notice["text"]).contains("в течение 3 минут"));
+    let data = callback_for(&notice, "Подтвердить вход");
+    assert!(text(&notice["text"]).contains("Время на проверку — 3 мин"));
     f.click(-1001, 43, &data).await?;
     f.click(-1001, 42, &data).await?;
     assert_eq!(f.requests("restrictChatMember").len(), 2);
@@ -1045,12 +1045,11 @@ async fn rules_refusal_and_expiration_never_approve_a_pending_join() -> Result<(
         let q = &f.requests("sendMessage")[0];
         assert!(text(&q["text"]).contains("Без &lt;рекламы&gt;"));
         if refuse {
-            f.click(-1001, 42, &callback_for(q, "❌ Отказываюсь"))
-                .await?;
+            f.click(-1001, 42, &callback_for(q, "Не принимаю")).await?;
         }
         f.app.sweep(115).await?;
         f.app.sweep(116).await?;
-        f.click(-1001, 42, &callback_for(q, "✅ Принимаю правила"))
+        f.click(-1001, 42, &callback_for(q, "Принимаю правила"))
             .await?;
         assert_eq!(f.requests("banChatMember").len(), 1);
         assert_eq!(f.requests("restrictChatMember").len(), 1);
@@ -1075,7 +1074,7 @@ async fn automatic_approval_respects_the_group_captcha_before_admission() -> Res
     f.app.update(&json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"user_chat_id":42000}}),100).await?;
     assert!(f.requests("approveChatJoinRequest").is_empty());
     assert_eq!(f.app.store.get("captcha:-1001:42", 100)?["expires"], 340);
-    let data = callback_for(&f.requests("sendMessage")[0], "👉🏻 Я не бот! 👈🏻");
+    let data = callback_for(&f.requests("sendMessage")[0], "Подтвердить вход");
     f.click(42000, 42, &data).await?;
     assert_eq!(f.requests("approveChatJoinRequest").len(), 1);
     Ok(())
@@ -1086,7 +1085,7 @@ async fn captcha_settings_preview_and_timers_match_the_active_configuration() ->
     let f = Fixture::new()?;
     f.click(10, 10, "s:-1001:captcha").await?;
     let off = f.requests("editMessageText").pop().unwrap();
-    assert_eq!(callback_for(&off, "✅ Активировать"), "t:-1001:captcha.on");
+    assert_eq!(callback_for(&off, "Включить капчу"), "t:-1001:captcha.on");
     f.click(10, 10, "t:-1001:captcha.on").await?;
     f.click(10, 10, "s:-1001:cap_modes").await?;
     let modes = f.requests("editMessageText").pop().unwrap();
@@ -1095,7 +1094,7 @@ async fn captcha_settings_preview_and_timers_match_the_active_configuration() ->
         "primary"
     );
     assert_eq!(
-        callback_for(&modes, "6 Викторина"),
+        callback_for(&modes, "Викторина"),
         "t:-1001:captchaMode.quiz"
     );
     f.click(10, 10, "t:-1001:captchaMode.quiz").await?;
@@ -1122,6 +1121,45 @@ async fn captcha_settings_preview_and_timers_match_the_active_configuration() ->
     assert_eq!(cfg["guardCaptcha"], false);
     assert!(f.requests("restrictChatMember").is_empty());
     assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_quiz_can_be_prepared_validated_and_reset_before_enabling_captcha() -> Result<()> {
+    for guard in [false, true] {
+        let f = Fixture::new()?;
+        let (prefix, page) = if guard {
+            ("guard", "guard_edit")
+        } else {
+            ("captcha", "cap_edit")
+        };
+        let question = format!("{prefix}Question");
+        let answers = format!("{prefix}Answers");
+        f.click(10, 10, &format!("t:-1001:{prefix}Mode.quiz"))
+            .await?;
+        f.click(10, 10, &format!("s:-1001:{page}")).await?;
+        let latest = || f.requests("editMessageText").pop().unwrap();
+        let data = callback_for(&latest(), "✏️ Задать вопрос и ответы");
+        assert_eq!(data, format!("e:-1001:{prefix}Quiz"));
+        f.click(10, 10, &data).await?;
+        f.message(10, 10, 2, "Сколько минут в часе?\n60\n25\n50")
+            .await?;
+        let saved = f.app.config(-1001)?;
+        assert_eq!(saved[&question], "Сколько минут в часе?");
+        assert_eq!(saved[&answers], json!(["60", "25", "50"]));
+        assert_eq!(saved["captcha"], false);
+        assert_eq!(saved["botGuard"], false);
+        f.click(10, 10, &data).await?;
+        f.message(10, 10, 3, "Вот другой вопрос\nДА\nда").await?;
+        assert_eq!(f.app.config(-1001)?[&question], saved[&question]);
+        assert_eq!(f.app.config(-1001)?[&answers], saved[&answers]);
+        f.message(10, 10, 4, "-").await?;
+        let reset = f.app.config(-1001)?;
+        assert!(reset[&question].is_null() && reset[&answers].is_null());
+        assert_eq!(reset["captcha"], false);
+        assert_eq!(reset["botGuard"], false);
+        assert!(f.requests("restrictChatMember").is_empty());
+    }
     Ok(())
 }
 
@@ -4140,7 +4178,7 @@ async fn guard_trial_shows_rules_then_image_with_a_shared_deadline() -> Result<(
     assert!(messages.iter().any(|m| m["text"] == "Без рекламы."));
     assert_eq!(state["mode"], "rules");
     assert_eq!(state["expires"], 340);
-    let data = callback_for(rules, "✅ Принимаю правила");
+    let data = callback_for(rules, "Принимаю правила");
     f.app.update(&json!({"callback_query":{"from":{"id":10},"data":data,"id":"second","message":{"from":{"id":999},"chat":chat_info(10),"message_id":88}}}),125).await?;
     let s = f.app.store.get("trial:10", 125)?;
     assert_eq!(s["mode"], "images");
@@ -5345,7 +5383,7 @@ async fn approval_can_greet_after_the_challenge_and_falls_back_on_private_delive
         f.app.update(&request, 100).await?;
         let sent = f.requests("sendMessage");
         assert_eq!(sent.len(), 1);
-        let data = callback_for(&sent[0], "👉🏻 Я не бот! 👈🏻");
+        let data = callback_for(&sent[0], "Подтвердить вход");
         f.click(42000, 42, &data).await?;
         assert_eq!(f.requests("approveChatJoinRequest").len(), 1);
         f.join(-1001, 42, 2).await?;
@@ -6090,8 +6128,8 @@ impl Fixture {
 #[tokio::test]
 async fn successful_refused_and_expired_captchas_update_a_single_journal_entry() -> Result<()> {
     for (answer, expected) in [
-        ("✅ Принимаю правила", "✅ Капча пройдена"),
-        ("❌ Отказываюсь", "неверный ответ или отказ"),
+        ("Принимаю правила", "✅ Капча пройдена"),
+        ("Не принимаю", "неверный ответ или отказ"),
         ("", "время истекло"),
     ] {
         let mut f = Fixture::new()?;
@@ -6121,7 +6159,7 @@ async fn successful_refused_and_expired_captchas_update_a_single_journal_entry()
         if answer.is_empty() {
             assert!(body.contains("15 с."));
         }
-        if answer != "✅ Принимаю правила" {
+        if answer != "Принимаю правила" {
             assert!(body.contains("Участник заблокирован."));
         }
     }
@@ -6167,7 +6205,7 @@ async fn captcha_log_never_switches_destination_or_follows_a_new_owner() -> Resu
             _ => {}
         }
         f.app.store.save(-1001, &cfg, 100)?;
-        f.click(-1001, 42, &callback_for(&prompt, "✅ Принимаю правила"))
+        f.click(-1001, 42, &callback_for(&prompt, "Принимаю правила"))
             .await?;
         let posts = f.events_in("sendMessage", -1009);
         assert_eq!(
@@ -6371,7 +6409,7 @@ async fn passing_captcha_applies_the_newcomer_permissions_without_an_unlocked_ga
     f.join(-1001, 42, 3).await?;
     let question = f.events_in("sendMessage", -1001).pop().unwrap();
     assert_eq!(f.requests("restrictChatMember").len(), 1);
-    f.click(-1001, 42, &callback_for(&question, "👉🏻 Я не бот! 👈🏻"))
+    f.click(-1001, 42, &callback_for(&question, "Подтвердить вход"))
         .await?;
     let updates = f.requests("restrictChatMember");
     assert_eq!(updates.len(), 2);
@@ -6774,7 +6812,7 @@ async fn invite_context_and_captcha_outcome_share_one_log_post_in_all_update_ord
             f.app.update(&rich, 100).await?;
         }
         let prompt = f.events_in("sendMessage", -1001).pop().unwrap();
-        f.click(-1001, 42, &callback_for(&prompt, "✅ Принимаю правила"))
+        f.click(-1001, 42, &callback_for(&prompt, "Принимаю правила"))
             .await?;
         if order == "rich-last" {
             f.app.update(&rich, 101).await?;

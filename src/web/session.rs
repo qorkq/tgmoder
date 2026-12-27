@@ -217,19 +217,15 @@ impl Context<'_> {
                 (q, c, i, None)
             }
             "quiz" => {
-                let (c, i) = challenges::shuffled(challenges::quiz_options(cfg, true));
-                let q = challenges::plain_template(
-                    challenges::value(cfg, "guardQuestion", challenges::QUIZ_TEXT),
-                    self.user,
-                    self.chat,
-                    timeout,
-                );
+                let quiz = challenges::Quiz::new(cfg, true);
+                let q = quiz.render(self.user, self.chat, timeout, false);
+                let (c, i) = challenges::shuffled(quiz.answers);
                 (q, c, i, None)
             }
             "images" => {
                 let (bytes, c, i) = crate::image_challenge::generate();
                 (
-                    "Выберите эмодзи, который соответствует картинке".to_owned(),
+                    "Какой значок совпадает с рисунком?".to_owned(),
                     c,
                     i,
                     Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes))),
