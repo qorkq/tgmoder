@@ -132,7 +132,7 @@ pub fn help(page: &str) -> Value {
 👮🏻 /unban снимает блокировку.
 👮🏻 /unmute возвращает право писать.
 
-👮🏻 /info показывает данные участника.
+👮🏻 /info открывает карточку с ролями, предупреждениями и разрешениями.
 👮🏻 /infopvt отправляет те же данные в личном чате.
 ◻️ /staff показывает команду группы.
 ◻️ /rules и /link показывают правила и ссылку группы.
@@ -161,10 +161,10 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
             "<b>Дополнительные команды</b>
 
 <b>Управление предупреждениями</b>
-👮🏻 /warn добавляет предупреждение.
+👮🏻 /warn добавляет предупреждение. Пример со сроком — <code>/warn 42 1д флуд</code>.
 👮🏻 /unwarn снимает одно предупреждение.
-👮🏻 /warns показывает предупреждения.
-🕵🏻 /delwarn удаляет сообщение и предупреждает автора.
+👮🏻 /warns показывает счётчик с кнопками −1, +1 и сброса.
+🕵🏻 /delwarn, /delmute, /delban и /delkick удаляют сообщение после наказания автора.
 
 🛃 /del удаляет сообщение, на которое вы ответили.
 🛃 /logdel сохраняет копию в канале событий перед удалением.
@@ -182,7 +182,7 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
 /warn adds a warning.
 /unwarn removes one warning.
 /warns shows warnings.
-/delwarn deletes a message and warns its author.
+/delwarn, /delmute, /delban and /delkick delete a message after taking action against its author.
 /del deletes the message you replied to.
 /logdel archives a copy in the log channel before deleting.
 /me sends your member and group details privately.
