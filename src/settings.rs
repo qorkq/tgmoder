@@ -1316,6 +1316,17 @@ impl Kind {
     }
 }
 
+pub fn comment_ready(config: &Value) -> bool {
+    config["commentText"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty())
+        || config["attachments"]["commentText"].is_object()
+        || config["formatting"]["commentText"]["article"].is_object()
+        || config["buttons"]["commentText"]
+            .as_array()
+            .is_some_and(|b| !b.is_empty())
+}
+
 pub fn defaults() -> Value {
     Value::Object(
         FIELDS

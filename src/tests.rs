@@ -8513,3 +8513,68 @@ async fn only_current_owners_see_groups_in_the_owner_filter_and_pro_never_change
     assert_eq!(before, f.app.config(-1001)?);
     Ok(())
 }
+
+#[tokio::test]
+async fn discussion_albums_get_one_comment_per_group_and_all_parts_are_reply_targets() -> Result<()>
+{
+    let f = Fixture::new()?;
+    let post = |g: i64, mid: i64| {
+        json!({"message":{"chat":chat_info(g), "message_id":mid,
+        "is_automatic_forward":true, "media_group_id":"shared", "sender_chat":{"id":-1111,"type":"channel"},
+        "photo":[{"file_unique_id":format!("pic{mid}")}]}})
+    };
+    let config = json!({"discussionOnly":true,"commentOn":true,"commentText":"Читайте правила",
+        "buttons":{"commentText":[[{"text":"Правила","url":"https://example.org"}]]},
+        "attachments":{"commentText":{"type":"photo","file_id":"test_pic"}},"discussionAction":"unpin"});
+    for group in [-1001, -1002] {
+        f.app.store.save(group, &config, 99)?;
+        for mid in [21, 22, 23, 21] {
+            f.app.update(&post(group, mid), 100).await?;
+        }
+        let replies = f.events_in("sendPhoto", group);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["reply_parameters"]["message_id"], 21);
+        assert_eq!(replies[0]["caption"], "Читайте правила");
+        assert_eq!(
+            replies[0]["reply_markup"]["inline_keyboard"][0][0]["text"],
+            "Правила"
+        );
+        assert_eq!(f.events_in("unpinChatMessage", group).len(), 1);
+        f.app
+            .update(
+                &json!({"message":{"chat":chat_info(group),"message_id":29,"from":{"id":42},
+            "message_thread_id":23,"text":"вопрос","date":101}}),
+                101,
+            )
+            .await?;
+        assert!(f.events_in("deleteMessage", group).is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_discussion_albums_removes_every_part_exactly_once_and_suppresses_comments()
+-> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"commentOn":true, "commentText":"Ответ", "discussionAction":"delete"}),
+        99,
+    )?;
+    for mid in [40, 41, 40, 42] {
+        f.app.update(&json!({"message":{"chat":chat_info(-1001),"message_id":mid,"is_automatic_forward":true,
+            "media_group_id":"album","sender_chat":{"id":-1111,"type":"channel"}}}),100).await?;
+    }
+    assert_eq!(
+        f.requests("deleteMessage")
+            .iter()
+            .map(|m| app::num(&m["message_id"]))
+            .collect::<Vec<_>>(),
+        [40, 41, 42]
+    );
+    assert!(f.requests("sendMessage").is_empty());
+    f.click(10, 10, "s:-1001:comment").await?;
+    let page = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&page["text"]).contains("на паузе"));
+    Ok(())
+}

@@ -138,14 +138,25 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             )
         }
         "comment" => {
-            let status = if config["commentOn"] == true {
-                "Вкл ✅"
+            let status = if config["commentOn"] != true {
+                "выключен"
+            } else if config["discussionAction"] == "delete" {
+                "на паузе"
+            } else if !super::comment_ready(config) {
+                "нет сообщения"
             } else {
-                "Выкл ❌"
+                "включён"
+            };
+            let hint = if config["discussionAction"] == "delete" {
+                "Сейчас бот удаляет публикации в группе. Чтобы оставлять комментарии, вернитесь на шаг назад и отключите удаление."
+            } else if !super::comment_ready(config) {
+                "Добавьте текст, вложение или кнопки. Например, можно напомнить о правилах обсуждения."
+            } else {
+                "Перед включением проверьте сообщение в редакторе."
             };
             screen(
                 &format!(
-                    "<b>Первый комментарий</b> · {status}\n\nПод каждой новой записью связанного канала я оставлю сообщение. Например, можно напомнить о правилах обсуждения."
+                    "<b>Первый комментарий</b> · {status}\n\nЯ отвечу на каждую новую публикацию связанного канала. К альбому оставлю один комментарий.\n\n{hint}"
                 ),
                 vec![
                     vec![

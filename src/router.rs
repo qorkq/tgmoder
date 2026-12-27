@@ -317,31 +317,37 @@ impl App {
             return Ok(());
         }
         let key = format!("post:{id}:{mid}");
-        if self.store.get(&key, now)? == true {
+        let seen = self.store.get(&key, now)?;
+        if seen == true || seen == "deleted" {
             return Ok(());
         }
         let config = self.config(id)?;
         let target = json!({"chat_id":id,"message_id":mid});
-        match text(&config["discussionAction"]) {
-            "delete" => {
-                self.api.call("deleteMessage", target).await?;
+        if config["discussionAction"] == "delete" {
+            // Telegram forwards an album as several messages. Each must be
+            // deleted individually, even when only one post was published.
+            self.api.call("deleteMessage", target).await?;
+            self.store.put(&key, &json!("deleted"), now + 172800)?;
+            return Ok(());
+        }
+        // Every item can appear as a reply target. Remember each one for
+        // comment-only groups, but comment and unpin once per album.
+        self.store.put(&key, &json!(true), 0)?;
+        if let Some(album) = m["media_group_id"].as_str().filter(|s| !s.is_empty()) {
+            let album_key = format!("post-album:{id}:{album}");
+            if !self.store.get(&album_key, now)?.is_null() {
                 return Ok(());
             }
-            "unpin" => {
-                if let Err(e) = self.api.call("unpinChatMessage", target).await {
-                    eprintln!("Не удалось открепить публикацию: {e}");
-                }
-            }
-            _ => {}
+            // Reserve before the first API call to avoid duplicate replies
+            // when an update is replayed after an uncertain network result.
+            self.store.put(&album_key, &json!(mid), now + 172800)?;
         }
-        self.store.put(&key, &json!(true), 0)?;
-        if config["commentOn"] == true
-            && (!text(&config["commentText"]).trim().is_empty()
-                || config["attachments"]["commentText"].is_object()
-                || config["buttons"]["commentText"]
-                    .as_array()
-                    .is_some_and(|b| !b.is_empty()))
+        if config["discussionAction"] == "unpin"
+            && let Err(e) = self.api.call("unpinChatMessage", target).await
         {
+            eprintln!("Не удалось открепить публикацию: {e}");
+        }
+        if config["commentOn"] == true && settings::comment_ready(&config) {
             crate::templates::send(
                 &self.api,
                 id,
