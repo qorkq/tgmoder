@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod admission_state;
 #[path = "history.rs"]
 mod history;
+#[path = "population.rs"]
+mod population;
 #[path = "restore_storage.rs"]
 mod restore_storage;
 #[path = "role_storage.rs"]
@@ -57,6 +59,11 @@ CREATE TABLE IF NOT EXISTS activity (
     joins INTEGER NOT NULL, leaves INTEGER NOT NULL,
     PRIMARY KEY (chat, day)
 );
+CREATE TABLE IF NOT EXISTS population (
+    chat INTEGER NOT NULL, day INTEGER NOT NULL, at INTEGER NOT NULL,
+    members INTEGER NOT NULL, PRIMARY KEY(chat,day)
+);
+CREATE INDEX IF NOT EXISTS population_date ON population(day);
 CREATE TABLE IF NOT EXISTS arrivals (chat INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS arrival_time ON arrivals(chat, at);
 CREATE TABLE IF NOT EXISTS settings (
@@ -441,12 +448,16 @@ impl Store {
         tx.execute("DELETE FROM deletion_queue WHERE sent<=?1-172800", [now])?;
         tx.execute("DELETE FROM arrivals WHERE at<=?1-60", [now])?;
         tx.execute(
+            "DELETE FROM population WHERE day<=?1-30",
+            [now.div_euclid(86400)],
+        )?;
+        tx.execute(
             "DELETE FROM member_days WHERE day<=?1-30",
             [now.div_euclid(86400)],
         )?;
         tx.execute(
             "DELETE FROM state WHERE expires>0 AND expires<=?1
-            AND substr(key,1,7)!='repeat:' AND substr(key,1,9)!='sanction:' AND substr(key,1,10)!='multi-run:' AND substr(key,1,14)!='multisend-job:'
+            AND substr(key,1,11)!='population:' AND substr(key,1,7)!='repeat:' AND substr(key,1,9)!='sanction:' AND substr(key,1,10)!='multi-run:' AND substr(key,1,14)!='multisend-job:'
             AND (substr(key,1,6)!='react:' OR expires<=?1-86400) AND ((substr(key,1,8)!='captcha:' AND substr(key,1,10)!='users-job:') OR expires<=?1-86400)",
             [now],
         )?;

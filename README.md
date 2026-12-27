@@ -118,7 +118,9 @@ systemctl --user status tgmoder.service
 | Предупреждения и удаление | `/warn`, `/warns`, `/unwarn`, `/delwarn`, `/delmute`, `/delban`, `/delkick`, `/del`, `/logdel` |
 | Роли и сведения об участнике | `/role 123456789 moderator`, `/list roles`, `/info`, `/infopvt`, `/reload` |
 | Публикации и закрепы | `/send`, `/pin`, `/editpin`, `/unpin`, `/delpin`, `/repin`, `/pinned` |
-| Активность | `/list`, `/inactives 30`, `/graphic`, `/trend` |
+| Активность | `/list`, `/inactives 30`, `/graphic 14`, `/trend` |
+
+`/graphic 7`, `/graphic 14` и `/graphic 30` строят график за выбранный период. После первого запроса статистики бот в течение 30 дней раз в сутки сверяет численность группы с Telegram. Пропущенные замеры оставляют разрывы на графике. Пока есть только один замер, линия показывает накопленный прирост по вступлениям и выходам, которые видел бот. `/trend` выводит текстовую сводку. День начинается в полночь по UTC. Для графиков на Linux нужен шрифт DejaVu Sans (пакет `fonts-dejavu-core`), без шрифта бот отправит текстовую версию.
 
 ## Стикеры и GIF
 

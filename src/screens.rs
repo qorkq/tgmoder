@@ -242,7 +242,7 @@ Send /start in a private chat first to receive private replies."
 
 🕵🏻 /list отправляет в личку список участников и число их сообщений.
 🕵🏻 <code>/list roles</code> показывает особые роли.
-🕵🏻 /graphic показывает график вступлений.
+🕵🏻 /graphic показывает численность группы, вступления и выходы за 7, 14 или 30 дней. Пример — /graphic 7.
 🕵🏻 /trend показывает динамику группы.
 
 В статистику попадают события, которые получил бот.",
@@ -263,7 +263,7 @@ Send /start in a private chat first to receive private replies."
 
 /list lists observed users and message counts.
 <code>/list roles</code> lists special roles.
-/graphic charts joins.
+/graphic charts membership, joins and departures over 7, 14 or 30 days. Try /graphic 7.
 /trend shows group growth.
 
 Statistics start when the bot joins."

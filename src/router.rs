@@ -132,6 +132,7 @@ impl App {
                     self.store.remember_group(id, num(&event["from"]["id"]))?;
                 } else {
                     self.store.forget_group(id, None)?;
+                    self.store.remove(&format!("population:{id}"))?;
                 }
             }
             if id < 0

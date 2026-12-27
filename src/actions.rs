@@ -208,7 +208,7 @@ fn render_inactives(chat: &Value, members: &[Value], now: i64, days: i64, page: 
     json!({"text":output,"reply_markup":{"inline_keyboard":rows}})
 }
 
-fn report(events: &[Value], now: i64, chart: bool) -> String {
+pub(crate) fn report(events: &[Value], now: i64, chart: Option<usize>) -> String {
     let history: Vec<_> = (0..30)
         .filter_map(|n| {
             let date = DateTime::from_timestamp(now - n * DAY, 0)?;
@@ -220,16 +220,16 @@ fn report(events: &[Value], now: i64, chart: bool) -> String {
             Some((date, num(&event["joins"]), num(&event["leaves"])))
         })
         .collect();
-    if chart {
+    if let Some(days) = chart {
         let peak = history
             .iter()
-            .take(14)
+            .take(days)
             .map(|d| d.1)
             .max()
             .unwrap_or(0)
             .max(1) as u64;
-        let mut output = "📊 Вступления за 14 дней · UTC\n<pre>".to_owned();
-        for (date, joins, _) in history.iter().take(14).rev() {
+        let mut output = format!("📊 Вступления за {days} дней · UTC\n<pre>");
+        for (date, joins, _) in history.iter().take(days).rev() {
             let len = (12 * (*joins).max(0) as u64).div_ceil(peak) as usize;
             let _ = writeln!(
                 output,
@@ -791,14 +791,7 @@ impl Context<'_> {
                 self.action_reply(&link).await?;
             }
             "trend" | "graphic" => {
-                let chart = name == "graphic";
-                let body = report(&self.store.trend(group, self.now)?, self.now, chart);
-                let extra = if chart {
-                    json!({"parse_mode":"HTML"})
-                } else {
-                    json!({})
-                };
-                self.send(&body, extra).await?;
+                self.membership_stats(name == "graphic", args).await?;
             }
             "inactives" => {
                 let days = if args.is_empty() {
@@ -1036,10 +1029,10 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-12-27T01:00:00Z")
             .unwrap()
             .timestamp();
-        let output = report(&events, now, false);
+        let output = report(&events, now, None);
         assert!(output.contains("Сегодня — вошли 5, вышли 1, прирост +4"));
         assert!(output.contains("За 30 дн. — вошли 7, вышли 5, прирост +2"));
-        let graph = report(&events, now, true);
+        let graph = report(&events, now, Some(14));
         assert!(graph.contains("27.12 ████████████ 5"));
         assert!(graph.contains("26.12  0"));
     }

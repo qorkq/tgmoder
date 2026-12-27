@@ -17,6 +17,7 @@ mod image_challenge;
 mod local_models;
 mod media_scan;
 mod member_cards;
+mod membership_chart;
 mod mentions;
 mod menu;
 mod moderation;
@@ -32,6 +33,7 @@ mod reports;
 mod rich_text;
 mod rosters;
 mod router;
+mod statistics;
 mod telegram_admin;
 mod templates;
 #[cfg(test)]
@@ -88,6 +90,7 @@ impl App {
             }
         }
         self.sweep_repeats(now).await?;
+        self.sample_groups(now).await?;
         Ok(())
     }
 

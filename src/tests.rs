@@ -3066,3 +3066,63 @@ async fn evidence_needs_consent_and_the_channel_must_still_be_private_when_copyi
     assert!(ix("copyMessage") < ix("deleteMessage"));
     Ok(())
 }
+
+#[tokio::test]
+async fn charts_are_sent_to_the_requesting_topic_and_track_only_their_own_group() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        Ok(if method == "getChatMemberCount" {
+            json!(103)
+        } else {
+            v
+        })
+    }));
+    f.message(-1001, 10, 1, "/graphic 9").await?;
+    assert!(text(&f.requests("sendMessage")[0]["text"]).contains("7, 14 или 30"));
+    assert!(f.requests("getChatMemberCount").is_empty());
+    f.app.update(&json!({"message":{"chat":chat_info(-1001),"from":{"id":10,"first_name":"T"},
+        "message_id":2,"text":"/graphic 7","is_topic_message":true,"message_thread_id":76,"date":100}}),100).await?;
+    let photos = f.requests("sendPhoto");
+    if let Some(photo) = photos.last() {
+        assert_eq!(photo["message_thread_id"], 76);
+        assert!(text(&photo["caption"]).contains("103"));
+        assert_eq!(photo["chat_id"], -1001);
+    } else {
+        assert!(
+            text(&f.requests("sendMessage").last().unwrap()["text"])
+                .contains("Вступления за 7 дней")
+        );
+    }
+    assert_eq!(f.app.store.population(-1001, 100)?, [(0, 103)]);
+    assert!(f.app.store.population(-1002, 100)?.is_empty());
+    f.app.store.cleanup(87000)?;
+    f.app.sample_groups(87000).await?;
+    assert_eq!(f.app.store.population(-1001, 87000)?, [(0, 103), (1, 103)]);
+    f.app.sample_groups(87100).await?;
+    assert_eq!(f.requests("getChatMemberCount").len(), 2);
+    f.app.update(&json!({"my_chat_member":{"chat":chat_info(-1001),"new_chat_member":{"status":"kicked"}}}),87100).await?;
+    f.app.sample_groups(180000).await?;
+    assert_eq!(f.requests("getChatMemberCount").len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unavailable_counts_are_retried_without_inventing_zeroes() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.put(
+        "population:-1001",
+        &json!({"group":-1001,"until":8888}),
+        100,
+    )?;
+    f.app.sample_groups(100).await?;
+    f.app.sample_groups(200).await?;
+    assert_eq!(f.requests("getChatMemberCount").len(), 1);
+    assert!(f.app.store.population(-1001, 200)?.is_empty());
+    f.app.sample_groups(3700).await?;
+    assert_eq!(f.requests("getChatMemberCount").len(), 2);
+    f.app.sample_groups(8888).await?;
+    assert!(f.app.store.due("population:", 9000)?.is_empty());
+    Ok(())
+}
