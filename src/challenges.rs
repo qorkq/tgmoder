@@ -107,6 +107,7 @@ pub fn arithmetic() -> (String, Vec<String>, usize) {
 }
 
 pub struct Question {
+    pub image: Option<Vec<u8>>,
     pub body: String,
     pub choices: Vec<String>,
     pub correct: usize,
@@ -121,7 +122,17 @@ pub fn question(
     guard: bool,
 ) -> Question {
     let formatted = |raw: &str| format_template(raw, user, chat, timeout);
+    let mut image = None;
     let (body, choices, correct) = match mode {
+        "images" => {
+            let (png, options, correct) = crate::image_challenge::generate();
+            image = Some(png);
+            (
+                formatted("{MENTION}, выберите эмодзи, который соответствует картинке 👇🏻"),
+                options,
+                correct,
+            )
+        }
         "math" => {
             let (q, answers, correct) = arithmetic();
             (
@@ -172,6 +183,7 @@ pub fn question(
         ),
     };
     Question {
+        image,
         body: format!("<b>{body}</b>"),
         choices,
         correct,

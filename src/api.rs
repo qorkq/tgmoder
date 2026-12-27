@@ -51,6 +51,43 @@ impl Api {
             .send()
             .await
             .map_err(|e| e.without_url())?;
+        Self::result(method, response).await
+    }
+
+    pub async fn photo(&self, mut payload: Value, bytes: Vec<u8>) -> Result<Value> {
+        payload["caption"] = payload["text"].take();
+        payload.as_object_mut().unwrap().remove("text");
+        payload
+            .as_object_mut()
+            .unwrap()
+            .remove("link_preview_options");
+        #[cfg(test)]
+        if let Some(mock) = &self.mock {
+            return mock("sendPhoto", &payload);
+        }
+        let mut form = reqwest::multipart::Form::new();
+        for (key, value) in payload.as_object().unwrap() {
+            let encoded = value
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| value.to_string());
+            form = form.text(key.clone(), encoded);
+        }
+        let part = reqwest::multipart::Part::bytes(bytes)
+            .file_name("task.png")
+            .mime_str("image/png")?;
+        let response = self
+            .client
+            .post(format!("{}/sendPhoto", self.base))
+            .timeout(Duration::from_secs(15))
+            .multipart(form.part("photo", part))
+            .send()
+            .await
+            .map_err(|e| e.without_url())?;
+        Self::result("sendPhoto", response).await
+    }
+
+    async fn result(method: &str, response: reqwest::Response) -> Result<Value> {
         let mut v: Value = response.json().await.map_err(|e| e.without_url())?;
         if v["ok"] != true {
             let code = v["error_code"].as_i64().unwrap_or_default();

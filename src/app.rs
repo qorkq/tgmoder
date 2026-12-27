@@ -250,6 +250,23 @@ impl Context<'_> {
         Ok(engine::evaluate(&input))
     }
 
+    pub(crate) async fn request_profile_ok(&self) -> Result<bool> {
+        if self.config["checkJoin"] == false {
+            return Ok(true);
+        }
+        let hit = self.decision(true, false, 0, false, false).await?;
+        if hit.is_null() || hit["action"] == "delete" {
+            return Ok(true);
+        }
+        self.log(&format!(
+            "Заявка участника {} не прошла проверку · {}",
+            self.actor(),
+            text(&hit["reason"])
+        ))
+        .await;
+        Ok(false)
+    }
+
     pub async fn check_profile(&self) -> Result<bool> {
         let hit = self.decision(true, false, 0, false, false).await?;
         if hit.is_null() || hit["action"] == "delete" {

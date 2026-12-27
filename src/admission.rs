@@ -286,11 +286,16 @@ impl Context<'_> {
             // at the warning limit. issue_challenge checks the live status before
             // sending the question and never replaces an existing restriction.
             if !verified && cfg["captcha"] == true {
-                return self.issue_challenge(chat, true, false, false).await;
+                return self.issue_challenge(chat, true, false, false, None).await;
             }
             if moderated && self.admission_member(uid).await?["status"] != "member" {
                 return Ok(());
             }
+        }
+        let greeted = self.admission_key("guard-greeted");
+        if verified && self.store.get(&greeted, self.now)? == true {
+            self.store.remove(&greeted)?;
+            return Ok(());
         }
         self.welcome_member().await
     }
@@ -303,6 +308,7 @@ impl Context<'_> {
         self.cancel_challenge().await?;
         self.store.remove(&self.admission_key("verified"))?;
         self.store.remove(&self.admission_key("joinmsg"))?;
+        self.store.remove(&self.admission_key("guard-greeted"))?;
         let key = self.admission_key("recentJoin");
         let quick = self.store.get(&key, self.now)? == true;
         self.store.remove(&key)?;
@@ -344,6 +350,24 @@ impl Context<'_> {
         Ok(())
     }
 
+    pub(crate) async fn guard_welcome(&self, target: i64) -> Result<()> {
+        if self.config["welcomeOn"] == true
+            && self.config["botGuard"] == true
+            && crate::admission_menu::private_welcome(self.config)
+            && !(self.config["welcomeOnce"] == true
+                && self.store.get(&self.admission_key("welcomed"), self.now)? == true)
+        {
+            self.member_notice(target, "welcome", "👋 Добро пожаловать в {group}, {name}!")
+                .await?;
+            self.store.put(
+                &self.admission_key("guard-greeted"),
+                &json!(true),
+                self.now + 300,
+            )?;
+        }
+        Ok(())
+    }
+
     pub async fn request(&self, request: &Value) -> Result<()> {
         if let Some(query) = request["query_id"].as_str() {
             self.api
@@ -362,13 +386,15 @@ impl Context<'_> {
         match mode {
             Request::Queue => Ok(()),
             Request::Decline => self.resolve_request(false).await,
-            Request::Approve => self.resolve_request(true).await,
+            Request::Approve => self.resolve_request(self.request_profile_ok().await?).await,
             Request::Challenge { math, manual } => {
                 let target = request["user_chat_id"]
                     .as_i64()
                     .context("У заявки нет личного чата")?;
                 if self.config["botGuard"] == true {
-                    if self.config["guardWelcome"] == true {
+                    if self.config["guardWelcome"] == true
+                        && self.config["guardWelcomeLocation"].is_null()
+                    {
                         self.admission_template(
                             target,
                             "welcome",
@@ -385,7 +411,7 @@ impl Context<'_> {
                         .await?;
                     }
                 }
-                self.issue_challenge(target, math, true, manual).await
+                self.issue_challenge(target, math, true, manual, None).await
             }
         }
     }
@@ -396,6 +422,7 @@ impl Context<'_> {
         math: bool,
         request: bool,
         manual: bool,
+        after_rules: Option<i64>,
     ) -> Result<()> {
         let chat = id(self.chat);
         let uid = id(self.user);
@@ -404,7 +431,10 @@ impl Context<'_> {
             return Ok(());
         }
         let guard = request && self.config["botGuard"] == true;
-        let mode = if guard && self.config["guardCaptcha"] == true {
+        let rules_first = guard && self.config["guardRules"] == true && after_rules.is_none();
+        let mode = if rules_first {
+            "rules"
+        } else if guard && self.config["guardCaptcha"] == true {
             label(self.config, "guardMode", "math")
         } else if guard && self.config["guardRules"] == true {
             "rules"
@@ -426,6 +456,11 @@ impl Context<'_> {
             .as_i64()
             .unwrap_or(180)
             .clamp(15, max_time);
+        let timeout = if let Some(until) = after_rules {
+            (until - self.now).clamp(1, timeout)
+        } else {
+            timeout
+        };
         let nonce = format!("{:016x}", rand::random::<u64>());
         let question =
             challenges::question(mode, self.config, self.user, self.chat, timeout, guard);
@@ -473,7 +508,11 @@ impl Context<'_> {
                 ));
             }
         }
-        let message = self.api.call("sendMessage", payload).await?;
+        let message = if let Some(png) = question.image {
+            self.api.photo(payload, png).await?
+        } else {
+            self.api.call("sendMessage", payload).await?
+        };
         let mid = message["message_id"]
             .as_i64()
             .context("Telegram не вернул ID капчи")?;
@@ -481,12 +520,15 @@ impl Context<'_> {
         // Use the time Telegram actually posted the question. An until_date
         // less than 30 seconds in the future would create a permanent mute.
         let deadline = message["date"].as_i64().unwrap_or(self.now).max(self.now) + timeout;
+        let deadline = after_rules.map_or(deadline, |end| deadline.min(end));
         let until = deadline + 90;
         let target = message["chat"]["id"].as_i64().unwrap_or(target);
         let state = json!({
             "chat":self.chat,"user":self.user,"nonce":nonce,"target":target,"message_id":mid,
             "correct":correct,"n":choices.len(),"until":until,"expires":deadline,"manual":manual,
             "request":request,"mode":mode,"extra":extra,"guard":guard,
+            "thenCaptcha":rules_first && self.config["guardCaptcha"]==true,
+            "guardPenalty":self.config["guardPenalty"],
             "deleteService":self.config["captchaDeleteService"]==true,
             "action":label(self.config,"captchaAction","mute"),
             "seconds":self.config["captchaDuration"].as_i64().or_else(||self.config["duration"].as_i64()).unwrap_or(3600)
@@ -520,6 +562,19 @@ impl Context<'_> {
         if challenge["request"] == true {
             if challenge["manual"] != true && self.config["approval"] != "manual" {
                 self.resolve_request(false).await?;
+                if challenge["guard"] == true
+                    && challenge["guardPenalty"] == "ban"
+                    && let Err(e) = self
+                        .punish(
+                            self.actor(),
+                            "ban",
+                            0,
+                            "Не пройдена проверка перед вступлением",
+                        )
+                        .await
+                {
+                    eprintln!("Заявка отклонена, заблокировать участника не удалось: {e}");
+                }
             }
             self.log(&format!("Проверка заявки не пройдена · {}", self.actor()))
                 .await;
@@ -645,11 +700,34 @@ impl Context<'_> {
                 self.resolve_request(false).await?;
                 return Ok("Вступление закрыто.".into());
             }
+            if state["thenCaptcha"] == true
+                && self.config["botGuard"] == true
+                && self.config["guardCaptcha"] == true
+            {
+                let ctx = Context {
+                    chat: &state["chat"],
+                    user: &state["user"],
+                    ..*self
+                };
+                ctx.issue_challenge(
+                    state["target"].as_i64().unwrap_or_default(),
+                    true,
+                    true,
+                    state["manual"] == true,
+                    state["expires"].as_i64(),
+                )
+                .await?;
+                return Ok("Правила приняты. Осталось пройти капчу.".into());
+            }
             let manual = state["manual"] == true
                 || matches!(
                     mode,
                     Request::Queue | Request::Challenge { manual: true, .. }
                 );
+            if !manual && !self.request_profile_ok().await? {
+                self.resolve_request(false).await?;
+                return Ok("Заявка отклонена по правилам группы.".into());
+            }
             let key = self.admission_key("verified");
             self.store.put(
                 &key,
@@ -663,6 +741,19 @@ impl Context<'_> {
                 ))
                 .await;
                 return Ok("Проверка пройдена. Заявка ожидает решения администратора.".into());
+            }
+            if state["guard"] == true && self.config["guardWelcomeLocation"].is_string() {
+                let ctx = Context {
+                    chat: &state["chat"],
+                    user: &state["user"],
+                    ..*self
+                };
+                if let Err(e) = ctx
+                    .guard_welcome(state["target"].as_i64().unwrap_or_default())
+                    .await
+                {
+                    eprintln!("Не удалось отправить приветствие в личный чат: {e}");
+                }
             }
             if let Err(e) = self.resolve_request(true).await {
                 self.store.remove(&key)?;
@@ -1175,6 +1266,73 @@ mod tests {
             .await?;
         assert_eq!(count(&calls, "approveChatJoinRequest"), 0);
         assert_eq!(count(&calls, "declineChatJoinRequest"), 1);
+        Ok(())
+    }
+    #[tokio::test]
+    async fn guard_requires_both_rules_and_the_image_without_resetting_the_clock() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001,"title":"Test"});
+        let user = json!({"id":42,"first_name":"Имя"});
+        let cfg = json!({"botGuard":true,"guardRules":true,"guardCaptcha":true,"guardMode":"images",
+            "guardWelcomeLocation":"private","welcomeOn":true,"welcome":"Привет, {name}!","rules":"Текст правил","captchaTime":180});
+        let empty = json!({});
+        let ctx = app.context(&chat, &user, &empty, &cfg, "user", 100);
+        ctx.request(&json!({"user_chat_id":42000})).await?;
+        let rules = app.store.get(KEY, 100)?;
+        assert_eq!(rules["mode"], "rules");
+        assert_eq!(rules["thenCaptcha"], true);
+        let (accept, m) = answer(&rules);
+        let reply = app.context(&chat, &user, &m, &cfg, "user", 125);
+        reply.captcha_answer(&accept).await?;
+        reply.captcha_answer(&accept).await?;
+        let task = app.store.get(KEY, 125)?;
+        assert_eq!(task["expires"], rules["expires"]);
+        assert_eq!(task["mode"], "images");
+        assert_ne!(task["nonce"], rules["nonce"]);
+        assert_eq!(count(&calls, "sendPhoto"), 1);
+        assert_eq!(count(&calls, "approveChatJoinRequest"), 0);
+        let (choice, photo) = answer(&task);
+        app.context(&chat, &user, &photo, &cfg, "user", 130)
+            .captcha_answer(&choice)
+            .await?;
+        assert_eq!(count(&calls, "approveChatJoinRequest"), 1);
+        app.context(&chat, &user, &empty, &cfg, "user", 131)
+            .joined(&user)
+            .await?;
+        let rows = calls.borrow();
+        let welcomes = rows
+            .iter()
+            .filter(|(_, body)| body["text"] == "Привет, Имя!")
+            .collect::<Vec<_>>();
+        assert_eq!(welcomes.len(), 1);
+        assert_eq!(welcomes[0].1["chat_id"], 42000);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rejecting_rules_declines_before_the_optional_ban_and_does_not_issue_a_quiz()
+    -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001});
+        let user = json!({"id":42,"first_name":"Тест"});
+        let cfg = json!({"botGuard":true,"guardRules":true,"guardCaptcha":true,"guardMode":"quiz","guardPenalty":"ban","rules":"Текст"});
+        let ctx = app.context(&chat, &user, &Value::Null, &cfg, "user", 100);
+        ctx.request(&json!({"user_chat_id":42000})).await?;
+        let state = app.store.get(KEY, 100)?;
+        let (_, m) = answer(&state);
+        let refused = callback(-1001, 42, state["nonce"].as_str().unwrap(), 1);
+        app.context(&chat, &user, &m, &cfg, "user", 125)
+            .captcha_answer(&refused)
+            .await?;
+        assert!(app.store.get(KEY, 0)?.is_null());
+        let rows = calls.borrow();
+        assert!(
+            rows.iter()
+                .position(|(k, _)| k == "declineChatJoinRequest")
+                .unwrap()
+                < rows.iter().position(|(k, _)| k == "banChatMember").unwrap()
+        );
+        assert!(!rows.iter().any(|(k, _)| k == "approveChatJoinRequest"));
         Ok(())
     }
 }
