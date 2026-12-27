@@ -674,6 +674,7 @@ fn media_kinds(msg: &Value, mut emit: impl FnMut(&'static str)) {
 #[derive(Default)]
 struct Decision<'a> {
     weight: u8,
+    kind: &'static str,
     rule: &'static str,
     action: &'a str,
     reason: &'static str,
@@ -710,7 +711,11 @@ impl<'a> Decision<'a> {
         if active(cfg, "media") || cfg["mediaRules"].is_object() {
             media_kinds(msg, |kind| {
                 let (action, delete) = content_rule(cfg, "media", kind);
+                let previous = self.weight;
                 self.add("media", action, "Запрещённый тип медиа", delete);
+                if self.weight > previous {
+                    self.kind = kind;
+                }
             });
         }
         if active(cfg, "alphabet") || cfg["alphabetRules"].is_object() {
@@ -726,7 +731,11 @@ impl<'a> Decision<'a> {
                 }
                 scripts.push(name);
                 let (action, delete) = content_rule(cfg, "alphabet", name);
+                let previous = self.weight;
                 self.add("alphabet", action, "Запрещённый алфавит", delete);
+                if self.weight > previous {
+                    self.kind = name;
+                }
             }
         }
     }
@@ -777,11 +786,9 @@ pub fn evaluate(input: &Value) -> Value {
     if rule.is_empty() {
         return Value::Null;
     }
-    let seconds = config["duration"]
-        .as_u64()
-        .filter(|v| *v == 0 || (60..=31_536_000).contains(v))
-        .unwrap_or(3600);
-    json!({ "rule":rule, "action":action, "reason":reason, "seconds":seconds, "delete":delete })
+    let mut hit = json!({"rule":rule,"action":action,"reason":reason,"delete":delete});
+    crate::settings::penalties::apply(config, &mut hit, best.kind);
+    hit
 }
 
 #[cfg(test)]

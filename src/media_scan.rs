@@ -197,7 +197,7 @@ impl Scan {
         }
         let hit = engine::evaluate(
             &json!({"message":{},"config":{"porn":cfg["porn"],"duration":cfg["duration"],
-            "keepMessages":cfg["keepMessages"]},"nsfw":true}),
+            "keepMessages":cfg["keepMessages"],"penalties":cfg["penalties"],"autoWarnDuration":cfg["autoWarnDuration"],"silent":cfg["silent"]},"nsfw":true}),
         );
         if hit["rule"] == "porn" {
             ctx.apply_filter(&hit, Some((&self.key, &self.state)))

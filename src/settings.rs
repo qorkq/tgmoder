@@ -4,6 +4,8 @@
 mod content_panels;
 #[path = "extra_panels.rs"]
 mod extra_panels;
+#[path = "penalties.rs"]
+pub(crate) mod penalties;
 #[path = "report_panels.rs"]
 mod report_panels;
 #[path = "screens.rs"]
@@ -1159,6 +1161,9 @@ fn parse_bindings(text: &str, magic: bool) -> Option<Value> {
 }
 
 pub fn prompt(key: &str, config: &Value) -> Option<String> {
+    if let Some(request) = penalties::prompt(key, config) {
+        return Some(request);
+    }
     if let Some(request) = crate::bindings::prompt(key) {
         return Some(request);
     }
@@ -1189,6 +1194,9 @@ fn removes_flood(config: &Value) -> bool {
 }
 
 pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    if key.starts_with("period:") {
+        return penalties::change(config, key, value);
+    }
     if let Some(result) = crate::bindings::change(config, key, value) {
         return result;
     }
@@ -1715,13 +1723,17 @@ pub fn settings(chat: &Value, config: &Value, page: &str) -> Value {
         .map(escape)
         .unwrap_or_else(|| chat_id.to_string());
     let group = format!("<b>{}</b>: {title}", lang.pick("Группа", "Group"));
-    Menu {
+    if let Some(view) = penalties::render(chat_id, config, page) {
+        return view;
+    }
+    let base = Menu {
         chat_id,
         group,
         lang,
         config,
     }
-    .render(page)
+    .render(page);
+    penalties::decorate(base, chat_id, config, page)
 }
 
 #[cfg(test)]

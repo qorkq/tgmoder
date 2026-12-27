@@ -1868,3 +1868,33 @@ async fn invalid_or_expired_mass_commands_have_no_side_effects() -> Result<()> {
     assert!(f.requests("restrictChatMember").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn per_rule_warning_expiry_reason_and_silence_reach_real_updates() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"links":"warn","autoWarnDuration":600,"flood":"off"}),
+        99,
+    )?;
+    for (op, value) in [("warn", "2ч"), ("reason", "Ссылка <вне списка>")] {
+        f.click(10, 10, &format!("e:-1001:period:links:{op}"))
+            .await?;
+        f.message(10, 10, 1, value).await?;
+    }
+    f.message(-1001, 11, 7, "https://example.org").await?;
+    let list = f.app.store.warning_list(-1001, 11)?;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["expires"], 7300);
+    assert_eq!(list[0]["reason"], "Ссылка <вне списка>");
+    let sent = f.requests("sendMessage");
+    assert!(text(&sent.last().unwrap()["text"]).contains("Ссылка &lt;вне списка&gt;"));
+    f.click(10, 10, "t:-1001:period:links:silent").await?;
+    let count = f.requests("sendMessage").len();
+    f.message(-1001, 12, 8, "https://example.org").await?;
+    assert_eq!(f.requests("sendMessage").len(), count);
+    assert_eq!(f.app.store.warning_list(-1001, 12)?.len(), 1);
+    assert_eq!(f.app.store.expire_warnings(7299)?, 0);
+    assert_eq!(f.app.store.expire_warnings(7300)?, 2);
+    Ok(())
+}

@@ -291,15 +291,11 @@ impl Context<'_> {
             .punish(
                 self.actor(),
                 text(&hit["action"]),
-                if hit["action"] == "warn" {
-                    num(&self.config["autoWarnDuration"])
-                } else {
-                    num(&hit["seconds"])
-                },
+                num(&hit["seconds"]),
                 text(&hit["reason"]),
             )
             .await?;
-        if self.config["silent"] != true {
+        if hit["silent"] != true {
             self.send_notice(result, true).await?;
         }
         Ok(())

@@ -105,6 +105,33 @@ fn mark(b: Value, on: bool) -> Value {
     if on { styled(b, "success") } else { b }
 }
 
+pub(super) fn penalty_info(rule: &str, kind: &str, l: Lang) -> Option<(String, String)> {
+    if rule == "alphabet" {
+        let (_, icon, ru, en) = ALPHABETS
+            .iter()
+            .copied()
+            .chain([HEBREW])
+            .find(|a| a.0 == kind)?;
+        return Some((
+            format!("{icon} {}", l.pick(ru, en)),
+            format!("alphabet:{kind}"),
+        ));
+    }
+    if rule == "media" {
+        for (page, items) in MEDIA {
+            if let Some((_, icon, ru, en)) = items
+                .iter()
+                .copied()
+                .chain((*page == "media").then_some(VENUE))
+                .find(|m| m.0 == kind)
+            {
+                return Some((format!("{icon} {}", l.pick(ru, en)), page.to_string()));
+            }
+        }
+    }
+    None
+}
+
 fn status(lang: Lang, action: &str, delete: bool, alphabet: bool) -> String {
     let (_, emoji, ru, en) = ACTIONS
         .iter()
@@ -238,7 +265,7 @@ fn media(chat: i64, config: &Value, current: &str, items: &[Item]) -> Value {
             status(lang, action, delete, false)
         );
         let mut row = vec![styled(
-            button(icon, format!("s:{chat}:{current}")),
+            button(icon, format!("s:{chat}:penalty:media:{key}")),
             "primary",
         )];
         for &(command, emoji, _, _) in ACTIONS {
@@ -271,7 +298,7 @@ fn media(chat: i64, config: &Value, current: &str, items: &[Item]) -> Value {
     );
     rows.push(vec![
         button(lang.pick("🔙 Назад", "🔙 Back"), format!("s:{chat}:main")),
-        button("🔇🕒🚷", format!("e:{chat}:duration")),
+        button("🔇🕒🚷", format!("s:{chat}:penalty:media")),
     ]);
     screen(text.trim_end(), rows)
 }
