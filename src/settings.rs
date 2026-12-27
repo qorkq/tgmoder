@@ -148,6 +148,15 @@ pub const REPLY_TIMERS: &[&str] = &[
     "manualNoticeAfter",
 ];
 
+pub fn suggested_timer(key: &str) -> Option<i64> {
+    match key {
+        "welcomeNoticeAfter" | "goodbyeNoticeAfter" | "rulesNoticeAfter" => Some(600),
+        "customNoticeAfter" | "autoNoticeAfter" => Some(120),
+        "manualNoticeAfter" => Some(300),
+        _ => None,
+    }
+}
+
 pub const TIMER_KINDS: &[(&str, &str, &str)] = &[
     ("text", "Текст", "Text"),
     ("photo", "Фото", "Photos"),
@@ -1563,9 +1572,32 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         {
             json!(n.parse::<i64>().unwrap())
         }
+        (None, Some(n), Number { .. }) if n.starts_with("switch") => {
+            let default = suggested_timer(id).ok_or(BAD)?;
+            let previous = n
+                .strip_prefix("switch")
+                .and_then(|v| v.parse::<i64>().ok())
+                .ok_or(BAD)?;
+            let hidden = (id == "manualNoticeAfter" && config["manualSilent"] == true)
+                || (id == "autoNoticeAfter" && config["silent"] == true);
+            if hidden || previous != config[id].as_i64().unwrap_or_default() {
+                return Err(Lang(config["lang"] == "en")
+                    .pick(
+                        "Настройки изменились. Откройте таймеры заново.",
+                        "Settings changed. Reopen reply timers.",
+                    )
+                    .to_owned());
+            }
+            let mut result = config.clone();
+            result[id] = json!(if previous > 0 { 0 } else { default });
+            return Ok((result, "delete_notices".into()));
+        }
         (None, Some(n), Number { .. })
             if REPLY_TIMERS.contains(&id)
-                && matches!(n, "0" | "5" | "15" | "30" | "60" | "300" | "3600") =>
+                && matches!(
+                    n,
+                    "0" | "5" | "15" | "30" | "60" | "120" | "300" | "600" | "1800" | "3600"
+                ) =>
         {
             json!(n.parse::<i64>().unwrap())
         }

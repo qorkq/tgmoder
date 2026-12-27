@@ -313,3 +313,35 @@ async fn all_six_timers_support_short_delays_and_keep_penalty_visibility_separat
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn reply_timer_shortcuts_are_independent_and_stale_buttons_cannot_reenable_notices()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let menu = |cfg: &Value| {
+        crate::cleanup::render(G, cfg, "delete_notices").unwrap()["reply_markup"]["inline_keyboard"]
+            .clone()
+    };
+    let rows = menu(&f.app.config(G)?);
+    for (i, key) in settings::REPLY_TIMERS.iter().enumerate() {
+        let delay = [600, 600, 600, 120, 120, 300][i];
+        let enable = text(&rows[i][1]["callback_data"]);
+        f.click(10, 10, enable).await?;
+        let cfg = f.app.config(G)?;
+        assert_eq!(cfg[*key], delay);
+        let disable = menu(&cfg)[i][1]["callback_data"].clone();
+        assert!(settings::change(&cfg, enable.strip_prefix("t:-1001:").unwrap(), None).is_err());
+        f.click(10, 10, text(&disable)).await?;
+        assert_eq!(f.app.config(G)?[*key], 0);
+    }
+    let hidden = json!({"manualSilent":true,"silent":true});
+    for i in [4, 5] {
+        assert!(text(&menu(&hidden)[i][1]["callback_data"]).starts_with("s:"));
+        let old = text(&rows[i][1]["callback_data"])
+            .strip_prefix("t:-1001:")
+            .unwrap();
+        assert!(settings::change(&hidden, old, None).is_err());
+    }
+    assert!(settings::change(&hidden, "warnDuration.switch0", None).is_err());
+    Ok(())
+}

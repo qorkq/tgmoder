@@ -3,7 +3,7 @@
 use super::{TTL, button, screen, tr};
 use crate::app::{Context, num};
 use serde_json::Value;
-use tgmoderator::settings::human_duration;
+use tgmoderator::settings::{human_duration, suggested_timer};
 
 struct Timer {
     key: &'static str,
@@ -83,15 +83,24 @@ pub(super) fn panel(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
     if matches!(page, "delete_silent" | "delete_notices") {
         let body = tr(
             en,
-            "🕗 <b>Таймеры ответов бота</b>\n\nВыберите, сколько времени каждый ответ будет виден в группе. Например, приветствие можно убрать через минуту, а правила оставить.\n\nЛичные сообщения, проверки при входе и журнал событий сохранятся.",
-            "🕗 <b>Bot reply timers</b>\n\nChoose how long each kind of reply stays in the group. For example, remove welcome messages after a minute and leave the rules in place.\n\nPrivate messages, join challenges and event logs are unaffected.",
+            "🕗 <b>Таймеры ответов бота</b>\n\nНажмите на название, чтобы задать свой срок. Кнопка справа включает таймер на указанное время или отключает его, если он уже работает.\n\nЛичные сообщения, проверки при входе и журнал событий сохранятся.",
+            "🕗 <b>Bot reply timers</b>\n\nTap a name to set a custom delay. The button on the right starts the timer with the suggested delay or turns off an active timer.\n\nPrivate messages, join challenges and event logs are unaffected.",
         );
         for timer in TIMERS {
             let label = tr(en, timer.ru, timer.en);
-            rows.push(vec![go(
-                &format!("{label} · {}", timer.status(cfg, en)),
-                timer.page,
-            )]);
+            let key = timer.key;
+            let seconds = num(&cfg[key]);
+            let quick = if timer.hidden(cfg) {
+                go(tr(en, "🔕 Скрыты", "🔕 Hidden"), timer.page)
+            } else {
+                let caption = if seconds > 0 {
+                    format!("✅ {}", timer.status(cfg, en))
+                } else {
+                    format!("＋ {}", human_duration(suggested_timer(key)?, en))
+                };
+                button(&caption, format!("t:{chat}:{key}.switch{seconds}"))
+            };
+            rows.push(vec![go(label, timer.page), quick]);
         }
         rows.push(back("delete"));
         return Some(screen(body, rows));
@@ -157,7 +166,7 @@ pub(super) fn panel(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
         rows.push(vec![option(label, false, flag.to_owned())]);
     }
     rows.push(vec![preset(tr(en, "Оставлять в чате", "Keep in chat"), 0)]);
-    for seconds in [[5, 15, 30], [60, 300, 3600]] {
+    for seconds in [[5, 15, 30], [60, 120, 300], [600, 1800, 3600]] {
         rows.push(
             seconds
                 .into_iter()
