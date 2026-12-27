@@ -722,6 +722,7 @@ pub(crate) fn public_error(error: &anyhow::Error) -> String {
         "К опросу нельзя прикрепить ",
         "Предпросмотр доступен автору опроса ",
         "Сообщение изменилось.",
+        "Сообщение защищено от копирования.",
         "Для опроса нужна отдельная публикация",
         "Выберите не более ",
         "Выберите хотя бы один день ",
@@ -910,8 +911,11 @@ impl Context<'_> {
                 };
                 let mut rules =
                     crate::rich_text::configured(self.config, "rules", self.user, self.chat);
-                if rules.body.trim().is_empty() && !self.config["attachments"]["rules"].is_object()
+                if rules.body.trim().is_empty()
+                    && !self.config["attachments"]["rules"].is_object()
+                    && rules.article.is_none()
                 {
+                    let protected = rules.protected;
                     let label = if en {
                         "Group rules:"
                     } else {
@@ -921,6 +925,7 @@ impl Context<'_> {
                         label,
                         &json!([{"type":"bold","offset":0,"length":label.encode_utf16().count()}]),
                     );
+                    rules.protected = protected;
                 }
                 let result = crate::templates::send(
                     self.api,

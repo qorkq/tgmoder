@@ -114,6 +114,7 @@ impl App {
         let cb = |item: &str| format!("trial:{nonce}:{item}");
         let mut rows: Vec<Vec<Value>> = Vec::new();
         let mut photo = None;
+        let mut protected = false;
         let mut webdata = Value::Null;
         let (body, correct, count) = if web {
             let token = session::new_id();
@@ -132,6 +133,7 @@ impl App {
                     .map_err(|_| anyhow::anyhow!(HELP))?;
             }
             let q = challenges::question(mode, cfg, user, chat, timeout, guard);
+            protected = q.protected;
             photo = q.image;
             let mut body = q.body;
             let buttons: Vec<Value> = q
@@ -149,8 +151,11 @@ impl App {
         rows.push(vec![
             json!({"text":"Закончить пробу","callback_data":cb("end")}),
         ]);
-        let payload = json!({"chat_id":actor,"text":format!("{header}\n\n{body}"),"parse_mode":"HTML",
+        let mut payload = json!({"chat_id":actor,"text":format!("{header}\n\n{body}"),"parse_mode":"HTML",
             "link_preview_options":{"is_disabled":true},"reply_markup":{"inline_keyboard":rows}});
+        if protected {
+            payload["protect_content"] = json!(true);
+        }
         let sent = match photo {
             Some(data) => self.api.photo(payload, data).await,
             None => self.api.call("sendMessage", payload).await,

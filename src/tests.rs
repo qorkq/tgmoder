@@ -7077,3 +7077,5 @@ async fn advanced_word_commands_match_once_and_can_remove_legacy_entries() -> Re
 
 #[path = "notice_tests.rs"]
 mod notice_tests;
+#[path = "protection_tests.rs"]
+mod protection_tests;

@@ -159,15 +159,24 @@ fn prepare(node: &mut Value, depth: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn expand(node: &mut Value, user: &Value, chat: &Value) {
-    replace_text(node, user, chat, false, false);
+pub(super) fn expand(node: &mut Value, user: &Value, chat: &Value) -> bool {
+    let mut protected = false;
+    replace_text(node, user, chat, false, false, &mut protected);
+    protected
 }
 
 // Substitute only visible text. Do not interpolate a URL, file ID, language,
 // formula, anchor or metadata, and never parse the substituted value as HTML.
-fn replace_text(node: &mut Value, user: &Value, chat: &Value, visible: bool, plain: bool) {
+fn replace_text(
+    node: &mut Value,
+    user: &Value,
+    chat: &Value,
+    visible: bool,
+    plain: bool,
+    protected: &mut bool,
+) {
     match node {
-        Value::String(s) if visible && s.contains('{') => {
+        Value::String(s) if visible && s.contains(['{', '<']) => {
             let mut pieces = vec![];
             let mut from = 0;
             let mut as_text = String::new();
@@ -175,6 +184,7 @@ fn replace_text(node: &mut Value, user: &Value, chat: &Value, visible: bool, pla
                 let Some(v) = crate::rich_text::replace(token.as_str(), user, chat) else {
                     continue;
                 };
+                *protected |= token.as_str().starts_with('<');
                 as_text.push_str(&s[from..token.start()]);
                 if !plain
                     && token.as_str().eq_ignore_ascii_case("{mention}")
@@ -210,8 +220,22 @@ fn replace_text(node: &mut Value, user: &Value, chat: &Value, visible: bool, pla
             }
         }
         Value::Array(nodes) => {
+            // Authors often put the directive in a paragraph of its own.
+            // Remove just that paragraph, without disturbing blank lines,
+            // anchors or user-supplied values that merely look like a tag.
+            if !visible {
+                nodes.retain(|child| {
+                    let directive = child["type"] == "paragraph"
+                        && child["anchor"].is_null()
+                        && text(&child["text"])
+                            .trim()
+                            .eq_ignore_ascii_case("<protected>");
+                    *protected |= directive;
+                    !directive
+                });
+            }
             for child in nodes.iter_mut() {
-                replace_text(child, user, chat, visible, plain);
+                replace_text(child, user, chat, visible, plain, protected);
             }
             if visible && nodes.iter().any(Value::is_array) {
                 *nodes = std::mem::take(nodes)
@@ -243,10 +267,10 @@ fn replace_text(node: &mut Value, user: &Value, chat: &Value, visible: bool, pla
             for (key, v) in map.iter_mut() {
                 match key.as_str() {
                     "text" | "credit" | "summary" | "caption" => {
-                        replace_text(v, user, chat, true, plain)
+                        replace_text(v, user, chat, true, plain, protected)
                     }
                     "items" | "blocks" | "cells" | "button" | "buttons" => {
-                        replace_text(v, user, chat, false, plain)
+                        replace_text(v, user, chat, false, plain, protected)
                     }
                     _ => {}
                 }

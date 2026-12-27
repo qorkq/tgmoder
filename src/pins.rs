@@ -37,14 +37,17 @@ impl Context<'_> {
     pub(super) async fn send_as_bot(&self, args: &str) -> Result<()> {
         let reply = &self.message["reply_to_message"];
         let id = reply["message_id"].as_i64().filter(|id| *id > 0);
-        if args.is_empty() {
+        let rich = rich_text::post(self.message, args);
+        if rich.body.trim().is_empty() {
             let Some(mid) = id else {
                 return self.action_reply("Напишите текст после /send или ответьте на сообщение, которое хотите опубликовать.").await;
             };
-            self.copy_post(mid, false).await?;
+            self.copy_post(mid, false, rich.protected).await?;
         } else {
             let mut extra = json!({});
-            let rich = rich_text::excerpt(self.message, args);
+            if rich.protected {
+                extra["protect_content"] = json!(true);
+            }
             if rich.entities.is_empty() {
                 extra["parse_mode"] = json!("HTML");
             } else {
@@ -53,13 +56,20 @@ impl Context<'_> {
             if let Some(id) = id {
                 extra["reply_parameters"] = json!({"message_id":id});
             }
-            self.send(args, extra).await?;
+            self.send(&rich.body, extra).await?;
         }
         Ok(())
     }
 
-    async fn copy_post(&self, mid: i64, silent: bool) -> Result<i64> {
+    async fn copy_post(&self, mid: i64, silent: bool, protected: bool) -> Result<i64> {
+        ensure!(
+            self.message["reply_to_message"]["has_protected_content"] != true,
+            "Сообщение защищено от копирования."
+        );
         let mut body = json!({"chat_id":self.group(),"from_chat_id":self.group(),"message_id":mid,"disable_notification":silent});
+        if protected {
+            body["protect_content"] = json!(true);
+        }
         let topic = scope(self.message)?;
         if topic > 0 {
             body["message_thread_id"] = json!(topic);
@@ -76,21 +86,27 @@ impl Context<'_> {
     async fn add_pin(&self, cmd: &str, args: &str) -> Result<()> {
         let reply = &self.message["reply_to_message"];
         let silent = cmd == "spin";
+        let rich = rich_text::post(self.message, args);
         let message_id = if let Some(mid) = reply["message_id"].as_i64().filter(|id| *id > 0)
-            && (cmd == "pin" || args.is_empty())
+            && (cmd == "pin" || rich.body.trim().is_empty())
         {
             if cmd == "pin" {
+                if rich.protected && reply["has_protected_content"] != true {
+                    return self.action_reply("Защиту можно задать при отправке. Используйте /npin <protected> для новой копии.").await;
+                }
                 mid
             } else {
-                self.copy_post(mid, silent).await?
+                self.copy_post(mid, silent, rich.protected).await?
             }
-        } else if !args.is_empty() {
-            let rich = rich_text::excerpt(self.message, args);
+        } else if !rich.body.trim().is_empty() {
             let mut options = json!({"disable_notification":silent});
+            if rich.protected {
+                options["protect_content"] = json!(true);
+            }
             if !rich.entities.is_empty() {
                 options["entities"] = json!(rich.entities);
             }
-            num(&self.send(args, options).await?["message_id"])
+            num(&self.send(&rich.body, options).await?["message_id"])
         } else {
             return self
                 .action_reply(&format!(
@@ -192,12 +208,23 @@ impl Context<'_> {
                         .await;
                 }
                 let caption = !pinned["text"].is_string();
-                if caption && args.encode_utf16().count() > 1024 {
+                let rich = rich_text::post(self.message, args);
+                if rich.protected && pinned["has_protected_content"] != true {
+                    return self
+                        .action_reply("Защиту можно задать только при отправке новой публикации.")
+                        .await;
+                }
+                if rich.body.trim().is_empty() {
+                    return self
+                        .action_reply("Напишите новый текст после /editpin.")
+                        .await;
+                }
+                if caption && rich.body.encode_utf16().count() > 1024 {
                     return self
                         .action_reply("Подпись к медиа должна быть не длиннее 1024 символов.")
                         .await;
                 }
-                rich_text::excerpt(self.message, args).apply_to(&mut body, caption);
+                rich.apply_to(&mut body, caption);
                 if pinned["reply_markup"]["inline_keyboard"].is_array() {
                     body["reply_markup"] = pinned["reply_markup"].clone();
                 }

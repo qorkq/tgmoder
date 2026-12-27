@@ -79,6 +79,15 @@ fn dialog(d: &Value, final_status: Option<&str>) -> Value {
                 "🔔 Со звуком"
             };
             rows.push(json!([button(d, silent, "quiet")]));
+            rows.push(json!([button(
+                d,
+                if d["protected"] == true {
+                    "🔒 Защита от пересылки включена"
+                } else {
+                    "🔓 Запретить пересылку"
+                },
+                "protect"
+            )]));
             if !targets.is_empty() {
                 rows.push(json!([button(d, "Далее →", "review")]));
             }
@@ -86,6 +95,9 @@ fn dialog(d: &Value, final_status: Option<&str>) -> Value {
         }
         "review" => {
             body.push_str("Опубликовать сообщение выше в этих группах?\n");
+            if d["protected"] == true {
+                body.push_str("\n🔒 В группах будет запрещена пересылка и сохранение.\n");
+            }
             for chat in targets {
                 body.push_str(&format!("\n• {}", label(chat)));
             }
@@ -205,9 +217,15 @@ impl App {
             self.store.put(&wait, &json!(true), now + WAIT)?;
             return Ok(true);
         }
+        // The private preview is also the immutable source for copyMessage.
+        // Set protect_content on the published copies, not on this source.
+        let protected;
         let preview = if !body.is_empty() {
             let mut payload = json!({});
-            crate::rich_text::excerpt(m, body).apply_to(&mut payload, false);
+            let rich = crate::rich_text::post(m, body);
+            ensure!(!rich.body.trim().is_empty(), "Укажите текст публикации.");
+            protected = rich.protected;
+            rich.apply_to(&mut payload, false);
             self.api.send(actor, payload).await?
         } else {
             let original = if name == "multisend" {
@@ -236,14 +254,29 @@ impl App {
                     .any(|f| !original[*f].is_null()),
                 "Пришлите одно обычное сообщение без ограничения на копирование."
             );
-            self.api.call("copyMessage",json!({"chat_id":actor,"from_chat_id":actor,"message_id":original["message_id"]})).await?
+            let caption = original["text"].is_null();
+            let raw = text(&original[if caption { "caption" } else { "text" }]);
+            let rich = crate::rich_text::post(original, raw);
+            protected = rich.protected;
+            if protected && !caption {
+                ensure!(!rich.body.trim().is_empty(), "Укажите текст публикации.");
+                let mut payload = json!({});
+                rich.apply_to(&mut payload, false);
+                self.api.send(actor, payload).await?
+            } else {
+                let mut payload = json!({"chat_id":actor,"from_chat_id":actor,"message_id":original["message_id"]});
+                if protected {
+                    rich.apply_to(&mut payload, true);
+                }
+                self.api.call("copyMessage", payload).await?
+            }
         };
         ensure!(
             num(&preview["message_id"]) > 0,
             "Telegram не вернул номер сообщения."
         );
         self.store.remove(&wait)?;
-        let mut d = json!({"actor":actor,"source":preview["message_id"],"nonce":nonce(),"stage":"pick","selected":[],"quiet":false});
+        let mut d = json!({"actor":actor,"source":preview["message_id"],"nonce":nonce(),"stage":"pick","selected":[],"quiet":false,"protected":protected});
         self.post_choices(&mut d, 0).await?;
         let page = self.api.send(actor, dialog(&d, None)).await?;
         ensure!(
@@ -290,6 +323,7 @@ impl App {
         let page = num(&d["page"]);
         match (text(&d["stage"]), op) {
             ("pick", "quiet") => next["quiet"] = json!(d["quiet"] != true),
+            ("pick", "protect") => next["protected"] = json!(d["protected"] != true),
             ("pick", "next") if d["more"] == true => self.post_choices(&mut next, page + 1).await?,
             ("pick", "prev") if page > 0 => self.post_choices(&mut next, page - 1).await?,
             ("pick", "refresh") => self.post_choices(&mut next, page).await?,
@@ -399,6 +433,9 @@ impl App {
         let result = if eligible {
             let cfg = self.config(group)?;
             let mut body = json!({"chat_id":group,"from_chat_id":actor,"message_id":d["source"],"disable_notification":d["quiet"]==true});
+            if d["protected"] == true {
+                body["protect_content"] = json!(true);
+            }
             if num(&cfg["defaultTopic"]) > 0 {
                 body["message_thread_id"] = cfg["defaultTopic"].clone();
             }

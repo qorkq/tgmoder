@@ -40,7 +40,7 @@ fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
             .is_some_and(|rows| !rows.is_empty()),
     );
     let body = format!(
-        "<b>{title}</b>\n\n📄 Текст {text}\n📸 Медиа {media}\n🔠 URL - кнопки {buttons}\n\n👉🏻 Используйте кнопки ниже, чтобы выбрать то, что вы хотите установить"
+        "<b>{title}</b>\n\n📄 Текст {text}\n📸 Медиа {media}\n🔠 URL - кнопки {buttons}\n\n👉🏻 Выберите, что хотите настроить. Чтобы запретить пересылку и сохранение, добавьте в текст <code>&lt;protected&gt;</code>."
     );
     let preview = |label: &str, part: &str| button(label, format!("v:{chat}:{key}.{part}"));
     let row = |label: &str, op: &str, part: &str| {

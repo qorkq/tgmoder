@@ -828,6 +828,9 @@ impl Context<'_> {
             .map(|(i, answer)| json!({"text":answer,"callback_data":callback(chat,uid,&nonce,i)}))
             .collect();
         let mut payload = json!({"chat_id":target,"text":question.body,"parse_mode":"HTML","link_preview_options":{"is_disabled":true}});
+        if question.protected {
+            payload["protect_content"] = json!(true);
+        }
         if !buttons.is_empty() {
             payload["reply_markup"] =
                 json!({"inline_keyboard":buttons.chunks(4).collect::<Vec<_>>()});
@@ -871,6 +874,9 @@ impl Context<'_> {
                 )
                 .await?;
             } else {
+                if rules.protected {
+                    payload["protect_content"] = json!(true);
+                }
                 payload["text"] = json!(format!(
                     "{}\n\n{}",
                     question.body,

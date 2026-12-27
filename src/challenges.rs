@@ -42,7 +42,7 @@ pub fn plain_template(raw: &str, user: &Value, chat: &Value, timeout: i64) -> St
 fn expand(raw: &str, user: &Value, chat: &Value, timeout: i64, html: bool) -> String {
     let literal = |v: &str| if html { escape(v) } else { v.to_owned() };
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\{(?i:MENTION|TIMER|USERNAME|NAME|ID|GROUP|TITLE)\}").unwrap()
+        Regex::new(r"(?mi:^<protected>[ \t]*\r?\n|<protected>)|\{(?i:MENTION|TIMER|USERNAME|NAME|ID|GROUP|TITLE)\}").unwrap()
     });
     let id = num(&user["id"]);
     let label = literal(&name(user));
@@ -120,6 +120,7 @@ pub fn arithmetic() -> (String, Vec<String>, usize) {
 }
 
 pub struct Question {
+    pub protected: bool,
     pub image: Option<Vec<u8>>,
     pub body: String,
     pub choices: Vec<String>,
@@ -134,7 +135,23 @@ pub fn question(
     timeout: i64,
     guard: bool,
 ) -> Question {
-    let formatted = |raw: &str| format_template(raw, user, chat, timeout);
+    let mut protected = false;
+    let mut formatted = |raw: &str| {
+        protected |= crate::rich_text::has_protection(raw);
+        let rendered = format_template(raw, user, chat, timeout);
+        if rendered.trim().is_empty() {
+            let fallback = match mode {
+                "quiz" => QUIZ_TEXT,
+                "rules" => RULES_TEXT,
+                "presentation" => PRESENT_TEXT,
+                "recaptcha" | "turnstile" | "hcaptcha" => WEB_TEXT,
+                _ => BUTTON_TEXT,
+            };
+            format_template(fallback, user, chat, timeout)
+        } else {
+            rendered
+        }
+    };
     let mut image = None;
     let (body, choices, correct) = match mode {
         "images" => {
@@ -196,6 +213,7 @@ pub fn question(
         ),
     };
     Question {
+        protected,
         image,
         body: format!("<b>{body}</b>"),
         choices,

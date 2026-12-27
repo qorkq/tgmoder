@@ -11,6 +11,7 @@ pub struct RichText {
     pub body: String,
     pub entities: Vec<Value>,
     pub article: Option<Value>,
+    pub protected: bool,
 }
 
 impl From<&str> for RichText {
@@ -19,6 +20,7 @@ impl From<&str> for RichText {
             body: body.into(),
             entities: vec![],
             article: None,
+            protected: false,
         }
     }
 }
@@ -128,8 +130,19 @@ pub(crate) fn excerpt(message: &Value, part: &str) -> RichText {
     RichText {
         body: part.to_owned(),
         article: None,
+        protected: false,
         entities: clip(&source.entities, from, part.encode_utf16().count()),
     }
+}
+
+/// Interpret author-supplied delivery tags but leave placeholders literal
+/// for one-off posts, whose text is not a reusable group template.
+pub(crate) fn post(message: &Value, part: &str) -> RichText {
+    excerpt(message, part).expand(&Value::Null, &Value::Null)
+}
+
+pub(crate) fn has_protection(input: &str) -> bool {
+    input.contains('<') && TOKENS.find_iter(input).any(|x| x.as_str().starts_with('<'))
 }
 
 pub fn configured(cfg: &Value, field: &str, user: &Value, chat: &Value) -> RichText {
@@ -147,10 +160,13 @@ pub fn configured_or(cfg: &Value, field: &str, raw: &str, user: &Value, chat: &V
 
 pub(crate) static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-    r"(?i)\{(NAME|FIRSTNAME|LASTNAME|SURNAME|FULLNAME|USERNAME|MENTION|ID|USERID|GROUP|TITLE|CHATID|GROUPID)\}").unwrap()
+    r"(?im)^<protected>[ \t]*\r?\n|<protected>|\{(NAME|FIRSTNAME|LASTNAME|SURNAME|FULLNAME|USERNAME|MENTION|ID|USERID|GROUP|TITLE|CHATID|GROUPID)\}").unwrap()
 });
 
 pub(crate) fn replace(raw: &str, user: &Value, chat: &Value) -> Option<String> {
+    if raw.starts_with('<') && raw.trim().eq_ignore_ascii_case("<protected>") {
+        return Some(String::new());
+    }
     let first = text(&user["first_name"]);
     let last = text(&user["last_name"]);
     let username = text(&user["username"]);
@@ -195,14 +211,15 @@ impl RichText {
             body: body.to_string(),
             entities,
             article,
+            protected: false,
         }
     }
 
     pub fn expand(mut self, user: &Value, chat: &Value) -> Self {
         if let Some(article) = self.article.as_mut() {
-            crate::article_template::expand(article, user, chat);
+            self.protected |= crate::article_template::expand(article, user, chat);
         }
-        if !self.body.contains('{') {
+        if !self.body.contains(['{', '<']) {
             return self;
         }
         let mut body = String::new();
@@ -233,6 +250,7 @@ impl RichText {
                 &mut new,
                 &mut mapping,
             );
+            self.protected |= token.as_str().starts_with('<');
             let len = replacement.encode_utf16().count();
             if token.as_str().eq_ignore_ascii_case("{mention}") && num(&user["id"]) > 0 && len > 0 {
                 mentions.push(json!({"type":"text_link","url":format!("tg://user?id={}",user["id"]),"offset":new,"length":len}));
@@ -285,6 +303,7 @@ impl RichText {
             body,
             entities,
             article: self.article,
+            protected: self.protected,
         }
     }
 
@@ -331,6 +350,7 @@ impl RichText {
                     body,
                     article: None,
                     entities: clip(&self.entities, start, units),
+                    protected: self.protected,
                 });
             }
             start += units;

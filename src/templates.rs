@@ -187,6 +187,11 @@ pub async fn send(
         }
     };
     let mut rich = content.into();
+    // Protect the attachment too when a long caption is sent separately.
+    // The fallback after a rejected rich message uses the same base payload.
+    if rich.protected {
+        base["protect_content"] = json!(true);
+    }
     if !matches!(part, "text" | "all") || rich.body.trim().is_empty() {
         rich = RichText::from("");
     }
