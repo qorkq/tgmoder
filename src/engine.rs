@@ -595,6 +595,13 @@ pub fn evaluate(input: &Value) -> Value {
             return;
         }
         let action = match rule {
+            "flood" if input["floodQuiet"] == true && config["floodOnce"] == true => {
+                if config["floodDelete"] != false {
+                    "delete"
+                } else {
+                    "off"
+                }
+            }
             "flood" => config[rule].as_str().unwrap_or("delete"),
             "night" if config["night"] == "media" => "delete",
             "topics" | "discussionOnly" | "blockedMedia" => "delete",

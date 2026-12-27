@@ -7852,3 +7852,84 @@ async fn quote_screen_checks_authority_and_keeps_other_checks_enabled_for_an_exc
     assert_eq!(f.requests("deleteMessage")[0]["message_id"], 126);
     Ok(())
 }
+
+#[tokio::test]
+async fn flood_picker_applies_presets_retains_manual_input_and_limits_non_admins() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/antiflood").await?;
+    let screen = f.requests("sendMessage").pop().unwrap();
+    let number = callback_for(&screen, "Сообщения · 5");
+    let time = callback_for(&screen, "Время · 3 сек.");
+    for (open, key, n) in [(number, "floodLimit", 12), (time, "floodWindow", 15)] {
+        f.click(-1001, 10, &open).await?;
+        let menu = f.requests("editMessageText").pop().unwrap();
+        let choice = callback_for(&menu, &n.to_string());
+        f.click(-1001, 42, &choice).await?;
+        assert_ne!(f.app.config(-1001)?[key], n);
+        f.click(-1001, 10, &choice).await?;
+        assert_eq!(f.app.config(-1001)?[key], n);
+        assert!(settings::change(&f.app.config(-1001)?, &format!("{key}.300"), None).is_err());
+        let manual = callback_for(&menu, "✏️ Ввести число");
+        f.click(10, 10, &manual).await?;
+        f.message(10, 10, n, "28").await?;
+        assert_eq!(f.app.config(-1001)?[key], 28);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn albums_count_once_without_bypassing_other_media_checks() -> Result<()> {
+    let f = Fixture::new()?;
+    for (group, merge) in [(-1001, true), (-1002, false)] {
+        f.app.store.save(
+            group,
+            &json!({"floodLimit":3,"floodAlbums":merge,"words":"delete","bannedWords":["слово"]}),
+            1,
+        )?;
+        for mid in 1..=5 {
+            let album = if mid < 5 { "album-one" } else { "album-two" };
+            let caption = if mid == 2 { "слово" } else { "" };
+            f.app.update(&json!({"message":{"chat":chat_info(group),"from":{"id":42},"message_id":mid,"date":100,
+                "photo":[{"file_unique_id":format!("pic{mid}")}],"caption":caption,"media_group_id":album}}),100).await?;
+        }
+        f.message(group, 42, 6, "Третье сообщение").await?;
+    }
+    let ids = |group| {
+        f.events_in("deleteMessage", group)
+            .iter()
+            .map(|m| num(&m["message_id"]))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(-1001), [2, 6]);
+    assert_eq!(ids(-1002), [2, 3, 4, 5, 6]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn one_flood_penalty_per_window_still_removes_new_messages_and_checks_words() -> Result<()> {
+    let f = Fixture::new()?;
+    let group = -1001;
+    f.app.store.save(
+        group,
+        &json!({"flood":"warn","floodDelete":true,"floodLimit":2,"floodWindow":3,
+        "warnLimit":10,"words":"warn","bannedWords":["запрет"]}),
+        1,
+    )?;
+    for mid in 1..=5 {
+        f.message(group, 42, mid, "один").await?;
+    }
+    assert_eq!(f.app.store.member(group, 42)?["warns"], 1);
+    assert_eq!(f.requests("deleteMessage").len(), 4);
+    f.message(group, 42, 6, "запрет").await?;
+    assert_eq!(f.app.store.member(group, 42)?["warns"], 2);
+    for mid in 7..=9 {
+        f.app.update(&json!({"message":{"chat":chat_info(group),"from":{"id":42},"message_id":mid,"date":103,"text":"новая серия"}}),103).await?;
+    }
+    assert_eq!(f.app.store.member(group, 42)?["warns"], 3);
+    f.click(10, 10, "t:-1001:floodOnce").await?;
+    for mid in 10..=11 {
+        f.app.update(&json!({"message":{"chat":chat_info(group),"from":{"id":42},"message_id":mid,"date":103,"text":"ещё"}}),103).await?;
+    }
+    assert_eq!(f.app.store.member(group, 42)?["warns"], 5);
+    Ok(())
+}

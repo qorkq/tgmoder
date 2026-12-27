@@ -564,6 +564,20 @@ const FIELDS: &[Field] = &[
         Toggle(true),
     ),
     field(
+        "flood",
+        "floodAlbums",
+        "Считать альбом за одно сообщение",
+        "Count an album as one message",
+        Toggle(true),
+    ),
+    field(
+        "flood",
+        "floodOnce",
+        "Одно наказание за интервал",
+        "One penalty per interval",
+        Toggle(true),
+    ),
+    field(
         "goodbye",
         "goodbyeOn",
         "Прощаться",
@@ -1390,6 +1404,8 @@ pub fn prompt(key: &str, config: &Value) -> Option<String> {
     ))
 }
 
+const FLOOD_PRESETS: [i64; 12] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 15, 20];
+
 fn removes_flood(config: &Value) -> bool {
     match config["flood"].as_str() {
         Some("off") => false,
@@ -1439,6 +1455,14 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     let f = find(id).ok_or(BAD)?;
     let current = config.get(id).cloned().unwrap_or_else(|| f.kind.initial());
     let next = match (value, item, f.kind) {
+        (None, Some(n), Number { .. }) if matches!(id, "floodLimit" | "floodWindow") => {
+            let value = n
+                .parse::<i64>()
+                .ok()
+                .filter(|v| FLOOD_PRESETS.contains(v))
+                .ok_or(BAD)?;
+            json!(value)
+        }
         (None, Some(n), Number { .. })
             if id == "deleteAfter" && matches!(n, "0" | "10" | "60" | "600" | "3600" | "86400") =>
         {
@@ -1603,8 +1627,8 @@ fn description(page: &str, l: Lang) -> &'static str {
             "A message after a member leaves the group.",
         ),
         "flood" => (
-            "Действие сработает, когда участник превысит лимит за указанный интервал. Удаление сообщений можно включить отдельно.",
-            "The action is triggered when a member exceeds the limit within the time window. Deletion works independently.",
+            "Считаю сообщения каждого участника отдельно. Удаление можно включить и без наказания.",
+            "I count messages for each sender separately. Removal can be enabled without a penalty.",
         ),
         "alphabet" => (
             "Выберите письменности, которые нужно фильтровать.",
@@ -1824,6 +1848,57 @@ impl Menu<'_> {
             .collect()
     }
 
+    fn flood_number(&self, field: &str) -> Value {
+        let l = self.lang;
+        let limit = field == "floodLimit";
+        let current = self.config[field]
+            .as_i64()
+            .unwrap_or(if limit { 5 } else { 3 });
+        let (title, hint) = if limit {
+            (
+                l.pick("💬 Порог антифлуда", "💬 Message threshold"),
+                l.pick(
+                    "На каком сообщении применить правило? Можно ввести своё число от 1 до 100.",
+                    "Which message triggers the rule? You can enter a number from 1 to 100.",
+                ),
+            )
+        } else {
+            (l.pick("⏱ Интервал антифлуда","⏱ Time window"),l.pick("За сколько секунд считать сообщения одного участника? Можно ввести от 1 до 300 секунд.","How many seconds should I look back for each sender? Enter between 1 and 300 seconds."))
+        };
+        let mut rows: Rows = FLOOD_PRESETS
+            .chunks(4)
+            .map(|row| {
+                row.iter()
+                    .map(|n| {
+                        let label = if *n == current {
+                            format!("✓ {n}")
+                        } else {
+                            n.to_string()
+                        };
+                        content_panels::mark(
+                            self.btn("t", &label, &format!("{field}.{n}")),
+                            *n == current,
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        rows.push(vec![self.btn(
+            "e",
+            l.pick("✏️ Ввести число", "✏️ Enter a number"),
+            field,
+        )]);
+        rows.push(self.footer("flood"));
+        screen(
+            &format!(
+                "{}\n\n{hint}\n\n{} · <b>{current}</b>",
+                self.header(title),
+                l.pick("Сейчас", "Current value")
+            ),
+            rows,
+        )
+    }
+
     fn flood(&self, text: &str) -> Value {
         let l = self.lang;
         let limit = self.config["floodLimit"].as_i64().unwrap_or(5);
@@ -1846,17 +1921,45 @@ impl Menu<'_> {
                 &format!("flood.{name}"),
             )
         };
+        let summary = if l.0 {
+            format!("The rule applies from message {limit} within {window} seconds.")
+        } else {
+            format!("Правило сработает на {limit}-м сообщении за {window} с.")
+        };
+        let body = if flood == "off" {
+            format!(
+                "{text}\n\n{}",
+                l.pick("Сейчас антифлуд выключен.", "Anti-flood is off.")
+            )
+        } else {
+            format!("{text}\n\n<b>{summary}</b>")
+        };
+        let toggle = |key: &str, ru: &str, en: &str| {
+            self.btn(
+                "t",
+                &format!(
+                    "{} {}",
+                    if self.config[key] != false {
+                        "✓"
+                    } else {
+                        "○"
+                    },
+                    l.pick(ru, en)
+                ),
+                key,
+            )
+        };
         screen(
-            text,
+            &body,
             vec![
                 vec![
                     self.btn(
-                        "e",
+                        "s",
                         &format!("{} · {limit}", l.pick("Сообщения", "Messages")),
                         "floodLimit",
                     ),
                     self.btn(
-                        "e",
+                        "s",
                         &format!(
                             "{} · {window} {}",
                             l.pick("Время", "Time"),
@@ -1866,7 +1969,7 @@ impl Menu<'_> {
                     ),
                 ],
                 vec![
-                    action("off", "Выкл", "Off"),
+                    action("off", "Без наказания", "No penalty"),
                     action("warn", "Предупреждение", "Warn"),
                 ],
                 vec![
@@ -1881,6 +1984,16 @@ impl Menu<'_> {
                         l.pick("Удалять сообщения", "Delete messages")
                     ),
                     "floodDelete",
+                )],
+                vec![toggle(
+                    "floodAlbums",
+                    "Альбом за одно сообщение",
+                    "Count albums as one",
+                )],
+                vec![toggle(
+                    "floodOnce",
+                    "Одно наказание за интервал",
+                    "One penalty per interval",
                 )],
                 self.footer("main"),
             ],
@@ -1950,6 +2063,9 @@ impl Menu<'_> {
 
     fn render(&self, page: &str) -> Value {
         let l = self.lang;
+        if matches!(page, "floodLimit" | "floodWindow") {
+            return self.flood_number(page);
+        }
         if let Some(view) = self.anti_spam(page) {
             return view;
         }
@@ -2285,7 +2401,7 @@ mod tests {
         let rows = &view["reply_markup"]["inline_keyboard"];
         assert_eq!(rows[0][0]["text"], "Сообщения · 5");
         assert_eq!(rows[0][1]["text"], "Время · 3 сек.");
-        assert_eq!(rows[1][0]["text"], "✓ Выкл");
+        assert_eq!(rows[1][0]["text"], "✓ Без наказания");
         assert_eq!(rows[2][1]["text"], "Ограничить");
         assert_eq!(rows[3][0]["text"], "✅ Удалять сообщения");
         for (key, action, delete) in [

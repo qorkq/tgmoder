@@ -240,6 +240,17 @@ impl Context<'_> {
         let mut input = json!({"message":data,"config":self.config,"username":self.bot["username"],
             "now":self.now,"floodCount":count,"duplicate":duplicate,"edited":edited,"join":join,"isDiscussion":discussion});
         if !join {
+            if !edited
+                && self.config["floodOnce"] == true
+                && count >= num(&self.config["floodLimit"]).max(1)
+                && matches!(
+                    text(&self.config["flood"]),
+                    "warn" | "mute" | "kick" | "ban"
+                )
+            {
+                let previous = self.store.get(&self.burst_key(), self.now)?;
+                input["floodQuiet"] = json!(previous == self.burst_rule());
+            }
             self.link_context(&mut input).await?;
         }
         if data["sender_chat"].is_null() && (!join || self.config["checkJoin"] != false) {
@@ -351,6 +362,22 @@ impl Context<'_> {
         }
     }
 
+    fn burst_key(&self) -> String {
+        let sender = self.message["sender_chat"]["id"]
+            .as_i64()
+            .unwrap_or_else(|| self.actor());
+        format!("burst:{}:{sender}", self.group())
+    }
+
+    fn burst_rule(&self) -> Value {
+        json!([
+            self.config["flood"],
+            self.config["floodLimit"],
+            self.config["floodWindow"],
+            self.config["floodAlbums"]
+        ])
+    }
+
     async fn filter_rules(&self, edited: bool, discussion: bool) -> Result<bool> {
         let chat = self.group();
         let channel = self.message["sender_chat"]["id"].as_i64();
@@ -360,8 +387,12 @@ impl Context<'_> {
         let (count, duplicate) = if edited {
             (0, false)
         } else {
-            self.store
-                .record(chat, self.message, num(&self.config["floodWindow"]))?
+            self.store.record_rate(
+                chat,
+                self.message,
+                num(&self.config["floodWindow"]),
+                self.config["floodAlbums"] != false,
+            )?
         };
         let quiet = self.role == "user" && crate::group_modes::quiet(self.config, self.now);
         let presentation = quiet
@@ -460,6 +491,11 @@ impl Context<'_> {
                 ),
             )
             .await;
+        }
+        if hit["rule"] == "flood" && hit["action"] != "delete" && self.config["floodOnce"] == true {
+            let until = self.now + num(&self.config["floodWindow"]).clamp(1, 300);
+            self.store
+                .put(&self.burst_key(), &self.burst_rule(), until)?;
         }
         deletion?;
         Ok(true)

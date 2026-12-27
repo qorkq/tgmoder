@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE INDEX IF NOT EXISTS scheduled ON settings(next_send) WHERE next_send > 0;
 CREATE TABLE IF NOT EXISTS messages (
     chat INTEGER NOT NULL, sender INTEGER NOT NULL, message_id INTEGER,
-    at INTEGER NOT NULL, body_key INTEGER, media_key INTEGER,
+    at INTEGER NOT NULL, body_key INTEGER, media_key INTEGER, album_key INTEGER,
     UNIQUE (chat, message_id)
 );
 CREATE INDEX IF NOT EXISTS window_sender ON messages(chat, sender, at);
@@ -171,6 +171,14 @@ impl Store {
         let conn = Connection::open(path).context("Не удалось открыть базу модератора")?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        let has_album: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('messages') WHERE name='album_key')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_album {
+            conn.execute("ALTER TABLE messages ADD COLUMN album_key INTEGER", [])?;
+        }
         let store = Self(conn);
         store.init_warnings()?;
         store.init_history()?;
@@ -479,6 +487,16 @@ impl Store {
     }
 
     pub fn record(&self, chat: i64, message: &Value, window: i64) -> Result<(i64, bool)> {
+        self.record_rate(chat, message, window, true)
+    }
+
+    pub fn record_rate(
+        &self,
+        chat: i64,
+        message: &Value,
+        window: i64,
+        albums: bool,
+    ) -> Result<(i64, bool)> {
         let now = match message["date"].as_i64() {
             Some(date) => date,
             None => SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64,
@@ -504,23 +522,29 @@ impl Store {
                 .collect::<Vec<_>>();
             (!ids.is_empty()).then(|| fingerprint(&ids.join("|")))
         });
+        let album = message["media_group_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(fingerprint);
         let window = window.clamp(1, 300);
         let tx = self.write()?;
         tx.execute(
-            "INSERT INTO messages(chat,sender,message_id,at,body_key,media_key)
-            VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(chat,message_id) DO NOTHING",
-            params![chat, sender, message_id, now, body, media],
+            "INSERT INTO messages(chat,sender,message_id,at,body_key,media_key,album_key)
+            VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(chat,message_id) DO NOTHING",
+            params![chat, sender, message_id, now, body, media, album],
         )?;
         let result = tx
             .prepare_cached(
                 "SELECT
-                COUNT(*) FILTER (WHERE at > ?3-?4),
+                COUNT(*) FILTER (WHERE at > ?3-?4 AND (NOT ?7 OR album_key IS NULL))
+                + COUNT(DISTINCT album_key) FILTER (WHERE ?7 AND at > ?3-?4),
                 COUNT(*) FILTER (WHERE at > ?3-30 AND (body_key=?5 OR media_key=?6)) > 1
             FROM messages WHERE chat=?1 AND sender=?2 AND at > ?3-MAX(30,?4) AND at<=?3",
             )?
-            .query_row(params![chat, sender, now, window, body, media], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
+            .query_row(
+                params![chat, sender, now, window, body, media, albums],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
         tx.commit()?;
         Ok(result)
     }
