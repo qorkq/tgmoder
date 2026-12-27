@@ -1308,3 +1308,77 @@ async fn free_checks_exemption_is_applied_to_join_and_selected_media_overrides()
     assert_eq!(f.requests("restrictChatMember").len(), 1);
     Ok(())
 }
+
+impl Fixture {
+    fn permit_cleanup(&mut self) {
+        let original = self.app.api.mock.take().unwrap();
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let mut answer = original(method, body)?;
+            if method == "getChatMember"
+                && (answer["status"] == "administrator" || body["user_id"] == 999)
+            {
+                answer["status"] = json!("administrator");
+                answer["can_delete_messages"] = json!(true);
+            }
+            Ok(answer)
+        }));
+    }
+    async fn reply_in_topic(&self, mid: i64, answer: i64, topic: i64, body: &str) -> Result<()> {
+        self.app.update(&json!({"message":{"chat":chat_info(-1001),"message_id":mid,
+            "from":{"id":10},"date":100,"message_thread_id":topic,"is_topic_message":true,
+            "text":body,"reply_to_message":{"chat":chat_info(-1001),"message_id":answer,"is_topic_message":true,"message_thread_id":topic,"from":{"id":42}}}}),100).await
+    }
+}
+
+#[tokio::test]
+async fn range_commands_require_a_matching_topic_and_single_use_admin_confirmation() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.permit_cleanup();
+    for (id, topic) in [(7, 4), (8, 3), (9, 4), (10, 4), (12, 4)] {
+        f.app.store.track_deletion(-1001, id, 100, 0, topic)?;
+    }
+    f.reply_in_topic(20, 7, 4, "/delall").await?;
+    f.reply_in_topic(21, 8, 3, "/delallgo").await?;
+    f.reply_in_topic(22, 10, 4, "/delall go").await?;
+    let preview = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(preview["message_thread_id"], 4);
+    assert!(text(&preview["text"]).contains("<b>3</b>"));
+    let button = callback_for(&preview, "🗑 Подтвердить удаление");
+    f.click(-1001, 11, &button).await?;
+    f.admin.set(false);
+    f.click(-1001, 10, &button).await?;
+    assert!(f.requests("deleteMessages").is_empty());
+    f.admin.set(true);
+    f.click(-1001, 10, &button).await?;
+    f.click(-1001, 10, &button).await?;
+    assert_eq!(
+        f.requests("deleteMessages"),
+        [json!({"chat_id":-1001,"message_ids":[7,9,10]})]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn multidel_excludes_the_command_and_any_subsequent_messages() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.permit_cleanup();
+    for i in 1..=107 {
+        f.app.store.track_deletion(-1001, i, 99, 0, 0)?;
+    }
+    f.message(-1001, 10, 108, "/mdel 105").await?;
+    let k = callback_for(
+        f.requests("sendMessage").last().unwrap(),
+        "🗑 Подтвердить удаление",
+    );
+    f.message(-1001, 42, 109, "Новое сообщение").await?;
+    f.click(-1001, 10, &k).await?;
+    let batches = f.requests("deleteMessages");
+    assert_eq!(batches.len(), 2);
+    assert_eq!(batches[0]["message_ids"][0], 3);
+    assert_eq!(batches[1]["message_ids"], json!([103, 104, 105, 106, 107]));
+    f.message(-1001, 10, 111, "/purge 5").await?;
+    let cancel = callback_for(f.requests("sendMessage").last().unwrap(), "✖️ Отмена");
+    f.click(-1001, 10, &cancel).await?;
+    assert_eq!(f.requests("deleteMessages").len(), 2);
+    Ok(())
+}

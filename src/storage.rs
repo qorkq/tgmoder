@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[path = "history.rs"]
+mod history;
 #[path = "warnings.rs"]
 mod warnings;
 
@@ -113,6 +115,7 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         let store = Self(conn);
         store.init_warnings()?;
+        store.init_history()?;
         Ok(store)
     }
 
@@ -461,16 +464,22 @@ impl Store {
     }
 }
 
-// The history for manual cleanup contains only identifiers and timestamps.
-// In particular, it is independent of the sender and duplicate detection data.
+// Retain message and topic IDs separately from the short duplicate window.
 impl Store {
-    pub fn track_deletion(&self, chat: i64, id: i64, sent: i64, due: i64) -> Result<()> {
+    pub fn track_deletion(
+        &self,
+        chat: i64,
+        id: i64,
+        sent: i64,
+        due: i64,
+        topic: i64,
+    ) -> Result<()> {
         self.0
             .prepare_cached(
-                "INSERT INTO deletion_queue(chat, message_id, sent, due) VALUES (?1,?2,?3,?4)
+                "INSERT INTO deletion_queue(chat, message_id, sent, due, topic) VALUES (?1,?2,?3,?4,?5)
              ON CONFLICT(chat,message_id) DO NOTHING",
             )?
-            .execute([chat, id, sent, due])?;
+            .execute([chat, id, sent, due,topic])?;
         Ok(())
     }
 
@@ -498,6 +507,9 @@ impl Store {
     }
 
     pub fn deletion_batch(&self, chat: i64, now: i64, preview: &Value) -> Result<Vec<i64>> {
+        if preview["topic"].is_i64() {
+            return self.scoped_batch(chat, now, preview);
+        }
         let mut stmt = self.0.prepare_cached(
             "SELECT message_id FROM deletion_queue WHERE chat=?1 AND sent>?2-172800
              AND sent<=?6 AND seq<=?3 AND (sent,message_id)>=(?4,?5)

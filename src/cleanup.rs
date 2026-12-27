@@ -4,6 +4,9 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[path = "range_cleanup.rs"]
+mod range_cleanup;
+
 const TTL: i64 = 48 * 60 * 60;
 const CONFIRM_SECONDS: i64 = 120;
 
@@ -253,7 +256,8 @@ impl App {
         // interval and a few seconds for the last possible network request.
         let delay = num(&config["deleteAfter"]).clamp(0, TTL - 10);
         let due = if delay > 0 { sent + delay } else { 0 };
-        self.store.track_deletion(chat, id, sent, due)
+        self.store
+            .track_deletion(chat, id, sent, due, range_cleanup::topic(m))
     }
 
     async fn delete_batch(&self, chat: i64, ids: &[i64]) -> Result<()> {
@@ -421,6 +425,14 @@ impl App {
             "Эта кнопка устарела."
         );
         if action == "cancel" {
+            if state["command"].is_string() {
+                self.edit(
+                    msg,
+                    screen(tr(en, "Удаление отменено.", "Deletion cancelled."), vec![]),
+                )
+                .await?;
+                return Ok(String::new());
+            }
             let page = if state["all"] == true {
                 "delete_all"
             } else {
@@ -464,7 +476,12 @@ impl App {
             ),
         };
         let back = button(tr(en, "🔙 Назад", "🔙 Back"), format!("s:{chat}:delete"));
-        self.edit(msg, screen(&body, vec![vec![back]])).await?;
+        let rows = if state["command"].is_string() {
+            vec![]
+        } else {
+            vec![vec![back]]
+        };
+        self.edit(msg, screen(&body, rows)).await?;
         Ok(String::new())
     }
 }

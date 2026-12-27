@@ -1,0 +1,113 @@
+//! Scoped bulk deletion only uses message IDs actually seen by this bot.
+//! A late update in the selected ID range must not enter an approved snapshot.
+use super::Store;
+use anyhow::{Result, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+
+impl Store {
+    pub(super) fn init_history(&self) -> Result<()> {
+        let tx = self.write()?;
+        let has_topic: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('deletion_queue') WHERE name='topic')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_topic {
+            // NULL keeps old entries available to the global cleanup screen,
+            // but avoids guessing their topic when selecting a range.
+            tx.execute_batch("ALTER TABLE deletion_queue ADD COLUMN topic INTEGER;")?;
+        }
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS deletion_topics ON deletion_queue(chat,topic,message_id);",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn scoped_preview(
+        &self,
+        chat: i64,
+        topic: i64,
+        now: i64,
+        first: i64,
+        last: i64,
+        limit: Option<i64>,
+    ) -> Result<Value> {
+        ensure!(
+            chat < 0
+                && topic >= 0
+                && first > 0
+                && last >= first
+                && limit.is_none_or(|n| (1..=10_000).contains(&n)),
+            "Недопустимый диапазон сообщений."
+        );
+        Ok(self.0.query_row(
+            "SELECT count(*),max(seq),min(message_id),max(message_id) FROM (
+                SELECT seq,message_id FROM deletion_queue WHERE chat=?1 AND topic=?2
+                AND sent>?3-172800 AND sent<=?3 AND message_id BETWEEN ?4 AND ?5
+                ORDER BY message_id DESC LIMIT ?6
+             ) HAVING count(*)>0",
+             [chat,topic,now,first,last,limit.unwrap_or(-1)],|r|Ok(json!({
+                 "count":r.get::<_,i64>(0)?,"cutoff":r.get::<_,i64>(1)?,"first":r.get::<_,i64>(2)?,
+                 "last":r.get::<_,i64>(3)?,"topic":topic,"until":now
+             }))).optional()?.unwrap_or(Value::Null))
+    }
+
+    pub(super) fn scoped_batch(&self, chat: i64, now: i64, snapshot: &Value) -> Result<Vec<i64>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT message_id FROM deletion_queue
+            WHERE chat=?1 AND topic=?2 AND sent>?3-172800 AND sent<=?4 AND seq<=?5
+            AND message_id BETWEEN ?6 AND ?7 ORDER BY message_id LIMIT 100",
+        )?;
+        Ok(stmt
+            .query_map(
+                params![
+                    chat,
+                    snapshot["topic"].as_i64(),
+                    now,
+                    snapshot["until"].as_i64(),
+                    snapshot["cutoff"].as_i64(),
+                    snapshot["first"].as_i64(),
+                    snapshot["last"].as_i64()
+                ],
+                |r| r.get(0),
+            )?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn late_messages_and_topics_do_not_cross_the_selected_bounds() -> Result<()> {
+        let s = Store::open(":memory:")?;
+        for (mid, topic) in [(1, 0), (2, 9), (3, 0), (4, 9), (5, 9), (7, 9), (9, 9)] {
+            s.track_deletion(-1001, mid, 100, 0, topic)?;
+        }
+        let range = s.scoped_preview(-1001, 9, 100, 2, 7, None)?;
+        let recent = s.scoped_preview(-1001, 9, 100, 1, 7, Some(2))?;
+        s.track_deletion(-1001, 6, 99, 0, 9)?;
+        assert_eq!(s.deletion_batch(-1001, 100, &range)?, [2, 4, 5, 7]);
+        assert_eq!(s.deletion_batch(-1001, 100, &recent)?, [5, 7]);
+        assert!(s.deletion_batch(-1001, 172900, &range)?.is_empty());
+        assert_eq!(s.deletion_preview(-1001, 100, None)?["count"], 8);
+        Ok(())
+    }
+
+    #[test]
+    fn old_rows_with_unknown_topics_remain_available_only_to_global_cleanup() -> Result<()> {
+        let s = Store(rusqlite::Connection::open_in_memory()?);
+        s.0.execute_batch(super::super::SCHEMA)?;
+        s.0.execute(
+            "INSERT INTO deletion_queue(chat,message_id,sent,due) VALUES(-1,1,100,0)",
+            [],
+        )?;
+        s.init_history()?;
+        s.init_history()?;
+        assert!(s.scoped_preview(-1, 0, 100, 1, 2, None)?.is_null());
+        assert_eq!(s.deletion_preview(-1, 100, None)?["count"], 1);
+        Ok(())
+    }
+}

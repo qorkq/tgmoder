@@ -31,6 +31,7 @@ pub fn canonical(name: &str) -> &str {
         "делкик" | "дкик" => "delkick",
         "удалить" | "дел" => "del",
         "логдел" => "logdel",
+        "purge" | "mdel" | "очистить" => "multidel",
         "инфо" | "кто" => "info",
         "инфолс" => "infopvt",
         "админы" | "администраторы" | "модеры" => "staff",
@@ -208,7 +209,7 @@ pub fn allowed(input: &Value) -> Value {
         "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "delban"
         | "delmute" | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin"
         | "delpin" | "repin" | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic"
-        | "topic_default" | "topic_captcha" => admin,
+        | "topic_default" | "topic_captcha" | "delall" | "delallgo" | "multidel" => admin,
         _ => false,
     };
     Value::Bool(permitted)

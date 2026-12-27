@@ -172,6 +172,8 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
 
 🛃 /del удаляет сообщение, на которое вы ответили.
 🛃 /logdel сохраняет копию в канале событий перед удалением.
+🕵🏻 /delall и /delallgo отмечают начало и конец диапазона сообщений.
+🕵🏻 /purge удаляет сообщения с выбранного до команды. Для последних 20 сообщений используйте <code>/multidel 20</code>.
 ◻️ /me отправляет ваши данные и сведения о группе в личный чат.
 🕵🏻 /send публикует HTML от имени бота. Пример — <code>/send &lt;b&gt;Привет, мир!&lt;/b&gt;</code>
 🕵🏻 /intervention передаёт запрос в группу персонала, если её подключил администратор.
@@ -189,6 +191,8 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
 /delwarn, /delmute, /delban and /delkick delete a message after taking action against its author.
 /del deletes the message you replied to.
 /logdel archives a copy in the log channel before deleting.
+/delall and /delallgo mark the start and end of a range.
+Reply with /purge to clear messages from that point, or use <code>/multidel 20</code> for the most recent 20.
 /me sends your member and group details privately.
 /send posts formatted HTML as the bot, e.g. <code>/send &lt;b&gt;Hello!&lt;/b&gt;</code>
 /intervention calls for help in the configured staff chat.

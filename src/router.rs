@@ -453,7 +453,13 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        if ctx.route_command(&cmd).await?
+        let handled = if matches!(name, "delall" | "delallgo" | "multidel") {
+            self.range_command(&ctx, &cmd).await?;
+            true
+        } else {
+            ctx.route_command(&cmd).await?
+        };
+        if handled
             && config["deleteCommands"] == true
             && !(name == "report" && config["reportClean"] == true)
         {
