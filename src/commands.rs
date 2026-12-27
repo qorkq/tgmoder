@@ -81,6 +81,10 @@ pub fn canonical(name: &str) -> &str {
         "идчата" => "chatid",
         "статистика" => "trend",
         "график" => "graphic",
+        "игра" | "игры" => "game",
+        "кости" | "кубик" => "dice",
+        "слот" => "slot",
+        "жребий" | "лотерея" | "lottery" => "lotteria",
         "свобода" | "свободный" => "free",
         "несвободный" => "unfree",
         "отмена" => "cancel",
@@ -255,7 +259,9 @@ pub fn allowed(input: &Value) -> Value {
         "start" | "help" | "cancel" | "rules" | "link" | "me" | "staff" | "geturl" | "pinned"
         | "report" | "fileid" | "translate" => true,
         "reload" | "info" | "infopvt" | "ban" | "kick" | "unban" | "warn" | "unwarn" | "warns"
-        | "multiban" | "multikick" | "multiunban" => admin || role == "moderator",
+        | "multiban" | "multikick" | "multiunban" | "dice" | "slot" | "lotteria" | "game" => {
+            admin || role == "moderator"
+        }
         "mute" | "unmute" | "rmute" | "runmute" | "multimute" | "multiunmute" => {
             admin || matches!(role, "moderator" | "muter")
         }

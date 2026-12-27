@@ -2,6 +2,14 @@
 use super::{Result, Store, Value, ensure, json, params};
 
 impl Store {
+    pub fn draw_candidates(&self, group: i64) -> Result<Vec<i64>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT id FROM members WHERE chat=?1 AND id>0 AND is_bot=0 AND active=1",
+        )?;
+        Ok(q.query_map([group], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn sanctions(&self, chat: i64, action: &str, now: i64, offset: i64) -> Result<Vec<Value>> {
         ensure!(
             matches!(action, "mute" | "ban") && chat < 0 && offset >= 0,

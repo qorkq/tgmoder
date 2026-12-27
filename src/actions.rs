@@ -682,6 +682,10 @@ impl Context<'_> {
                     | "list"
                     | "graphic"
                     | "trend"
+                    | "game"
+                    | "slot"
+                    | "lotteria"
+                    | "dice"
             )
         {
             return Ok(false);
@@ -790,6 +794,7 @@ impl Context<'_> {
                 };
                 self.action_reply(&link).await?;
             }
+            "game" | "slot" | "lotteria" | "dice" => self.game_command(name, args).await?,
             "trend" | "graphic" => {
                 self.membership_stats(name == "graphic", args).await?;
             }

@@ -10,6 +10,7 @@ mod blocked_media;
 mod challenges;
 mod cleanup;
 mod dispatch;
+mod games;
 mod group_modes;
 mod groups;
 mod guard_status;

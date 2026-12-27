@@ -3126,3 +3126,111 @@ async fn unavailable_counts_are_retried_without_inventing_zeroes() -> Result<()>
     assert!(f.app.store.due("population:", 9000)?.is_empty());
     Ok(())
 }
+
+impl Fixture {
+    fn games(&mut self, group_size: i64) {
+        let base = self.app.api.mock.take().unwrap();
+        let roll = Cell::new(0);
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let v = base(method, body)?;
+            match method {
+                "sendDice" => {
+                    roll.set(roll.get() + 1);
+                    Ok(json!({"dice":{"value":roll.get(),"emoji":body["emoji"]}}))
+                }
+                "getChatMemberCount" => Ok(json!(group_size)),
+                _ => Ok(v),
+            }
+        }));
+    }
+}
+
+#[tokio::test]
+async fn game_turns_belong_to_two_members_of_one_chat_and_cannot_be_replayed() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.games(2);
+    f.message(-1001, 10, 1, "/game").await?;
+    let choose = callback_for(&f.requests("sendMessage")[0], "🎯 Дартс");
+    f.click(-1002, 10, &choose).await?;
+    f.click(-1001, 42, &choose).await?;
+    assert!(f.requests("editMessageText").is_empty());
+    f.click(-1001, 10, &choose).await?;
+    let join = callback_for(&f.requests("editMessageText")[0], "🙋 Принять вызов");
+    f.click(-1001, 10, &join).await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    f.app
+        .store
+        .put("captcha:-1001:42", &json!({"mode":"button"}), 999)?;
+    f.click(-1001, 42, &join).await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    f.app.store.remove("captcha:-1001:42")?;
+    f.click(-1001, 42, &join).await?;
+    f.click(-1001, 43, &join).await?;
+    let first = callback_for(&f.requests("editMessageText")[1], "🎯 Мой ход");
+    f.click(-1001, 42, &first).await?;
+    assert!(f.requests("sendDice").is_empty());
+    f.click(-1001, 10, &first).await?;
+    f.click(-1001, 10, &first).await?;
+    assert_eq!(f.requests("sendDice").len(), 1);
+    let second = callback_for(&f.requests("editMessageText")[2], "🎯 Мой ход");
+    f.click(-1001, 43, &second).await?;
+    f.click(-1001, 42, &second).await?;
+    f.click(-1001, 42, &second).await?;
+    assert_eq!(f.requests("sendDice").len(), 2);
+    let edits = f.requests("editMessageText");
+    assert_eq!(edits.len(), 4);
+    assert!(text(&edits[3]["text"]).contains("Победа за <a href=\"tg://user?id=42\""));
+    assert!(edits[3]["reply_markup"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_dice_sum_topic_and_bounds() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.games(501);
+    f.message(-1001, 42, 1, "/dice 4").await?;
+    f.message(-1001, 10, 2, "/dice 5").await?;
+    f.message(-1001, 10, 3, "/lotteria").await?;
+    assert!(text(&f.requests("sendMessage").last().unwrap()["text"]).contains("до 500"));
+    assert!(f.requests("sendDice").is_empty());
+    f.app.update(&json!({"message":{"chat":chat_info(-1001),"from":{"id":10,"first_name":"T"},
+        "message_id":4,"text":"/dice 4","is_topic_message":true,"message_thread_id":76,"date":100}}),100).await?;
+    let dice = f.requests("sendDice");
+    assert_eq!(dice.len(), 4);
+    assert!(
+        dice.iter()
+            .all(|d| d["emoji"] == "🎲" && d["message_thread_id"] == 76)
+    );
+    assert_eq!(
+        f.requests("sendMessage").last().unwrap()["text"],
+        "🎲 1 + 2 + 3 + 4 = 10"
+    );
+    f.message(-1001, 10, 5, "/slot").await?;
+    assert_eq!(f.requests("sendDice").last().unwrap()["emoji"], "🎰");
+    Ok(())
+}
+
+#[tokio::test]
+async fn draw_cannot_pick_other_groups_departures_or_bots() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.games(500);
+    for (group, id, bot, event) in [
+        (-1001, 11, true, "join"),
+        (-1001, 12, false, "leave"),
+        (-1002, 13, false, "message"),
+    ] {
+        f.app.store.observe(
+            group,
+            &json!({"id":id,"first_name":"A","is_bot":bot}),
+            90,
+            event,
+        )?;
+    }
+    f.message(-1001, 10, 1, "/жребий").await?;
+    assert_eq!(f.app.store.draw_candidates(-1001)?, [10]);
+    let messages = f.requests("sendMessage");
+    let winner = messages.last().unwrap();
+    assert!(text(&winner["text"]).contains("tg://user?id=10"));
+    assert_eq!(winner["parse_mode"], "HTML");
+    Ok(())
+}

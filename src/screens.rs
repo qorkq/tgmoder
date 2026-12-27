@@ -245,7 +245,13 @@ Send /start in a private chat first to receive private replies."
 🕵🏻 /graphic показывает численность группы, вступления и выходы за 7, 14 или 30 дней. Пример — /graphic 7.
 🕵🏻 /trend показывает динамику группы.
 
-В статистику попадают события, которые получил бот.",
+В статистику попадают события, которые получил бот.
+
+<b>Игры</b>
+👮🏻 /game запускает игру на двоих.
+👮🏻 /dice бросает кубик. Укажите число от 2 до 4, чтобы узнать сумму нескольких бросков.
+👮🏻 /slot запускает анимацию игрового автомата.
+👮🏻 /lotteria выбирает случайного участника из известных боту в группе до 500 человек.",
             "<b>Expert commands</b>
 
 /mban, /mmute, /mkick, /munban and /munmute accept up to 20 people. For example, <code>/mmute 123456, @user | 15m flooding</code>. Review the list before confirming.
@@ -266,7 +272,12 @@ Send /start in a private chat first to receive private replies."
 /graphic charts membership, joins and departures over 7, 14 or 30 days. Try /graphic 7.
 /trend shows group growth.
 
-Statistics start when the bot joins."
+Statistics start when the bot joins.
+
+/game starts a two-player match.
+/dice rolls a die. Roll 2 to 4 dice together to see their total.
+/slot spins the Telegram slot machine.
+/lotteria draws a random known member in groups of up to 500 people."
         ),
         "team" => l.pick(
             "<b>👷 Группа персонала</b>\n\nДобавьте бота в закрытую группу команды. Убедитесь, что он может там писать. В основной группе откройте /settings → 🆘 @Admin → «Группа персонала» и отправьте числовой ID закрытой группы.\n\nВключите приём жалоб, чтобы участники могли позвать команду через @admin или /report. Администраторы могут написать <code>/intervention нужна помощь</code> в ответ на сообщение.",
