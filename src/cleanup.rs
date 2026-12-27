@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use tgmoderator::settings::TIMER_KINDS;
 
+#[path = "command_cleanup.rs"]
+pub(crate) mod command_cleanup;
 #[path = "notice_timers.rs"]
 mod notice_timers;
 #[path = "range_cleanup.rs"]
@@ -72,11 +74,7 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                     "delete_notices",
                 ),
                 go(
-                    tr(
-                        en,
-                        "💬 Таймер сообщений участников",
-                        "💬 Member message timer",
-                    ),
+                    tr(en, "♻️ Автоудаление по типам", "♻️ Auto-delete by type"),
                     "delete_timer",
                 ),
                 go(
@@ -88,21 +86,13 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                     "delete_all",
                 ),
                 go(
-                    tr(en, "♻️ Автоудаление сообщений", "♻️ Auto-delete messages"),
+                    tr(en, "🛡 Сообщения нарушителей", "🛡 Offending messages"),
                     "delete_auto",
                 ),
                 back("main"),
             ],
         ),
-        "delete_commands" => simple(
-            tr(
-                en,
-                "🤖 <b>Команды</b>\n\nПосле выполнения команды бот удалит из группы сообщение с этой командой.",
-                "🤖 <b>Commands</b>\n\nRemove commands from the group after processing them.",
-            ),
-            tr(en, "🗑 Удалять команды", "🗑 Delete commands"),
-            "deleteCommands",
-        ),
+        "delete_commands" => command_cleanup::panel(chat, config),
         "delete_edited" => simple(
             tr(
                 en,
@@ -252,8 +242,8 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
         "delete_auto" => simple(
             tr(
                 en,
-                "♻️ <b>Автоудаление сообщений</b>\n\nПо умолчанию бот удаляет сообщения нарушителей. Их можно оставить в чате при выдаче наказания. У фильтров со своей настройкой удаления она имеет приоритет.",
-                "♻️ <b>Auto-delete messages</b>\n\nBy default the bot removes offending messages. You can keep them when applying a penalty. Individual filter settings take precedence.",
+                "🛡 <b>Сообщения нарушителей</b>\n\nПо умолчанию бот удаляет сообщения нарушителей. Их можно оставить в чате при выдаче наказания. У фильтров со своей настройкой удаления она имеет приоритет.",
+                "🛡 <b>Offending messages</b>\n\nBy default the bot removes offending messages. You can keep them when applying a penalty. Individual filter settings take precedence.",
             ),
             tr(
                 en,

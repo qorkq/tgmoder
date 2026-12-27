@@ -330,7 +330,7 @@ impl App {
             || m["edit_date"].is_number()
             || m["text"]
                 .as_str()
-                .is_none_or(|s| !s.trim_start().starts_with(['/', '!', '.']))
+                .is_none_or(|s| !s.trim_start().starts_with(tgmoderator::commands::PREFIXES))
         {
             return Ok(false);
         }
@@ -348,14 +348,7 @@ impl App {
                 continue;
             }
             if ctx.command(cmd).await? {
-                if cfg["deleteCommands"] == true {
-                    self.api
-                        .call(
-                            "deleteMessage",
-                            json!({"chat_id":group,"message_id":m["message_id"]}),
-                        )
-                        .await?;
-                }
+                ctx.clean_command(name).await;
                 return Ok(true);
             }
         }

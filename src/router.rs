@@ -257,7 +257,9 @@ impl App {
             if let Err(error) = self.message(m, edited, now).await {
                 if !edited
                     && (m["chat"]["type"] == "private"
-                        || text(&m["text"]).trim_start().starts_with(['/', '!', '.'])
+                        || text(&m["text"])
+                            .trim_start()
+                            .starts_with(commands::PREFIXES)
                         || self.is_bound_media(m))
                 {
                     let _ = self
@@ -367,9 +369,10 @@ impl App {
         let config = self.config(id)?;
         let cmd = mapped_command(m, &config, &self.bot);
         if self.anonymous_grant(m, &cmd, &config).await? {
-            self.context(chat, &m["sender_chat"], m, &config, "admin", now)
-                .route_command(&cmd)
-                .await?;
+            let ctx = self.context(chat, &m["sender_chat"], m, &config, "admin", now);
+            if ctx.route_command(&cmd).await? {
+                ctx.clean_command(text(&cmd["name"])).await;
+            }
         }
         Ok(())
     }
@@ -697,16 +700,8 @@ impl App {
         } else {
             ctx.route_command(&cmd).await?
         };
-        if handled
-            && config["deleteCommands"] == true
-            && !(name == "report" && config["reportClean"] == true)
-        {
-            self.api
-                .call(
-                    "deleteMessage",
-                    json!({"chat_id":id,"message_id":m["message_id"]}),
-                )
-                .await?;
+        if handled {
+            ctx.clean_command(name).await;
         }
         Ok(())
     }

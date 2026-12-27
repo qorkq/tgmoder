@@ -222,7 +222,7 @@ pub fn prompt(key: &str) -> Option<String> {
 
 fn command_name(input: &str) -> Option<String> {
     let name = input
-        .strip_prefix(['/', '!', '.'])
+        .strip_prefix(commands::PREFIXES)
         .unwrap_or(input)
         .to_lowercase();
     ((1..=32).contains(&name.chars().count())
@@ -247,7 +247,8 @@ pub fn phrase(body: &str) -> String {
 pub fn key_name(id: &str, input: &str) -> Result<String, String> {
     let value = input.trim();
     if id == "replies" {
-        if value.is_empty() || value.starts_with(['/', '!', '.']) || value.chars().count() > 200 {
+        if value.is_empty() || value.starts_with(commands::PREFIXES) || value.chars().count() > 200
+        {
             return Err("Укажите фразу до 200 символов без префикса команды.".into());
         }
         return Ok(phrase(value));
@@ -354,7 +355,7 @@ pub fn change(
 /// to validate against the current bot, including when a message targets another bot.
 pub fn expand(config: &Value, command: &str) -> String {
     let trimmed = command.trim_start();
-    let Some(body) = trimmed.strip_prefix(['/', '!', '.']) else {
+    let Some(body) = trimmed.strip_prefix(commands::PREFIXES) else {
         return command.into();
     };
     let end = body.find(char::is_whitespace).unwrap_or(body.len());
@@ -404,7 +405,7 @@ pub fn magic(config: &Value, message: &Value, cmd: &Value) -> Result<Value, Stri
     match cmd["name"].as_str() {
         Some("magic") => {
             let args = cmd["args"].as_str().unwrap_or_default().trim();
-            let raw = args.strip_prefix(['/', '!', '.']).unwrap_or(args);
+            let raw = args.strip_prefix(commands::PREFIXES).unwrap_or(args);
             let parsed = commands::parse(&json!({"text": expand(config, &format!("/{raw}"))}));
             let name = parsed["name"].as_str().unwrap_or_default();
             if matches!(name, "" | "magic" | "unmagic") || !valid_target(config, name) {
@@ -524,7 +525,7 @@ mod tests {
     #[test]
     fn aliases_preserve_address_arguments_and_permissions() {
         let cfg = edit(&json!({}), "bind_aliases_add", "/тишина = /мут");
-        for prefix in ["/", ".", "!"] {
+        for prefix in commands::PREFIXES {
             let input = format!("{prefix}ТИШИНА@OurBot @alice 15м  причина");
             let expanded = expand(&cfg, &input);
             assert_eq!(expanded, format!("{prefix}mute@OurBot @alice 15м  причина"));

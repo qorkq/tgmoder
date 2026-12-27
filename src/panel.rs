@@ -20,6 +20,8 @@ fn change(
             fields.remove("joinBlock");
         }
         Ok((next, page))
+    } else if crate::cleanup::command_cleanup::handles(key) {
+        crate::cleanup::command_cleanup::change(config, key, value)
     } else if crate::bot_additions::handles(key) {
         crate::bot_additions::change(config, key, value)
     } else if crate::entry_limits::handles(key) {
@@ -813,6 +815,9 @@ impl App {
                         crate::bot_additions::duration(&next, action),
                     )
                     .await?;
+                }
+                if crate::cleanup::command_cleanup::handles(key) && !key.ends_with(".off") {
+                    self.cleanup_rights(group, uid).await?;
                 }
                 if key == "checkInvite.gate" {
                     self.check_invite_rights(&chat).await?;

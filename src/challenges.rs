@@ -296,7 +296,8 @@ pub fn restriction(presentation: bool) -> Value {
 pub fn adequate_introduction(m: &Value) -> bool {
     let value = text(&m["text"]).trim();
     value.chars().filter(|c| c.is_alphabetic()).count() >= 3
-        && !value.starts_with(['/', '!', '.', '@'])
+        && !value.starts_with(tgmoderator::commands::PREFIXES)
+        && !value.starts_with('@')
         && m["forward_origin"].is_null()
         && m["via_bot"].is_null()
         && !m["entities"].as_array().is_some_and(|entities| {

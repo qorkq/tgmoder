@@ -59,6 +59,7 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "adminOnly"
                 | "scanMedia"
                 | "manualSilent"
+                | "deleteCommands"
                 | "deleteAfter"
                 | "timerIgnore"
                 | "timerIgnoreChannels"

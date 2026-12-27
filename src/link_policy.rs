@@ -460,7 +460,7 @@ impl Scan {
     }
     fn command(&mut self, token: &str, username: &str) {
         if let Some((cmd, other)) = token
-            .strip_prefix(['/', '.', '!'])
+            .strip_prefix(crate::commands::PREFIXES)
             .and_then(|v| v.split_once('@'))
         {
             let name = other
@@ -516,8 +516,17 @@ impl Scan {
             }
         }
         let mut plain = 0;
+        // A semicolon is also punctuation separating URLs in plain text.
+        // Inspect a command at the start before splitting on that separator.
+        if let Some(head) = clean
+            .split_whitespace()
+            .next()
+            .filter(|s| s.starts_with(';'))
+        {
+            flags.command(head, policy.bot);
+        }
         for token in clean.split(|c: char| c.is_whitespace() || "()[]{}<>\"'«»,;".contains(c)) {
-            if token.starts_with(['/', '.', '!']) && token.contains('@') {
+            if token.starts_with(crate::commands::PREFIXES) && token.contains('@') {
                 flags.command(token, policy.bot);
             } else if let Some(after) = token.strip_prefix('@') {
                 if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {

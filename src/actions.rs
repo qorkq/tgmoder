@@ -276,7 +276,9 @@ impl Context<'_> {
                 .split_whitespace()
                 .next()
                 .unwrap_or_default();
-            let command = if typed.starts_with(['/', '!', '.']) && typed.chars().count() <= 66 {
+            let command = if typed.starts_with(tgmoderator::commands::PREFIXES)
+                && typed.chars().count() <= 66
+            {
                 crate::moderation::escape(typed)
             } else {
                 format!("/{name}")

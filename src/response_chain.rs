@@ -86,7 +86,7 @@ fn whole(content: &str, needle: &str) -> bool {
 /// A single message triggers at most one answer. A complete match has
 /// priority, then the longest matching phrase, then its lexical order.
 pub fn trigger<'a>(cfg: &'a Value, content: &str) -> Option<&'a str> {
-    if content.trim_start().starts_with(['/', '!', '.']) {
+    if content.trim_start().starts_with(crate::commands::PREFIXES) {
         return None;
     }
     let all = cfg["replies"].as_object()?;

@@ -8403,3 +8403,6 @@ mod entry_limits_tests;
 
 #[path = "group_action_tests.rs"]
 mod group_action_tests;
+
+#[path = "command_cleanup_tests.rs"]
+mod command_cleanup_tests;

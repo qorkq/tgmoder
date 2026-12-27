@@ -1,6 +1,8 @@
 //! Parsing and access checks are deliberately independent of Telegram I/O.
 use serde_json::{Value, json};
 
+pub const PREFIXES: [char; 4] = ['/', '!', '.', ';'];
+
 const MAX_DURATION: u32 = 365 * 86_400;
 
 pub fn canonical(name: &str) -> &str {
@@ -207,7 +209,7 @@ fn is_handle(s: &str) -> bool {
 
 pub fn parse(input: &Value) -> Value {
     let text = input["text"].as_str().unwrap_or("").trim();
-    let Some(body) = text.strip_prefix(['/', '!', '.']) else {
+    let Some(body) = text.strip_prefix(PREFIXES) else {
         return Value::Null;
     };
     let (head, args) = first(body);
