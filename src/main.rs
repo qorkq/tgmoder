@@ -13,6 +13,7 @@ mod challenges;
 mod channel_roles;
 mod cleanup;
 mod dispatch;
+mod entry_limits;
 mod entry_policy;
 mod games;
 mod group_modes;

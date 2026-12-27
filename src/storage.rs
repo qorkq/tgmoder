@@ -389,9 +389,17 @@ impl Store {
     }
 
     pub fn recent_joins(&self, chat: i64, now: i64) -> Result<i64> {
+        self.arrivals_between(chat, now, 60)
+    }
+
+    pub fn arrivals_between(&self, chat: i64, at: i64, seconds: i64) -> Result<i64> {
+        ensure!(
+            (1..=60).contains(&seconds),
+            "Укажите интервал от 1 до 60 секунд."
+        );
         Ok(self.0.query_row(
-            "SELECT count(*) FROM arrivals WHERE chat=?1 AND at>?2-60 AND at<=?2",
-            [chat, now],
+            "SELECT count(*) FROM arrivals WHERE chat=?1 AND at>?2-?3 AND at<=?2",
+            [chat, at, seconds],
             |r| r.get(0),
         )?)
     }
@@ -463,6 +471,12 @@ impl Store {
         );
         if config["checkInvite"] != "gate" {
             Self::drop_invite_gates(tx, chat)?;
+        }
+        if config["lockMass"] != true || config["massAction"] != "mute" {
+            tx.execute(
+                "DELETE FROM state WHERE key GLOB ?1",
+                [format!("mass-mute:{chat}:*")],
+            )?;
         }
         if config["quickClean"] != true {
             for prefix in ["quick-posts", "quick-left"] {

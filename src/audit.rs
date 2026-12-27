@@ -479,6 +479,7 @@ impl App {
                     "quickBlock" | "quickBlockTime" | "quickWindow" | "quickClean" => {
                         "Блокировки → Быстрый выход"
                     }
+                    "massAction" | "massWindow" | "massDuration" => "Блокировки → Массовый вход",
                     "period" => "Настройки наказания",
                     _ if key.starts_with("captcha") => "Капча",
                     _ if key.starts_with("guard") => "Бот-страж",

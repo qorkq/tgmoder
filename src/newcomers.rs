@@ -134,10 +134,12 @@ impl Context<'_> {
     /// Called once, after admission checks. If there is a captcha, replace
     /// its temporary lock directly, without a gap of unrestricted access.
     pub(crate) async fn join_permissions(&self, challenge: Option<&Value>) -> Result<bool> {
-        if self.role != "user"
-            || self.user["is_bot"] == true
-            || entry_policy::join(self.config) != "mute"
-        {
+        if self.role != "user" || self.user["is_bot"] == true {
+            return Ok(false);
+        }
+        let regular = entry_policy::join(self.config) == "mute";
+        let mass = self.pending_mass_mute()?;
+        if !regular && mass.is_none() {
             return Ok(false);
         }
         let group = self.group();
@@ -166,20 +168,37 @@ impl Context<'_> {
             return Ok(false);
         }
         let now = chrono::Utc::now().timestamp();
-        let end = deadline(now, entry_policy::join_time(self.config));
         let mut denied = json!({});
-        for field in entry_policy::denied(self.config) {
-            denied[field] = json!(end);
+        let mut deny = |field: &str, seconds: i64| {
+            let end = deadline(now, seconds);
+            if denied[field]
+                .as_i64()
+                .is_none_or(|current| current != 0 && (end == 0 || end > current))
+            {
+                denied[field] = json!(end);
+            }
+        };
+        if regular {
+            for field in entry_policy::denied(self.config) {
+                deny(field, entry_policy::join_time(self.config));
+            }
+        }
+        if let Some(seconds) = mass {
+            for (field, _) in FIELDS {
+                deny(field, seconds);
+            }
         }
         let seconds = num(&self.config["reactionDelay"]);
         if (30..=31536000).contains(&seconds) {
-            let time = deadline(now, seconds);
-            if denied[REACT].is_null() || (end != 0 && end < time) {
-                denied[REACT] = json!(time);
-            }
+            deny(REACT, seconds);
         }
+        let reason = if mass.is_some() {
+            "Массовое вступление"
+        } else {
+            "Ограничения для новых участников"
+        };
         let raw = json!({"group":group,"id":id,"action":"mute","newcomer":denied,"issued":now,
-            "moderator":self.bot["id"],"reason":"Ограничения для новых участников"});
+            "moderator":self.bot["id"],"reason":reason});
         let Some(ticket) = schedule(&base, raw, now) else {
             return Ok(false);
         };
@@ -187,6 +206,9 @@ impl Context<'_> {
         self.store
             .put(&restriction_key(group, id), &ticket, num(&ticket["next"]))?;
         self.store.remove(&format!("react:{group}:{id}"))?;
+        if mass.is_some() {
+            self.store.remove(&format!("mass-mute:{group}:{id}"))?;
+        }
         let disabled = FIELDS
             .iter()
             .filter(|(k, _)| ticket["newcomer"][*k].is_number())

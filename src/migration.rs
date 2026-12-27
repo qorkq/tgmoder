@@ -205,6 +205,7 @@ fn state(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
         "recentJoin",
         "joinmsg",
         "quick-posts",
+        "mass-mute",
         "quick-left",
         "join-log",
         "verified",

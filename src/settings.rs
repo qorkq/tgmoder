@@ -755,9 +755,9 @@ const FIELDS: &[Field] = &[
     field(
         "block",
         "massLimit",
-        "Лимит вступлений в минуту",
-        "Join limit per minute",
-        number(10, 2, 1000),
+        "Порог массового входа",
+        "Join threshold",
+        number(4, 2, 1000),
     ),
     field(
         "block",
@@ -1159,6 +1159,7 @@ pub fn defaults() -> Value {
         FIELDS
             .iter()
             .map(|f| (f.key.to_owned(), f.kind.initial()))
+            .chain([("massWindow".to_owned(), json!(2))])
             .collect(),
     )
 }
@@ -1711,8 +1712,8 @@ fn description(page: &str, l: Lang) -> &'static str {
             "Allow members to call moderators with @admin or /report. Set the staff chat for /intervention.",
         ),
         "block" => (
-            "Настройте ограничения на вход и добавление ботов. Когда число вступлений за минуту достигает лимита, бот начинает исключать новых участников.",
-            "Manage joins and new bots. New members are removed when the configured one-minute join limit is reached.",
+            "Выберите, кого пускать в группу и что делать при резком росте числа вступлений. Для разового усиления проверок откройте «Временную защиту».",
+            "Choose who can join and how to handle a surge of new members. Use Raid protection to temporarily tighten checks.",
         ),
         "media" => (
             "Выберите типы вложений, на которые будет действовать ограничение.",

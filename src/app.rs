@@ -96,6 +96,17 @@ impl App {
                     base.insert("nightNotices".into(), json!(false));
                 }
             }
+            // Previous versions always counted arrivals within a minute.
+            if !other.contains_key("massWindow")
+                && (other.contains_key("massLimit")
+                    || saved["lockMass"] == true
+                    || other.contains_key("protectionUntil"))
+            {
+                base.insert("massWindow".to_owned(), json!(60));
+                if !other.contains_key("massLimit") {
+                    base.insert("massLimit".to_owned(), json!(10));
+                }
+            }
             // Leave an existing web-only filter scoped to external sites.
             if !other.contains_key("linksAll")
                 && (saved["linksDelete"] == true

@@ -407,11 +407,6 @@ impl Context<'_> {
                 },
                 "Вступление закрыто",
             ))
-        } else if cfg["lockMass"] == true
-            && self.store.recent_joins(chat, self.now)?
-                >= cfg["massLimit"].as_i64().unwrap_or(10).clamp(2, 1000)
-        {
-            Some(("kick", 0, "Массовое вступление"))
         } else if bot && cfg["blockBots"] == true {
             let by_admin = inviter_id > 0
                 && matches!(
@@ -420,7 +415,7 @@ impl Context<'_> {
                 );
             (!by_admin).then_some(("kick", 0, "Добавлять ботов могут только администраторы"))
         } else {
-            None
+            self.mass_sanction()?
         };
         if let Some((action, period, reason)) = sanction {
             self.punish(uid, action, period, reason).await?;
@@ -484,6 +479,7 @@ impl Context<'_> {
         self.cancel_challenge().await?;
         self.clear_join_log();
         self.store.remove(&self.admission_key("invite-gate"))?;
+        self.store.remove(&self.admission_key("mass-mute"))?;
         self.store
             .remove(&format!("reminder:{}:{uid}:entryInvites", self.group()))?;
         self.event(
