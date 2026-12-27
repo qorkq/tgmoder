@@ -53,6 +53,7 @@ mod templates;
 mod tests;
 mod translation;
 mod trial;
+mod trusted_channels;
 mod users;
 mod view_counter;
 mod warning_panel;

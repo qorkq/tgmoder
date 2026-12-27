@@ -43,6 +43,33 @@ pub(crate) fn origin(msg: &Value) -> Option<&'static str> {
     })
 }
 
+/// An ID from the original forward, never the current sender, a quoted
+/// message, the channel's mutable username or a link in the text.
+pub fn channel_source(message: &Value) -> Option<&Value> {
+    let origin = &message["forward_origin"];
+    let source = match origin["type"].as_str() {
+        Some("channel") => &origin["chat"],
+        Some("chat") => &origin["sender_chat"],
+        None if origin.is_null() => &message["forward_from_chat"],
+        _ => return None,
+    };
+    let id = source["id"].as_i64()?;
+    (source["type"] == "channel" && (-9_007_199_254_740_991..0).contains(&id)).then_some(source)
+}
+
+pub(crate) fn trusted(cfg: &Value, message: &Value) -> bool {
+    let Some(channels) = cfg["trustedForwards"].as_object() else {
+        return false;
+    };
+    channel_source(message)
+        .and_then(|c| c["id"].as_i64())
+        .is_some_and(|id| {
+            channels
+                .get(&id.to_string())
+                .is_some_and(|record| record.is_object() && record["revision"].is_string())
+        })
+}
+
 pub(crate) fn policy<'a>(cfg: &'a Value, kind: &str) -> (&'a str, bool) {
     let policy = &cfg["forwardRules"][kind];
     let action = policy["action"]

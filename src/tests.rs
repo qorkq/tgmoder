@@ -7369,3 +7369,111 @@ async fn new_zone_rebuilds_both_night_and_publication_schedules() -> Result<()> 
     assert_eq!(f.app.store.due("repeat:", first)?[0].1["next"], 7 * 3600);
     Ok(())
 }
+
+#[tokio::test]
+async fn a_channel_exception_requires_a_real_forward_and_private_confirmation() -> Result<()> {
+    let f = Fixture::new()?;
+    let group = -1001;
+    f.app.store.save(group, &json!({"forward":"delete"}), 1)?;
+    let channel = json!({"type":"channel","id":-100700,"title":"СМИ <&>","username":"news"});
+    let post = json!({"message":{"from":{"id":10},"chat":chat_info(10),"message_id":4,"date":100,
+        "forward_origin":{"type":"channel","chat":channel},"caption":"Не сохранять текст","photo":[{"file_id":"data"}]}});
+    let key = panel::pending(10, 10);
+    let page = panel::view(&chat_info(group), &f.app.config(group)?, "spam");
+    let open = callback_for(&page, "📢 Разрешённые каналы · 0");
+    f.click(group, 10, &open).await?;
+    let menu = f.events_in("sendMessage", 10).pop().unwrap();
+    assert_eq!(menu["protect_content"], true);
+    assert!(f.events_in("sendMessage", group).is_empty());
+    let add = callback_for(&menu, "＋ Добавить канал");
+    f.click(10, 10, &add).await?;
+    f.message(10, 10, 3, "@news").await?;
+    assert!(f.app.store.get(&key, 100)?["id"].is_null());
+    f.app.update(&post, 100).await?;
+    let review = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&review["text"]).contains("СМИ &lt;&amp;&gt;"));
+    assert!(!review.to_string().contains("Не сохранять"));
+    assert!(
+        !f.app
+            .store
+            .get(&key, 100)?
+            .to_string()
+            .contains("Не сохранять")
+    );
+    let allow = callback_for(&review, "Разрешить");
+    f.click(42, 42, &allow).await?;
+    f.admin.set(false);
+    f.click(10, 10, &allow).await?;
+    assert!(f.app.store.config(group)?["trustedForwards"].is_null());
+    f.admin.set(true);
+    f.click(10, 10, &allow).await?;
+    assert!(f.app.store.get(&key, 0)?.is_null());
+    let cfg = f.app.store.config(group)?;
+    assert_eq!(cfg["trustedForwards"]["-100700"]["title"], "СМИ <&>");
+    assert!(!cfg.to_string().contains("Не сохранять"));
+    let menu = f.requests("editMessageText").pop().unwrap();
+    let remove = callback_for(&menu, "✕ СМИ <&>");
+    assert!(remove.len() <= 64);
+    f.click(10, 10, &remove).await?;
+    assert!(f.app.store.config(group)?["trustedForwards"]["-100700"].is_null());
+    f.click(10, 10, &allow).await?;
+    assert!(f.app.store.config(group)?["trustedForwards"]["-100700"].is_null());
+    f.click(10, 10, &add).await?;
+    f.app.update(&post, 103).await?;
+    let allow2 = callback_for(f.requests("sendMessage").last().unwrap(), "Разрешить");
+    assert_ne!(allow, allow2);
+    f.click(10, 10, &allow2).await?;
+    f.click(10, 10, &remove).await?;
+    assert!(f.app.store.config(group)?["trustedForwards"]["-100700"].is_object());
+    Ok(())
+}
+
+#[tokio::test]
+async fn forwarded_commands_are_data_in_the_channel_editor_even_in_an_album() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "trust:-1001:add").await?;
+    let post = json!({"message":{"from":{"id":10},"chat":chat_info(10),"message_id":4,"date":100,"media_group_id":"photos",
+        "forward_origin":{"type":"channel","chat":{"type":"channel","id":-100700,"title":"Канал"}},"text":"/blacklist"}});
+    f.app.update(&post, 101).await?;
+    f.app.update(&post, 102).await?;
+    assert_eq!(f.requests("sendMessage").len(), 2);
+    let preview = f.requests("sendMessage").pop().unwrap();
+    let allow = callback_for(&preview, "Разрешить");
+    let q = json!({"id":"q","from":{"id":10},"data":allow,
+        "message":{"from":{"id":999},"chat":chat_info(10),"message_id":89}});
+    assert!(f.app.callback(&q, 102).await.is_err());
+    let mut q = q;
+    q["message"]["message_id"] = json!(88);
+    assert!(f.app.callback(&q, 300).await.is_err());
+    assert!(f.app.store.config(-1001)?["trustedForwards"].is_null());
+    Ok(())
+}
+
+#[test]
+fn only_the_forward_filter_honours_a_trusted_numeric_channel_id() {
+    let cfg = json!({"forward":"ban","trustedForwards":{"-100500":{"title":"Новости","revision":"v1"}},
+        "links":"warn","words":"delete","bannedWords":["spam"],"channel":"ban"});
+    let channel = json!({"type":"channel","id":-100500,"title":"Новое имя","username":"new_name"});
+    let hit = |m: Value| tgmoderator::engine::evaluate(&json!({"message":m,"config":cfg}));
+    for mut m in [
+        json!({"forward_origin":{"type":"channel","chat":channel}}),
+        json!({"forward_origin":{"type":"chat","sender_chat":channel}}),
+        json!({"forward_from_chat":channel}),
+    ] {
+        assert!(hit(m.clone()).is_null(), "{m}");
+        m["caption"] = json!("spam");
+        assert_eq!(hit(m.clone())["rule"], "words");
+        m["caption"] = json!("https://example.com");
+        assert_eq!(hit(m)["rule"], "links");
+    }
+    for m in [
+        json!({"forward_origin":{"type":"channel","chat":{"id":-100501,"type":"channel","title":"Новости","username":"new_name"}}}),
+        json!({"forward_origin":{"type":"hidden_user","sender_user_name":"Новости"},"forward_from_chat":channel}),
+        json!({"forward_origin":{"type":"chat","sender_chat":{"id":-100500,"type":"supergroup"}}}),
+        json!({"forward_origin":{"type":"user","sender_user":{"id":100500}}}),
+        json!({"forward_origin":{"type":"channel"},"reply_to_message":{"forward_origin":{"type":"channel","chat":channel}}}),
+    ] {
+        assert_eq!(hit(m)["rule"], "forward");
+    }
+    assert_eq!(hit(json!({"sender_chat":channel}))["rule"], "channel");
+}

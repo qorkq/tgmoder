@@ -159,6 +159,7 @@ pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
             )
         });
     let mut view = crate::subscriptions::decorate(view, id, config, page);
+    crate::trusted_channels::decorate(&mut view, id, config, page);
     if page == "block"
         && let Some(rows) = view["reply_markup"]["inline_keyboard"].as_array_mut()
     {
@@ -640,6 +641,7 @@ impl App {
                     .await?;
                 return Ok(String::new());
             }
+            "trust" => return self.trusted_forward_button(q, &chat, key, now).await,
             "zone" => return self.zone_choice(&chat, q, key, now).await,
             "sub" => return self.subscription_action(q, &chat, key, now).await,
             "audit" => return self.audit_callback(q, &chat, key, now).await,

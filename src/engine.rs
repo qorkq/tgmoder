@@ -808,7 +808,8 @@ pub fn evaluate(input: &Value) -> Value {
     }
     if !join {
         let visible = crate::article::projected(msg);
-        message_checks(input, &visible, source.is_some(), &mut hit);
+        let check_forward = source.is_some() && !crate::settings::forwarding::trusted(config, msg);
+        message_checks(input, &visible, check_forward, &mut hit);
         best.content(&visible, config);
         for attachment in items(&visible["article_media"]) {
             best.content(attachment, config);

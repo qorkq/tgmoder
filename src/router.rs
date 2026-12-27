@@ -455,7 +455,8 @@ impl App {
         }
         if id > 0 && id == uid && chat["type"] == "private" && !by_channel {
             self.store.put(&format!("private:{uid}"), &json!(true), 0)?;
-            if (!edited && self.list_message(m, now).await?)
+            if (!edited && self.trusted_forward_input(m, now).await?)
+                || (!edited && self.list_message(m, now).await?)
                 || self.trial_introduction(m, now).await?
                 || self.selected_group(m, now).await?
                 || self.private_post(m, now).await?
@@ -751,6 +752,11 @@ pub(crate) fn public_error(error: &anyhow::Error) -> String {
         "Пробная проверка ",
         "Список администраторов недоступен.",
         "Список изменился.",
+        "Этот выбор уже недоступен.",
+        "Оставьте хотя бы один день ",
+        "В списке уже 100 каналов.",
+        "Сначала откройте личный чат с ботом",
+        "Keep at least one day",
         "Список предупреждений пуст.",
         "Список уже подключён",
         "Код списка ",
