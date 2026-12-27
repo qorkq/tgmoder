@@ -171,7 +171,10 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
 ◻️ /me отправляет ваши данные и сведения о группе в личный чат.
 🕵🏻 /send публикует HTML от имени бота. Пример — <code>/send &lt;b&gt;Привет, мир!&lt;/b&gt;</code>
 🕵🏻 /intervention передаёт запрос в группу персонала, если её подключил администратор.
-🕵🏻 /fileid в ответ на стикер или GIF показывает его ID.
+◻️ /fileid в ответ на стикер или GIF показывает его ID.
+🕵🏻 <code>/magic !mute 15м</code> в ответ на стикер или GIF назначает ему команду. Снять привязку можно через /unmagic.
+🕵🏻 /topic_default выбирает текущую тему для уведомлений.
+◻️ /translate en переводит текст или подпись из сообщения в ответе, если подключён локальный переводчик.
 
 Для личных ответов сначала отправьте боту /start в личном чате.",
             "<b>Advanced commands</b>
@@ -186,6 +189,9 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
 /send posts formatted HTML as the bot, e.g. <code>/send &lt;b&gt;Hello!&lt;/b&gt;</code>
 /intervention calls for help in the configured staff chat.
 /fileid shows the ID of the sticker or GIF you replied to.
+Reply with <code>/magic !mute 15m</code> to bind a command or /unmagic to remove it.
+/topic_default sets the current topic for group notices.
+/translate en translates the replied-to text or caption if a local translator is available.
 
 Send /start in a private chat first to receive private replies."
         ),

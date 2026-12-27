@@ -26,7 +26,22 @@ const MANAGEMENT: &[(&str, &str)] = &[
     ("trend", "Статистика группы"),
 ];
 
-/// Leave custom command menus configured by the bot owner intact.
+const NEW_GROUP: &[(&str, &str)] = &[
+    ("link", "Ссылка на группу"),
+    ("translate", "Перевести сообщение в ответе"),
+];
+const NEW_MANAGEMENT: &[(&str, &str)] = &[
+    ("topic_default", "Выбрать тему для уведомлений"),
+    ("magic", "Привязать команду к стикеру или GIF"),
+    ("unmagic", "Удалить привязку к стикеру или GIF"),
+];
+
+fn entries(list: &'static [(&'static str, &'static str)]) -> impl Iterator<Item = Value> {
+    list.iter()
+        .map(|(command, description)| json!({"command":command,"description":description}))
+}
+
+/// Upgrade only the original menu shipped with the bot. Leave custom commands intact.
 pub async fn initialize(api: &Api) -> Result<()> {
     for (kind, commands) in [
         ("all_private_chats", PRIVATE),
@@ -35,19 +50,27 @@ pub async fn initialize(api: &Api) -> Result<()> {
     ] {
         let scope = json!({"type":kind});
         let current = api.call("getMyCommands", json!({"scope":scope})).await?;
-        if current.as_array().is_none_or(|a| !a.is_empty()) {
-            continue;
-        }
         let extra = if kind == "all_chat_administrators" {
             GROUP
         } else {
             &[]
         };
-        let items: Vec<Value> = commands
-            .iter()
-            .chain(extra)
-            .map(|(command, description)| json!({"command":command,"description":description}))
-            .collect();
+        let mut items: Vec<_> = entries(commands).chain(entries(extra)).collect();
+        let Some(existing) = current.as_array() else {
+            continue;
+        };
+        if !existing.is_empty() && *existing != items {
+            continue;
+        }
+        if kind == "all_chat_administrators" {
+            items.extend(entries(NEW_MANAGEMENT));
+        }
+        if kind != "all_private_chats" {
+            items.extend(entries(NEW_GROUP));
+        }
+        if *existing == items {
+            continue;
+        }
         api.call("setMyCommands", json!({"scope":scope, "commands":items}))
             .await?;
     }
