@@ -139,6 +139,101 @@ const MEDIA: &[Item] = &[
     ("venue", "Места", "Venues"),
     ("game", "Игры", "Games"),
 ];
+pub type ServiceEvent = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [&'static str],
+);
+pub const SERVICE_EVENTS: &[ServiceEvent] = &[
+    (
+        "deleteJoins",
+        "👋 Вступления",
+        "👋 Joins",
+        &["new_chat_members"],
+    ),
+    (
+        "deleteLeaves",
+        "🚪 Выходы",
+        "🚪 Departures",
+        &["left_chat_member"],
+    ),
+    (
+        "deletePhotoEvents",
+        "🖼 Фото группы",
+        "🖼 Group photo",
+        &["new_chat_photo", "delete_chat_photo"],
+    ),
+    (
+        "deleteTitleEvents",
+        "✏️ Название",
+        "✏️ Group name",
+        &["new_chat_title"],
+    ),
+    (
+        "deletePins",
+        "📌 Закрепления",
+        "📌 Pins",
+        &["pinned_message"],
+    ),
+    (
+        "deleteTopicEvents",
+        "💬 Темы",
+        "💬 Topics",
+        &[
+            "forum_topic_edited",
+            "forum_topic_closed",
+            "forum_topic_reopened",
+            "general_forum_topic_hidden",
+            "general_forum_topic_unhidden",
+        ],
+    ),
+    (
+        "deleteBoostEvents",
+        "⚡ Бусты",
+        "⚡ Boosts",
+        &["boost_added"],
+    ),
+    (
+        "deleteVoiceEvents",
+        "🎙 Видеочаты",
+        "🎙 Video chats",
+        &[
+            "video_chat_started",
+            "video_chat_ended",
+            "video_chat_scheduled",
+            "video_chat_participants_invited",
+        ],
+    ),
+    (
+        "deleteTaskEvents",
+        "☑️ Списки задач",
+        "☑️ Checklists",
+        &["checklist_tasks_added", "checklist_tasks_done"],
+    ),
+    (
+        "deleteCommunityEvents",
+        "👥 Сообщества",
+        "👥 Communities",
+        &[
+            "community_chat_added",
+            "community_chat_joined",
+            "community_chat_removed",
+        ],
+    ),
+    (
+        "deleteTimerEvents",
+        "⏳ Автоудаление",
+        "⏳ Auto-delete",
+        &["message_auto_delete_timer_changed"],
+    ),
+];
+
+pub fn service_field(key: &str) -> Option<&'static str> {
+    let name = key.strip_suffix("NoticeAfter")?;
+    SERVICE_EVENTS.iter().find(|r| r.0 == name).map(|r| r.0)
+}
+
 pub const REPLY_TIMERS: &[&str] = &[
     "welcomeNoticeAfter",
     "goodbyeNoticeAfter",
@@ -1236,6 +1331,10 @@ fn find(key: &str) -> Option<&'static Field> {
 }
 
 pub fn field_label(key: &str) -> Option<String> {
+    if let Some(name) = service_field(key) {
+        let label = SERVICE_EVENTS.iter().find(|e| e.0 == name)?.1;
+        return Some(format!("Служебные сообщения → {label}"));
+    }
     let field = find(key)?;
     let parent = MAIN
         .iter()
@@ -1480,6 +1579,11 @@ pub fn human_duration(mut value: i64, en: bool) -> String {
 }
 
 pub fn prompt(key: &str, config: &Value) -> Option<String> {
+    if service_field(key).is_some() && config["deleteService"] != true {
+        return Some(Lang(config["lang"]=="en").pick(
+            "Через сколько удалить уведомление Telegram? Укажите от 1 секунды до 48 часов, например 30с или 5м. Отправьте 0, чтобы оставлять уведомления. Отмена — /cancel.",
+            "When should the Telegram notice be removed? Send 1 second to 48 hours, e.g. 30s or 5m. Send 0 to keep notices or /cancel to go back.").into());
+    }
     if let Some(prompt) = link_panels::prompt(key, config) {
         return Some(prompt);
     }
@@ -1538,6 +1642,25 @@ fn removes_flood(config: &Value) -> bool {
 }
 
 pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    let (base, op) = key.split_once('.').unwrap_or((key, ""));
+    if let Some(field) = service_field(base) {
+        let stale = "Настройки изменились. Откройте служебные сообщения заново.";
+        if config["deleteService"] == true {
+            return Err(stale.into());
+        }
+        let seconds = match (op, value) {
+            ("now" | "off", None) => 0,
+            ("10" | "30" | "60" | "120" | "300" | "600", None) => op.parse::<i64>().unwrap(),
+            ("", Some(raw)) => crate::commands::timer_seconds(raw)
+                .filter(|v| (0..=172800).contains(v))
+                .ok_or("Укажите задержку от 1 секунды до 48 часов или 0.")?,
+            _ => return Err(stale.into()),
+        };
+        let mut next = config.clone();
+        next[field] = json!(op == "now");
+        next[base] = json!(seconds);
+        return Ok((next, "delete_service".into()));
+    }
     if let Some(mode) = key.strip_prefix("editMode.") {
         if value.is_some() || !matches!(mode, "off" | "late" | "all") {
             return Err("Выберите режим проверки правок заново.".into());

@@ -41,7 +41,8 @@ impl Store {
         kind: &str,
     ) -> Result<()> {
         ensure!(
-            crate::settings::REPLY_TIMERS.contains(&kind)
+            (crate::settings::REPLY_TIMERS.contains(&kind)
+                || crate::settings::service_field(kind).is_some())
                 && chat < 0
                 && mid > 0
                 && sent > 0
@@ -55,9 +56,18 @@ impl Store {
                 "INSERT INTO deletion_queue(chat,message_id,sent,due,kind)
             SELECT ?1,?2,?3,?3+?4,?5 FROM settings WHERE chat=?1
             AND min(172790,json_extract(config,'$.'||?5))=?4
+            AND (?6 IS NULL OR (coalesce(json_extract(config,'$.deleteService'),0)=0
+                AND coalesce(json_extract(config,'$.'||?6),0)=0))
             ON CONFLICT(chat,message_id) DO NOTHING",
             )?
-            .execute(params![chat, mid, sent, seconds, kind])?;
+            .execute(params![
+                chat,
+                mid,
+                sent,
+                seconds,
+                kind,
+                crate::settings::service_field(kind)
+            ])?;
         Ok(())
     }
 

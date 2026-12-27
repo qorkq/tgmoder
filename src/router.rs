@@ -443,14 +443,7 @@ impl App {
                 self.membership(chat, left, m, false, "", now).await?;
             }
             let config = self.config(id)?;
-            if crate::cleanup::remove_service(m, &config) || self.quick_service(m, &config, now)? {
-                self.api
-                    .call(
-                        "deleteMessage",
-                        json!({"chat_id":id,"message_id":m["message_id"]}),
-                    )
-                    .await?;
-            }
+            self.service_cleanup(m, &config, now).await?;
             return Ok(());
         }
         if m["is_automatic_forward"] == true {

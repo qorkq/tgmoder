@@ -35,6 +35,9 @@ fn transferable(key: &str, defaults: &Value) -> bool {
     // IDs, administrative powers, audit destinations and the current emergency
     // state belong to the receiving group. Unknown future fields default to local.
     if settings::REPLY_TIMERS.contains(&key)
+        || settings::SERVICE_EVENTS.iter().any(|e| e.0 == key)
+        || settings::service_field(key).is_some()
+        || matches!(key, "deleteProfileEvents" | "deleteService")
         || matches!(
             key,
             "requiredChannel"

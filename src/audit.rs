@@ -483,6 +483,9 @@ impl App {
                     "botGate" | "botPenalty" | "botWarnTime" | "botMuteTime" | "botBanTime" => {
                         "Блокировки → Добавление ботов"
                     }
+                    "deleteAdminCommands" => "Удаление команд администраторов",
+                    "deleteUserCommands" => "Удаление команд участников",
+                    "editMode" => "Проверка правок",
                     "period" => "Настройки наказания",
                     _ if key.starts_with("captcha") => "Капча",
                     _ if key.starts_with("guard") => "Бот-страж",

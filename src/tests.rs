@@ -8409,3 +8409,6 @@ mod command_cleanup_tests;
 
 #[path = "edit_policy_tests.rs"]
 mod edit_policy_tests;
+
+#[path = "service_cleanup_tests.rs"]
+mod service_cleanup_tests;

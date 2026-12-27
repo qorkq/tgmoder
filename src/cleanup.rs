@@ -11,6 +11,10 @@ pub(crate) mod command_cleanup;
 mod edit_policy;
 #[path = "notice_timers.rs"]
 mod notice_timers;
+#[path = "service_cleanup.rs"]
+mod service_cleanup;
+#[cfg(test)]
+use service_cleanup::remove_service;
 #[path = "range_cleanup.rs"]
 mod range_cleanup;
 
@@ -96,40 +100,8 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
         ),
         "delete_commands" => command_cleanup::panel(chat, config),
         "delete_edited" => edit_policy::panel(chat, config),
-        "delete_service" => screen(
-            tr(
-                en,
-                "💥 <b>Системные сообщения</b>\n\nВыберите события, уведомления о которых нужно удалять. Если включены все события, отдельные настройки не влияют на удаление.",
-                "💥 <b>Service messages</b>\n\nSelect which group events to remove. The all-events switch overrides individual choices.",
-            ),
-            vec![
-                toggle(tr(en, "💥 Все события", "💥 All events"), "deleteService"),
-                toggle(tr(en, "👋 Вход в группу", "👋 Joins"), "deleteJoins"),
-                toggle(
-                    tr(en, "🚪 Выход из группы", "🚪 Departures"),
-                    "deleteLeaves",
-                ),
-                toggle(tr(en, "📌 Закрепление сообщения", "📌 Pins"), "deletePins"),
-                toggle(
-                    tr(en, "🖼 Название и фото", "🖼 Title and photo"),
-                    "deleteProfileEvents",
-                ),
-                toggle(
-                    tr(en, "📞 Видеочаты", "📞 Video chats"),
-                    "deleteVoiceEvents",
-                ),
-                toggle(
-                    tr(en, "💬 Изменения тем", "💬 Topic updates"),
-                    "deleteTopicEvents",
-                ),
-                toggle(tr(en, "⚡ Бусты", "⚡ Boosts"), "deleteBoostEvents"),
-                toggle(
-                    tr(en, "⏳ Изменения автоудаления", "⏳ Auto-delete settings"),
-                    "deleteTimerEvents",
-                ),
-                back("delete"),
-            ],
-        ),
+        "delete_service" => service_cleanup::panel(chat, config, page)?,
+        key if key.starts_with("service.") => service_cleanup::panel(chat, config, page)?,
         "delete_types" => {
             let mut rows = Vec::new();
             for pair in TIMER_KINDS.chunks(2) {
@@ -251,74 +223,8 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
     Some(result)
 }
 
-fn service_kind(m: &Value) -> Option<&'static str> {
-    let has = |keys: &[&str]| keys.iter().any(|key| !m[*key].is_null());
-    if has(&[
-        "supergroup_chat_created",
-        "channel_chat_created",
-        "forum_topic_created",
-    ]) {
-        return Some("protected");
-    }
-    [
-        ("deleteJoins", &["new_chat_members"][..]),
-        ("deleteLeaves", &["left_chat_member"]),
-        ("deletePins", &["pinned_message"]),
-        (
-            "deleteProfileEvents",
-            &["new_chat_title", "new_chat_photo", "delete_chat_photo"],
-        ),
-        (
-            "deleteVoiceEvents",
-            &[
-                "video_chat_started",
-                "video_chat_ended",
-                "video_chat_scheduled",
-                "video_chat_participants_invited",
-            ],
-        ),
-        (
-            "deleteTopicEvents",
-            &[
-                "forum_topic_edited",
-                "forum_topic_closed",
-                "forum_topic_reopened",
-                "general_forum_topic_hidden",
-                "general_forum_topic_unhidden",
-            ],
-        ),
-        ("deleteTimerEvents", &["message_auto_delete_timer_changed"]),
-        ("deleteBoostEvents", &["boost_added"]),
-        (
-            "deleteService",
-            &[
-                "group_chat_created",
-                "migrate_from_chat_id",
-                "migrate_to_chat_id",
-                "chat_background_set",
-                "proximity_alert_triggered",
-                "giveaway_created",
-                "giveaway_completed",
-                "users_shared",
-                "chat_shared",
-                "write_access_allowed",
-                "connected_website",
-            ],
-        ),
-    ]
-    .into_iter()
-    .find(|(_, keys)| has(keys))
-    .map(|(key, _)| key)
-}
-
 pub fn is_service(m: &Value) -> bool {
-    service_kind(m).is_some()
-}
-
-pub fn remove_service(m: &Value, config: &Value) -> bool {
-    service_kind(m).is_some_and(|key| {
-        key != "protected" && (config["deleteService"] == true || config[key] == true)
-    })
+    service_cleanup::kind(m).is_some()
 }
 
 fn ignored(config: &Value, kind: &str) -> bool {

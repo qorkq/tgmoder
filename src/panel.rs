@@ -456,7 +456,9 @@ impl App {
             )
             .await?;
         }
-        if field == "deleteAfter" && num(&config[field]) > 0 {
+        if (field == "deleteAfter" || settings::service_field(field).is_some())
+            && num(&config[field]) > 0
+        {
             self.cleanup_rights(group, uid).await?;
         }
         if field == "requiredChannel" {
@@ -816,7 +818,10 @@ impl App {
                     )
                     .await?;
                 }
-                if matches!(key, "editMode.late" | "editMode.all")
+                if matches!(key, "editMode.late" | "editMode.all" | "deleteService.on")
+                    || (settings::service_field(key.split('.').next().unwrap_or_default())
+                        .is_some()
+                        && !key.ends_with(".off"))
                     || (crate::cleanup::command_cleanup::handles(key) && !key.ends_with(".off"))
                 {
                     self.cleanup_rights(group, uid).await?;
