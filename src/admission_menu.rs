@@ -368,6 +368,12 @@ impl Menu<'_> {
         } else if crate::web_config::web_url().is_none() {
             body.push_str("\n\nМини-приложение пока не подключено. Если Telegram разрешит написать заявителю, проверка придёт в личный чат.");
         }
+        if c["guardRules"] == true
+            && crate::web_config::web_url().is_some()
+            && !crate::web::rules::ready(c)
+        {
+            let _ = write!(body, "\n\n⚠️ {}", crate::web::rules::MISSING);
+        }
         let mut rows = vec![vec![
             self.go("guard_rules", "Правила"),
             self.go("guard_captcha", "🧠 Капча"),
@@ -446,11 +452,15 @@ impl Menu<'_> {
         );
         if rules {
             body.push_str("\n\nСначала покажу правила. Если включена капча, она откроется после согласия с ними.");
-            if text(&self.cfg["rules"]).trim().is_empty()
-                && !self.cfg["attachments"]["rules"].is_object()
-                && !self.cfg["buttons"]["rules"].is_array()
-                && !self.cfg["formatting"]["rules"]["article"].is_object()
-            {
+            if crate::web_config::web_url().is_some() {
+                if !crate::web::rules::ready(self.cfg) {
+                    let _ = write!(body, "\n\n⚠️ {}", crate::web::rules::MISSING);
+                } else if !text(&self.cfg["guardWebRules"]).trim().is_empty() {
+                    body.push_str("\n\nВ мини-приложении использую отдельный текст и кнопки со ссылками из правил группы.");
+                } else {
+                    body.push_str("\n\nВ мини-приложении покажу текст и ссылки HTTPS из правил группы. Вложения останутся в Telegram.");
+                }
+            } else if !crate::web::rules::telegram_ready(self.cfg) {
                 body.push_str("\n\n⚠️ Правила пока пусты. Добавьте их перед включением проверки.");
             }
         } else {
@@ -468,6 +478,16 @@ impl Menu<'_> {
         ]];
         if rules {
             rows.push(vec![self.go("rules", "✍🏻 Настроить правила")]);
+            if crate::web_config::web_url().is_some() {
+                rows.push(vec![
+                    self.edit("guardWebRules", "📝 Текст для мини-приложения"),
+                ]);
+            }
+            rows.push(vec![self.button(
+                "try",
+                "guard_rules",
+                "🧪 Проверить правила на себе",
+            )]);
         } else {
             rows.push(self.expand("guard_modes", parent, "🧩 Способ проверки"));
             if self.open == "guard_modes" {
@@ -636,6 +656,9 @@ pub fn preview(group: &Value, user: &Value, cfg: &Value, guard: bool) -> Value {
 
 pub fn prompt(key: &str) -> Option<String> {
     let instructions = match key {
+        "guardWebRules" => {
+            "Пришлите правила для мини-приложения обычным текстом до 4096 символов. Можно использовать {NAME} и {GROUPNAME}. Кнопки со ссылками возьму из правил группы. Текст команды /rules не изменится."
+        }
         "captchaQuiz" | "guardQuiz" => {
             "Пришлите вопрос и варианты одним сообщением. Начните с вопроса, ниже укажите от 2 до 8 разных ответов, каждый с новой строки. Первый ответ — правильный.\n\nНапример\nКакой месяц идёт после мая?\nИюнь\nАвгуст\nАпрель\n\nЧтобы вернуть случайные задания со значками, отправьте «-»."
         }
@@ -678,6 +701,22 @@ pub fn change(
     {
         if !choice.is_empty() || raw.is_empty() {
             return Some(Err("Пришлите текст одним сообщением.".into()));
+        }
+        if field == "guardWebRules" {
+            if raw == "-" {
+                next.as_object_mut()?.remove(field);
+            } else {
+                if raw.encode_utf16().count() > 4096 || raw.matches('{').count() > 30 {
+                    return Some(Err("Вместятся 4096 символов и до 30 подстановок.".into()));
+                }
+                next[field] = json!(raw);
+                if !crate::web::rules::ready(&next) {
+                    return Some(Err(
+                        "Пришлите текст правил, который увидят участники.".into()
+                    ));
+                }
+            }
+            return Some(Ok((next, "guard_rules".into())));
         }
         let dest = if field == "captchaDuration" {
             "cap_penalty"

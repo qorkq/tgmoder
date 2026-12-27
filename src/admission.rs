@@ -827,10 +827,17 @@ impl Context<'_> {
                         .await?;
                     }
                     if self.config["guardRules"] == true {
+                        if !crate::web::rules::telegram_ready(self.config) {
+                            if query.is_none() {
+                                self.admission_event(Metric::Queued);
+                            }
+                            self.admission_event(Metric::Error);
+                            return Ok(());
+                        }
                         self.admission_template(
                             target,
                             "rules",
-                            "В группе пока нет опубликованных правил.",
+                            "Откройте правила по ссылке перед подтверждением.",
                         )
                         .await?;
                     }

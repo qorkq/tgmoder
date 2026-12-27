@@ -18,6 +18,14 @@ const OLD: &str = "Пробная проверка завершилась. За�
 const HELP: &str = "Откройте личный чат со мной, нажмите «Старт» и повторите проверку.";
 
 fn summary(state: &Value, passed: bool) -> String {
+    if state["rulesTest"] == true {
+        let title = if passed {
+            "✅ Правила приняты."
+        } else {
+            "Вы отказались принять правила."
+        };
+        return format!("{title} Это проба. Права участников и заявки остались без изменений.");
+    }
     if state["providerTest"] == true {
         let service = match text(&state["mode"]) {
             "turnstile" => "Cloudflare Turnstile",
@@ -66,6 +74,7 @@ fn pick(cfg: &Value, scope: &str) -> Result<(&'static str, bool, bool)> {
         "probe_turnstile" => return Ok(("turnstile", true, false)),
         "probe_hcaptcha" => return Ok(("hcaptcha", true, false)),
         "probe_recaptcha" => return Ok(("recaptcha", false, false)),
+        "guard_rules" => return Ok(("rules", true, true)),
         _ => {}
     }
     let rules = scope == "guard" && cfg["guardRules"] == true;
@@ -132,6 +141,7 @@ impl App {
             "probe_turnstile" => "Cloudflare Turnstile",
             "probe_hcaptcha" => "hCaptcha",
             "probe_recaptcha" => "Google reCAPTCHA",
+            "guard_rules" => "Правила перед вступлением",
             _ if guard => "Бот-страж",
             _ => "Капча",
         };
@@ -147,7 +157,9 @@ impl App {
         let mut webdata = Value::Null;
         let (body, correct, count) = if web {
             let token = session::new_id();
-            let (task, correct) = ctx.web_task(mode, rules, &token, timeout);
+            let (task, correct) = ctx
+                .web_task(mode, rules, &token, timeout)
+                .context(crate::web::rules::MISSING)?;
             webdata = task;
             let mut launch = session::button(&ctx, &token, true)?;
             if provider_test {
@@ -155,15 +167,26 @@ impl App {
             }
             rows.push(vec![launch]);
             (
-                format!("Откройте мини-приложение. На проверку отведено {timeout} сек."),
+                format!(
+                    "Откройте мини-приложение. Время на проверку — {}.",
+                    challenges::duration(timeout)
+                ),
                 correct,
                 0,
             )
         } else {
             if mode == "rules" {
-                ctx.admission_template(actor, "rules", "Правила группы пока не опубликованы.")
-                    .await
-                    .map_err(|_| anyhow::anyhow!(HELP))?;
+                ensure!(
+                    crate::web::rules::telegram_ready(cfg),
+                    "Сначала добавьте правила группы."
+                );
+                ctx.admission_template(
+                    actor,
+                    "rules",
+                    "Откройте правила по ссылке перед подтверждением.",
+                )
+                .await
+                .map_err(|_| anyhow::anyhow!(HELP))?;
             }
             let q = challenges::question(mode, cfg, user, chat, timeout, guard);
             protected = q.protected;
@@ -208,7 +231,7 @@ impl App {
         } else {
             challenges::value(cfg, "captchaAction", "mute")
         };
-        let state = json!({"trial":true,"providerTest":provider_test,"nonce":nonce,"message_id":mid,"chat":chat,"user":user,
+        let state = json!({"trial":true,"providerTest":provider_test,"rulesTest":scope=="guard_rules","nonce":nonce,"message_id":mid,"chat":chat,"user":user,
             "guard":guard,"mode":mode,"manual":cfg["approval"]=="manual","declineAll":cfg["approval"]=="decline","penalty":penalty,
             "correct":correct,"count":count,"web":webdata,"expires":end,"next":next});
         let previous = self.store.get(&slot, 0)?;
@@ -269,7 +292,9 @@ impl App {
         self.take_trial(state, now).await?;
         let answer = summary(state, passed);
         let group = num(&state["chat"]["id"]);
-        let parent = if state["providerTest"] == true {
+        let parent = if state["rulesTest"] == true {
+            "guard_rules"
+        } else if state["providerTest"] == true {
             "guard_diagnostics"
         } else if state["guard"] == true {
             "guard"

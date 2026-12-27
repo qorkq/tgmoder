@@ -107,6 +107,7 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "captchaWebButton"
                 | "guardMode"
                 | "guardTime"
+                | "guardWebRules"
                 | "guardQuestion"
                 | "guardAnswers"
                 | "guardWelcomeLocation"
@@ -161,7 +162,7 @@ fn section(key: &str) -> &'static str {
         | "approvalWelcome"
         | "guardWelcome"
         | "guardWelcomeLocation" => "welcome",
-        "rules" | "accessRules" => "rules",
+        "rules" | "accessRules" | "guardWebRules" => "rules",
         "custom" | "aliases" | "replies" | "responseOptions" => "commands",
         "magic" | "magicOn" | "blockedMedia" => "stickers",
         "botGuard" | "approval" => "captcha",

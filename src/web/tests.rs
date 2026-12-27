@@ -431,7 +431,7 @@ async fn administrator_web_trial_and_native_join_never_share_authority() -> Resu
     let cfg = json!({"rules":"Правила для {NAME}","guardMode":"images"});
     let ctx = g.app.context(chat, user, &Value::Null, &cfg, "user", 100);
     let token = session::new_id();
-    let (task, correct) = ctx.web_task("images", true, &token, 180);
+    let (task, correct) = ctx.web_task("images", true, &token, 180).unwrap();
     let trial = json!({"chat":chat,"user":user,"trial":true,"guard":true,"mode":"images","message_id":77,"correct":correct,"web":task,"expires":280});
     g.app.store.put("trial:42", &trial, 280)?;
     session::register(&ctx, &trial)?;
@@ -638,7 +638,7 @@ async fn only_verified_private_probes_appear_in_group_diagnostics() -> Result<()
         .app
         .context(&chat, &user, &Value::Null, &config, "user", 100);
     let token = session::new_id();
-    let (web, _) = ctx.web_task("turnstile", false, &token, 180);
+    let (web, _) = ctx.web_task("turnstile", false, &token, 180).unwrap();
     let trial = json!({"trial":true,"providerTest":true,"guard":true,"mode":"turnstile","web":web,
         "user":user,"chat":chat,"message_id":77,"expires":280});
     g.app.store.put("trial:42", &trial, 280)?;
@@ -833,5 +833,61 @@ async fn retry_after_an_outage_can_still_pass_or_explicitly_refuse_the_rules() -
             vec![if answer { "approve" } else { "decline" }]
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn native_rules_require_readable_content_and_project_only_public_text_and_links() -> Result<()>
+{
+    let g = Guard::new()?;
+    let cfg = json!({"botGuard":true,"guardRules":true,"guardPenalty":"ban",
+        "attachments":{"rules":{"type":"photo","file_id":"private-file"}}});
+    let chat = json!({"id":GROUP,"type":"supergroup","title":"Книжный клуб"});
+    let user = json!({"id":MEMBER,"first_name":"Гость"});
+    let request = json!({"user_chat_id":42000,"query_id":"no-text"});
+    let ctx = g.app.context(&chat, &user, &request, &cfg, "user", 100);
+    assert!(
+        ctx.native_guard(
+            &request,
+            "no-text",
+            Some("https://example.org/check/".parse()?)
+        )
+        .await?
+    );
+    assert_eq!(g.results(), vec!["queue"]);
+    assert!(g.app.store.get("captcha:-1001:42", 0)?.is_null());
+    g.app.sweep(500).await?;
+    assert!(
+        !g.calls
+            .borrow()
+            .iter()
+            .any(|(k, _)| matches!(k.as_str(), "banChatMember" | "sendChatJoinRequestWebApp"))
+    );
+    let (mut edited, dest) =
+        crate::admission_menu::change(&cfg, "guardWebRules", Some("Только по теме, {NAME}."))
+            .unwrap()
+            .unwrap();
+    assert_eq!(dest, "guard_rules");
+    assert_eq!(edited["attachments"], cfg["attachments"]);
+    assert!(edited["rules"].is_null());
+    edited["buttons"] = json!({"rules":[[{"text":"Все пункты","url":"https://example.org/terms","callback_data":"ignore"}]]});
+    let ticket = g.challenge(edited.clone(), "check-rules", 550).await?;
+    let view = session::inspect(
+        &g.app,
+        text(&ticket["web"]["id"]),
+        &identity("check-rules", 550),
+        551,
+    )?;
+    assert_eq!(view["rules"], "Только по теме, Тест <&>.");
+    assert_eq!(
+        view["ruleLinks"],
+        json!([{"text":"Все пункты","url":"https://example.org/terms"}])
+    );
+    assert!(!view.to_string().contains("private-file") && !view.to_string().contains("ignore"));
+    let (reset, _) = crate::admission_menu::change(&edited, "guardWebRules", Some("-"))
+        .unwrap()
+        .unwrap();
+    assert!(reset["guardWebRules"].is_null());
+    assert!(!reset["buttons"]["rules"].is_null());
     Ok(())
 }

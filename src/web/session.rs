@@ -2,7 +2,7 @@
 //! Web App button. The public response is built from an explicit allowlist.
 use super::{auth::Identity, provider::Provider};
 use crate::{
-    app::{App, Context, num, render, text},
+    app::{App, Context, num, text},
     challenges, web_config,
 };
 use anyhow::{Context as _, Result, ensure};
@@ -89,7 +89,7 @@ fn public_view(state: &Value, now: i64) -> Value {
     let mode = text(&state["mode"]);
     let key = Provider::parse(mode).and_then(|p| p.site_key());
     json!({"mode":mode,"siteKey":key,"group":state["chat"]["title"],"trial":state["trial"]==true,
-        "seconds":(num(&state["expires"])-now).max(0),"rules":web["rules"],
+        "seconds":(num(&state["expires"])-now).max(0),"rules":web["rules"],"ruleLinks":web["ruleLinks"],
         "question":web["question"],"choices":web["choices"],"image":web["image"]})
 }
 
@@ -324,15 +324,15 @@ impl Context<'_> {
         rules: bool,
         session: &str,
         timeout: i64,
-    ) -> (Value, usize) {
+    ) -> Option<(Value, usize)> {
         let cfg = self.config;
-        let rules = rules.then(|| {
-            render(
-                challenges::value(cfg, "rules", "Правила группы пока не опубликованы."),
-                self.user,
-                self.chat,
-            )
-        });
+        let content = if rules {
+            Some(super::rules::build(cfg, self.user, self.chat)?)
+        } else {
+            None
+        };
+        let rules = content.as_ref().map(|r| &r.body);
+        let links = content.as_ref().map(|r| &r.links);
         let (question, choices, correct, image) = match mode {
             "math" => {
                 let (q, c, i) = challenges::arithmetic();
@@ -355,10 +355,10 @@ impl Context<'_> {
             }
             _ => (String::new(), vec![], 0, None),
         };
-        (
-            json!({"id":session,"created":self.now,"rules":rules,"question":question,"choices":choices,"image":image}),
+        Some((
+            json!({"id":session,"created":self.now,"rules":rules,"ruleLinks":links,"question":question,"choices":choices,"image":image}),
             correct,
-        )
+        ))
     }
 
     pub(crate) async fn answer_join_query(&self, query: &str, result: &str) -> Result<()> {
@@ -417,7 +417,13 @@ impl Context<'_> {
         endpoint.query_pairs_mut().append_pair("s", &session);
         let timeout = challenges::guard_timeout(cfg);
         let expires = self.now + timeout;
-        let (web, correct) = self.web_task(mode, rules, &session, timeout);
+        let Some((web, correct)) = self.web_task(mode, rules, &session, timeout) else {
+            // An attachment alone is not consent to an unseen set of rules.
+            // Never approve or penalize this request automatically.
+            self.admission_event(Metric::Error);
+            window.answer(self, query, "queue").await?;
+            return Ok(true);
+        };
         let state = json!({"chat":self.chat,"user":self.user,"nonce":session,"request":true,"guard":true,"query":query,
             "target":request["user_chat_id"],"manual":cfg["approval"]=="manual","guardPenalty":cfg["guardPenalty"],
             "expires":expires,"mode":mode,"correct":correct,

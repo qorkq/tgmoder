@@ -123,6 +123,19 @@
     const onlyRules = view.mode === 'rules';
     screen('Правила группы', onlyRules ? '' : 'Шаг 1 из 2');
     content.append(element('p', view.rules, 'rules'));
+    if (Array.isArray(view.ruleLinks)) {
+      for (const link of view.ruleLinks) {
+        let url;
+        try { url = new URL(link.url); } catch { continue; }
+        if (url.protocol !== 'https:' || url.username || url.password || !link.text) continue;
+        const a = element('a', link.text, 'rule-link');
+        a.href = url.href;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.append(element('small', url.hostname + ' ↗'));
+        content.append(a);
+      }
+    }
     button(onlyRules ? 'Принимаю правила' : 'Принимаю и продолжаю', () => onlyRules ? send({}) : task());
     button('Не принимаю', () => {
       screen('Отказаться от правил?');

@@ -45,6 +45,9 @@ h1 { font-size: clamp(1.53rem, 6.7vw, 1.9rem); line-height: 1.15; letter-spacing
 #content { margin-top: 17px; }
 #content p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rules { font-size: 1.035rem; line-height: 1.6; }
+.rule-link { display: block; margin-top: 12px; padding: 11px 14px; border-radius: 12px; background: var(--soft); color: var(--accent); font-weight: 600; overflow-wrap: anywhere; text-decoration: none; }
+.rule-link small { color: var(--quiet); font-weight: 400; margin-top: 2px; }
+.rule-link:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .math { font-size: clamp(1.7rem, 7.1vw, 2rem); font-weight: 600; line-height: 1.3; }
 .task { font-size: 1.075rem; }
 .result { padding: 0; color: var(--quiet); }

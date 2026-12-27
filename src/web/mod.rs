@@ -3,6 +3,7 @@
 //! or Telegram Bot API token is copied into a web handler.
 mod auth;
 pub(crate) mod provider;
+pub(crate) mod rules;
 pub(crate) mod session;
 
 use crate::{
