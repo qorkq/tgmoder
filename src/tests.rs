@@ -2580,3 +2580,163 @@ async fn language_is_separate_for_each_group_and_private_conversation() -> Resul
     assert_eq!(f.app.store.get("language:10", 100)?, "ru");
     Ok(())
 }
+
+impl Fixture {
+    async fn private_backup(&self, user: i64) -> Result<(Value, String)> {
+        self.message(-1001, user, 77, "/backup").await?;
+        let msg = self
+            .requests("sendMessage")
+            .into_iter()
+            .rev()
+            .find(|m| m["chat_id"] == user && text(&m["text"]).contains("/restore "))
+            .unwrap();
+        let data = callback_for(&msg, "🗑 Удалить копию");
+        let code = data.strip_prefix("savecfg:revoke:").unwrap().to_string();
+        Ok((msg, code))
+    }
+    async fn preview_restore(&self, user: i64, code: &str) -> Result<Value> {
+        self.message(-2002, user, 83, &format!("/restore {code}"))
+            .await?;
+        Ok(self
+            .requests("sendMessage")
+            .into_iter()
+            .rev()
+            .find(|m| m["chat_id"] == user && text(&m["text"]).contains("Восстановление настроек"))
+            .unwrap())
+    }
+}
+
+#[tokio::test]
+async fn forwarded_snapshot_moves_templates_commands_and_stickers_and_can_be_undone() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    f.track_target(20).borrow_mut()["status"] = json!("creator");
+    let source = json!({"rules":"Правила","formatting":{"rules":[{"type":"bold","offset":0,"length":7}]},
+       "welcome":"Привет, {name}","attachments":{"welcome":{"type":"photo","file_id":"photo"}},
+       "welcomeOn":true,"custom":{"помощь2":"контакты"},"aliases":{"чат":"staff"},"replies":{"привет":"привет!"},
+       "magic":{"stable":"mute 15м"},"responseOptions":{"custom":{"помощь2":{"private":true}}},
+       "guardMode":"quiz","guardAnswers":["да","нет"],"replyMode":"ignore","captchaMode":"images",
+       "blacklist":[777],"logChat":-5005,"requiredChannel":-3003,"staffChat":-6006,"subscription":"ban",
+       "requireChangeInfo":false,"defaultTopic":2,"repeatText":"чужой анонс","repeatEnabled1":true});
+    let target = json!({"rules":"старый текст","custom":{"старое":"значение"},"blacklist":[321],
+        "logChat":-4444,"staffChat":-5555,"requiredChannel":-9999,"subscription":"mute","defaultTopic":44});
+    f.app.store.save(-1001, &source, 95)?;
+    f.app.store.save(-2002, &target, 95)?;
+    f.app.store.set_role(-2002, 42, "helper")?;
+    let (msg, code) = f.private_backup(20).await?;
+    assert!(!text(&msg["text"]).contains("контакты"));
+    let snap = f.app.store.get(&format!("backup:{code}"), 100)?;
+    for item in [
+        "blacklist",
+        "requiredChannel",
+        "staffChat",
+        "logChat",
+        "requireChangeInfo",
+        "defaultTopic",
+        "replyMode",
+    ] {
+        assert!(snap["config"].get(item).is_none());
+    }
+    let raw = format!("Копия настроек\n\n/restore {code}");
+    let forward = |id| {
+        json!({"message":{"message_id":88,"chat":chat_info(-2002),"text":raw,"date":100,
+        "from":{"id":20},"forward_origin":{"type":"user","sender_user":{"id":id}}}})
+    };
+    assert!(backup::forwarded(&forward(123)["message"], &f.app.bot).is_none());
+    f.app.update(&forward(999), 100).await?;
+    let preview = f
+        .requests("sendMessage")
+        .into_iter()
+        .rev()
+        .find(|m| m["chat_id"] == 20)
+        .unwrap();
+    let apply = callback_for(&preview, "✅ Восстановить");
+    f.click(10, 10, &apply).await?;
+    f.click(-2002, 20, &apply).await?;
+    assert_eq!(f.app.store.config(-2002)?, target);
+    f.click(20, 20, &apply).await?;
+    let restored = f.app.config(-2002)?;
+    for k in [
+        "rules",
+        "formatting",
+        "welcome",
+        "welcomeOn",
+        "attachments",
+        "custom",
+        "responseOptions",
+        "replies",
+        "aliases",
+        "magic",
+        "guardMode",
+        "guardAnswers",
+    ] {
+        assert_eq!(restored[k], source[k], "{k}");
+    }
+    for k in [
+        "blacklist",
+        "logChat",
+        "staffChat",
+        "requiredChannel",
+        "subscription",
+        "defaultTopic",
+    ] {
+        assert_eq!(restored[k], target[k], "{k}");
+    }
+    assert_eq!(restored["requireChangeInfo"], true);
+    assert_eq!(restored["repeatEnabled1"], false);
+    assert_eq!(restored["repeatText"], source["repeatText"]);
+    assert_eq!(f.app.store.roles(-2002, 42)?, ["helper"]);
+    let undo = callback_for(
+        &f.requests("editMessageText").pop().unwrap(),
+        "↩️ Вернуть прежние настройки",
+    );
+    f.click(20, 20, &apply).await?;
+    assert_eq!(f.app.config(-2002)?, restored);
+    f.click(20, 20, &undo).await?;
+    assert_eq!(f.app.store.config(-2002)?, target);
+    assert_eq!(f.app.store.config(-1001)?, source);
+    f.click(20, 20, &apply).await?;
+    assert_eq!(f.app.store.config(-2002)?, target);
+    Ok(())
+}
+
+#[tokio::test]
+async fn backup_revocation_replacement_demotion_and_destination_changes_invalidate_previews()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.track_target(20);
+    owner.borrow_mut()["status"] = json!("creator");
+    f.app.store.save(-1001, &json!({"rules":"новые"}), 90)?;
+    assert!(f.message(-1001, 10, 1, "/backup").await.is_err());
+    let (_, old) = f.private_backup(20).await?;
+    let (saved, code) = f.private_backup(20).await?;
+    assert!(
+        f.message(-2002, 20, 2, &format!("/restore {old}"))
+            .await
+            .is_err()
+    );
+    assert!(
+        f.message(-2002, 10, 3, &format!("/restore {code}"))
+            .await
+            .is_err()
+    );
+    let first = f.preview_restore(20, &code).await?;
+    let apply = callback_for(&first, "✅ Восстановить");
+    owner.borrow_mut()["status"] = json!("member");
+    f.click(20, 20, &apply).await?;
+    assert_eq!(f.app.store.config(-2002)?, json!({}));
+    owner.borrow_mut()["status"] = json!("creator");
+    f.app
+        .store
+        .save(-2002, &json!({"rules":"изменены вручную"}), 101)?;
+    f.click(20, 20, &apply).await?;
+    assert_eq!(f.app.config(-2002)?["rules"], "изменены вручную");
+    let second = f.preview_restore(20, &code).await?;
+    f.click(20, 20, &callback_for(&saved, "🗑 Удалить копию"))
+        .await?;
+    f.click(20, 20, &callback_for(&second, "✅ Восстановить"))
+        .await?;
+    assert_eq!(f.app.config(-2002)?["rules"], "изменены вручную");
+    assert!(f.app.store.get(&format!("backup:{code}"), 100)?.is_null());
+    Ok(())
+}

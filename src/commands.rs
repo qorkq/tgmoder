@@ -22,6 +22,8 @@ pub fn canonical(name: &str) -> &str {
         "роли" => "listroles",
         "настройки" | "параметры" | "config" => "settings",
         "обновить" => "reload",
+        "копия" | "бэкап" => "backup",
+        "восстановить" => "restore",
         "язык" | "language" => "lang",
         "chimpostazioni" | "доступ" => "whosettings",
         "молчание" | "silenzio" => "silence",
@@ -265,7 +267,8 @@ pub fn allowed(input: &Value) -> Value {
         "banlist" => admin || role == "moderator",
         "ammoniti" | "top10" | "views" | "addviews" | "chatid" => admin,
         "cofounder" | "uncofounder" => role == "owner",
-        "whosettings" => matches!(role, "owner" | "cofounder"),
+        "whosettings" | "backup" => matches!(role, "owner" | "cofounder"),
+        "restore" => admin,
         "lang" => admin,
         _ if role_shortcut(name).is_some() => admin,
         "role" | "listroles" | "settings" | "delwarn" | "delban" | "delmute" | "delkick"

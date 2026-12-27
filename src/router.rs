@@ -39,6 +39,9 @@ fn mention_target(m: &Value) -> Option<String> {
 }
 
 fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
+    if let Some(code) = crate::backup::forwarded(m, bot) {
+        return json!({"name":"restore","args":code});
+    }
     let file = m["sticker"]["file_unique_id"]
         .as_str()
         .or_else(|| m["animation"]["file_unique_id"].as_str());
@@ -490,7 +493,14 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if matches!(name, "lang" | "whosettings") {
+        let handled = if name == "backup" {
+            self.create_backup(&ctx).await?;
+            true
+        } else if name == "restore" {
+            self.restore_preview(&ctx, text(&cmd["args"]).trim())
+                .await?;
+            true
+        } else if matches!(name, "lang" | "whosettings") {
             self.group_preferences(&ctx, &cmd).await?;
             true
         } else if matches!(
@@ -556,6 +566,7 @@ fn public_error(error: &anyhow::Error) -> String {
         "Кнопка ",
         "Участник ",
         "Настройки ",
+        "Копия недоступна",
         "Настройка доступна ",
         "Для защиты нужна ",
         "Для отключения режима ",

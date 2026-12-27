@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod admission_state;
 #[path = "history.rs"]
 mod history;
+#[path = "restore_storage.rs"]
+mod restore_storage;
 #[path = "role_storage.rs"]
 mod role_storage;
 #[path = "roster_storage.rs"]
@@ -331,10 +333,16 @@ impl Store {
     }
 
     pub fn save(&self, chat: i64, config: &Value, _now: i64) -> Result<()> {
+        let tx = self.write()?;
+        Self::write_settings(&tx, chat, config)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn write_settings(tx: &Transaction<'_>, chat: i64, config: &Value) -> Result<()> {
         ensure!(config.is_object(), "Настройки должны быть объектом");
         // Preserve the original table layout when upgrading existing databases.
         // Each recurring publication now has its own persistent state entry.
-        let tx = self.write()?;
         tx.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)
             VALUES (?1,?2,'',0,0) ON CONFLICT(chat) DO UPDATE SET config=excluded.config, next_send=0",
             params![chat,config.to_string()])?;
@@ -344,7 +352,6 @@ impl Store {
                 [chat],
             )?;
         }
-        tx.commit()?;
         Ok(())
     }
 

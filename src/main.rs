@@ -4,6 +4,7 @@ mod admission_menu;
 mod api;
 mod app;
 mod authority;
+mod backup;
 mod blocked_media;
 mod challenges;
 mod cleanup;
