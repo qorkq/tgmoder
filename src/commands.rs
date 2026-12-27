@@ -74,6 +74,7 @@ pub fn canonical(name: &str) -> &str {
         "я" | "профиль" => "me",
         "правила" => "rules",
         "ссылка" => "link",
+        "отозватьссылку" => "unlink",
         "закреп" | "закрепить" => "pin",
         "откреп" | "открепить" => "unpin",
         "список" => "list",
@@ -285,7 +286,7 @@ pub fn allowed(input: &Value) -> Value {
         "cofounder" | "uncofounder" | "admin" | "unadmin" => role == "owner",
         "whosettings" | "backup" => matches!(role, "owner" | "cofounder"),
         "restore" | "multisend" | "blacklist" => admin,
-        "lang" => admin,
+        "lang" | "unlink" => admin,
         _ if role_shortcut(name).is_some() => admin,
         "role" | "unrole" | "listroles" | "settings" | "pvtconfig" | "delwarn" | "delban"
         | "delmute" | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin"

@@ -434,6 +434,9 @@ impl App {
         if data.starts_with("trial:") {
             return self.trial_button(q, now).await;
         }
+        if data.starts_with("unlink:") {
+            return self.unlink_callback(q, now).await;
+        }
         if data.starts_with("invite:") {
             return self.invite_callback(q, now).await;
         }

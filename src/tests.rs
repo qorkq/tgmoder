@@ -5330,3 +5330,108 @@ async fn the_welcome_topic_can_override_or_inherit_the_general_message_topic() -
     assert_eq!(f.app.config(-1001)?["defaultTopic"], 12);
     Ok(())
 }
+
+#[tokio::test]
+async fn unlink_is_bound_to_the_actual_group_link_actor_and_live_invitation_rights() -> Result<()> {
+    for reply in [false, true] {
+        let mut f = Fixture::new()?;
+        let admin = f.mock_invites(false);
+        let receipt = json!({"actor":25,"url":"https://t.me/+Demo-ABC","phase":"live","name":"Клуб & друзья","nonce":"issued","until":300});
+        f.app.store.put("invite:-1001:55", &receipt, 300)?;
+        f.message(-1002, 20, 1, "/unlink https://t.me/+Demo-ABC")
+            .await?;
+        f.message(-1001, 20, 2, "/unlink https://t.me/+Primary")
+            .await?;
+        assert!(f.requests("revokeChatInviteLink").is_empty());
+        assert!(
+            !f.requests("sendMessage")
+                .iter()
+                .any(|b| b.to_string().contains("unlink:"))
+        );
+        let mut m = json!({"message":{"chat":chat_info(-1001),"from":{"id":20},"message_id":9,
+            "text":"/unlink https://t.me/+Demo-ABC"}});
+        if reply {
+            m["message"]["text"] = json!("/unlink");
+            m["message"]["reply_to_message"] = json!({"message_id":55,"from":{"id":999}});
+        }
+        f.app.update(&m, 100).await?;
+        let confirm = f.requests("sendMessage").pop().unwrap();
+        assert!(!confirm.to_string().contains("Demo-ABC"));
+        assert!(text(&confirm["text"]).contains("&amp;"));
+        let yes = callback_for(&confirm, "Отозвать");
+        f.click(-1002, 20, &yes).await?;
+        f.click(-1001, 10, &yes).await?;
+        admin.borrow_mut()["can_invite_users"] = json!(false);
+        f.click(-1001, 20, &yes).await?;
+        assert!(f.requests("revokeChatInviteLink").is_empty());
+        admin.borrow_mut()["can_invite_users"] = json!(true);
+        f.click(-1001, 20, &yes).await?;
+        f.click(-1001, 20, &yes).await?;
+        assert_eq!(
+            f.requests("revokeChatInviteLink"),
+            [json!({"chat_id":-1001,"invite_link":receipt["url"]})]
+        );
+        assert!(f.app.store.get("invite:-1001:55", 0)?.is_null());
+        assert!(f.requests("exportChatInviteLink").is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_old_unlink_confirmation_cannot_revoke_a_different_invite_or_outlive_two_minutes()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    f.mock_invites(false);
+    let mut receipt = json!({"actor":20,"url":"https://t.me/+Demo-ABC","phase":"live","nonce":"original","until":0});
+    for (action, now) in [("cancel", 101), ("expired", 220), ("replaced", 105)] {
+        f.app.store.put("invite:-1001:55", &receipt, 0)?;
+        f.message(-1001, 20, 1, "/unlink https://t.me/+Demo-ABC")
+            .await?;
+        let msg = f.requests("sendMessage").pop().unwrap();
+        if action == "cancel" {
+            f.click(-1001, 20, &callback_for(&msg, "Отмена")).await?;
+        }
+        if action == "replaced" {
+            receipt["nonce"] = json!("new");
+            receipt["url"] = json!("https://t.me/+New");
+            f.app.store.put("invite:-1001:55", &receipt, 0)?;
+        }
+        let q = json!({"message":{"chat":chat_info(-1001),"message_id":88,"from":{"id":999}},"from":{"id":20},"data":callback_for(&msg,"Отозвать")});
+        assert!(f.app.unlink_callback(&q, now).await.is_err(), "{action}");
+    }
+    assert!(f.requests("revokeChatInviteLink").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn invite_name_input_rejects_long_or_multiline_values_and_preserves_a_compound_duration()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    f.mock_invites(false);
+    f.message(-1001, 20, 1, "/link 5 минут 30 секунд 3 приглашения")
+        .await?;
+    let card = f.requests("sendMessage").pop().unwrap();
+    f.click(-1001, 20, &callback_for(&card, "🏷 Название"))
+        .await?;
+    let editor = f.requests("editMessageText").pop().unwrap();
+    f.click(-1001, 20, &callback_for(&editor, "✏️ Ввести название"))
+        .await?;
+    let reply = |name: &str| {
+        json!({"message":{"chat":chat_info(-1001),"from":{"id":20},"message_id":8,
+        "reply_to_message":{"message_id":88,"from":{"id":999}},"text":name}})
+    };
+    for raw in ["первый\nвторой", &"x".repeat(33)] {
+        f.app.update(&reply(raw), 101).await?;
+    }
+    assert_eq!(f.app.store.get("invite:-1001:88", 101)?["phase"], "name");
+    f.app.update(&reply("Встреча №1"), 102).await?;
+    let ready = f.requests("editMessageText").pop().unwrap();
+    f.click(-1001, 20, &callback_for(&ready, "✅ Создать ссылку"))
+        .await?;
+    assert_eq!(
+        f.requests("createChatInviteLink"),
+        [json!({"chat_id":-1001,"name":"Встреча №1",
+        "expire_date":430,"member_limit":3,"creates_join_request":false})]
+    );
+    Ok(())
+}

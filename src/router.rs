@@ -925,6 +925,7 @@ impl Context<'_> {
                 }
             }
             "link" => self.link_command(text(&cmd["args"])).await?,
+            "unlink" => self.unlink_command(text(&cmd["args"])).await?,
             "magic" | "unmagic" => {
                 let response = if !self.allowed(name) {
                     "У вас нет прав на эту команду.".to_owned()

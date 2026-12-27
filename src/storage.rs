@@ -518,6 +518,19 @@ impl Store {
         Ok(())
     }
 
+    /// Only links returned by createChatInviteLink and displayed in this
+    /// specific group may be revoked. Never accept arbitrary primary links.
+    pub fn issued_invite(&self, chat: i64, url: &str, now: i64) -> Result<Option<i64>> {
+        let prefix = format!("invite:{chat}:");
+        let key:Option<String>=self.0.query_row(
+            "SELECT key FROM state WHERE key GLOB ?1 AND (expires=0 OR expires>?2)
+                AND json_extract(value,'$.phase') IN ('live','confirm') AND json_extract(value,'$.url')=?3 LIMIT 1",
+                params![format!("{prefix}*"),now,url],|r|r.get(0)).optional()?;
+        Ok(key
+            .and_then(|k| k.strip_prefix(&prefix)?.parse::<i64>().ok())
+            .filter(|id| *id > 0))
+    }
+
     pub fn remove(&self, key: &str) -> Result<()> {
         self.0.execute("DELETE FROM state WHERE key=?1", [key])?;
         Ok(())
