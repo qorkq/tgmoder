@@ -13,6 +13,9 @@ mod admission_stats;
 pub use admission_stats::{AdmissionEvent, AdmissionStats};
 #[path = "history.rs"]
 mod history;
+#[path = "list_enforcement.rs"]
+mod list_enforcement;
+pub use list_enforcement::{ListResult, ListTask};
 #[path = "list_storage.rs"]
 mod list_storage;
 pub use list_storage::ListEntry;
@@ -171,6 +174,7 @@ impl Store {
         store.init_warnings()?;
         store.init_history()?;
         store.init_lists()?;
+        store.init_enforcement()?;
         store.clear_departed_roles()?;
         Ok(store)
     }

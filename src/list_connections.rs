@@ -2,6 +2,8 @@ use super::{App, PAGE, STALE, btn, escape, nav, num, qr, text, timestamp, view};
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::time::Duration;
+#[path = "instant_menu.rs"]
+mod instant_menu;
 
 fn item_name(item: &Value) -> String {
     format!("📛 {} · {}", text(&item["title"]), item["count"])
@@ -153,11 +155,20 @@ impl App {
         let items = self.store.linked_lists(group, now)?;
         let mut rows = vec![];
         for item in &items {
-            rows.push(vec![group_button(
-                group,
-                &format!("➖ {}", item_name(item)),
-                &format!("off.{}", text(&item["link"])),
-            )]);
+            let link = text(&item["link"]);
+            let active = self.store.instant_status(group, link)?["paused"] == false;
+            rows.push(vec![
+                group_button(
+                    group,
+                    &format!("➖ {}", item_name(item)),
+                    &format!("off.{link}"),
+                ),
+                group_button(
+                    group,
+                    if active { "⚡ Вкл" } else { "⚡ Выкл" },
+                    &format!("instant.{link}"),
+                ),
+            ]);
         }
         rows.push(vec![group_button(group, "➕ Выбрать мой список", "own.0")]);
         rows.push(vec![group_button(
@@ -168,7 +179,7 @@ impl App {
         rows.push(vec![btn("📝 Управление списками", "bl:root.0")]);
         rows.push(vec![btn("🔙 К блокировкам", format!("s:{group}:block"))]);
         let body = format!(
-            "📛 <b>Общие чёрные списки</b>\n{}\n\nПодключено · {} из 10\n\nНажмите на подключённый список, чтобы проверить владельца или отключить его. Собственный чёрный список группы продолжит работать отдельно.",
+            "📛 <b>Общие чёрные списки</b>\n{}\n\nПодключено · {} из 10\n\nНажмите на подключённый список, чтобы проверить владельца или отключить его. Кнопка ⚡ открывает мгновенные баны для этого списка. Собственный чёрный список группы продолжит работать отдельно.",
             escape(text(&chat["title"])),
             items.len()
         );
@@ -253,7 +264,7 @@ impl App {
             "Подключить"
         };
         let detail = if detach {
-            "Новые заявки больше не будут проверяться по этому списку. Уже выданные баны сохранятся."
+            "Бот перестанет проверять входящих по этому списку и отменит проверки в очереди мгновенных банов. Уже выданные баны сохранятся."
         } else {
             "Бот отклонит заявку из списка или заблокирует участника при прямом входе. Будущие изменения владельца и редакторов вступят в силу сразу. Состав текущей группы не изменится."
         };
@@ -327,6 +338,9 @@ impl App {
         let chat = self.panel_chat(group, uid).await?;
         let page = match op {
             "open" => self.group_lists(&chat, now)?,
+            "instant" | "enable" | "review" | "run" | "pause" => {
+                self.instant_menu(q, &chat, op, arg, now).await?
+            }
             "own" => {
                 let offset = arg
                     .parse::<i64>()

@@ -487,7 +487,14 @@ impl App {
                 _=tick.tick()=>{}
             }
             let now = chrono::Utc::now().timestamp();
-            let (moderation, publication) = tokio::join!(self.multi_step(now), self.post_step(now));
+            let (moderation, publication, lists) = tokio::join!(
+                self.multi_step(now),
+                self.post_step(now),
+                self.instant_step(now)
+            );
+            if let Err(error) = lists {
+                eprintln!("Общий чёрный список: {error}");
+            }
             if let Err(error) = moderation {
                 eprintln!("Групповая команда: {error}");
             }

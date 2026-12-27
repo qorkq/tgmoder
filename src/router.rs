@@ -176,6 +176,10 @@ impl App {
             let chat = &event["chat"];
             let id = num(&chat["id"]);
             if id < 0 && chat["type"] != "channel" {
+                let member = &event["new_chat_member"];
+                if member["status"] != "administrator" || member["can_restrict_members"] != true {
+                    self.store.pause_instant(id, None)?;
+                }
                 if present(&event["new_chat_member"]) {
                     self.store.remember_group(id, num(&event["from"]["id"]))?;
                 } else {
@@ -205,6 +209,9 @@ impl App {
             let new = &event["new_chat_member"];
             let old = &event["old_chat_member"];
             let (group, person) = (num(&chat["id"]), num(&new["user"]["id"]));
+            if (old["status"] == "creator") != (new["status"] == "creator") {
+                self.store.pause_instant(group, None)?;
+            }
             if matches!(text(&new["status"]), "administrator" | "creator")
                 && new["user"]["is_bot"] != true
             {
@@ -720,6 +727,7 @@ pub(crate) fn public_error(error: &anyhow::Error) -> String {
         "Выберите хотя бы один день ",
         "Настройка доступна ",
         "Для защиты нужна ",
+        "Для мгновенных банов ",
         "Для ограничения канала ",
         "Для блокировки канала ",
         "Для счётчика ",

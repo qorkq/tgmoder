@@ -4647,6 +4647,7 @@ async fn log_disconnect_requires_the_same_panel_actor_and_current_connection() -
 async fn shared_lists_apply_to_guard_queries_ordinary_requests_and_real_joins() -> Result<()> {
     use tgmoderator::storage::ListEntry;
     let f = Fixture::new()?;
+    let deadline = chrono::Utc::now().timestamp() + 7200;
     let db = &f.app.store;
     let key = db.create_list(10, "Пример")?;
     db.edit_list_entries(
@@ -4655,7 +4656,7 @@ async fn shared_lists_apply_to_guard_queries_ordinary_requests_and_real_joins() 
         1,
         &[ListEntry {
             member: 42,
-            expires: 130,
+            expires: deadline,
             note: "спам".into(),
         }],
         false,
@@ -4673,7 +4674,9 @@ async fn shared_lists_apply_to_guard_queries_ordinary_requests_and_real_joins() 
     f.app.update(&req(-1002, json!("other")), 101).await?;
     f.app.update(&req(-1001, Value::Null), 102).await?;
     f.join(-1001, 42, 99).await?;
-    f.app.update(&req(-1001, json!("later")), 131).await?;
+    f.app
+        .update(&req(-1001, json!("later")), deadline + 1)
+        .await?;
     let calls = f.requests("answerChatJoinRequestQuery");
     assert_eq!(calls[0]["result"], "decline");
     assert_eq!(calls[1]["result"], "approve");
@@ -4681,6 +4684,7 @@ async fn shared_lists_apply_to_guard_queries_ordinary_requests_and_real_joins() 
     assert_eq!(f.requests("declineChatJoinRequest").len(), 1);
     assert_eq!(f.requests("banChatMember").len(), 1);
     assert_eq!(f.requests("banChatMember")[0]["user_id"], 42);
+    assert_eq!(f.requests("banChatMember")[0]["until_date"], deadline);
     assert!(db.config(-1001)?["blacklist"].is_null());
     Ok(())
 }
@@ -7001,3 +7005,6 @@ async fn duplicate_anonymous_titles_use_only_founder_defaults_and_forwards_get_n
     );
     Ok(())
 }
+
+#[path = "instant_tests.rs"]
+mod instant_tests;

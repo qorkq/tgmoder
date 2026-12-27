@@ -66,6 +66,7 @@ enum Condition<'a> {
     Any,
     Undo(&'a Value),
     Captcha(&'a Value),
+    SharedList,
 }
 
 pub struct Notice {
@@ -82,6 +83,7 @@ impl Context<'_> {
         seconds: i64,
         live: &Value,
         reason: &str,
+        absolute_deadline: Option<i64>,
     ) -> Result<Value> {
         ensure!(
             seconds == 0 || (30..=31_536_000).contains(&seconds),
@@ -89,7 +91,11 @@ impl Context<'_> {
         );
         let mut body = json!({"chat_id":self.group(),"user_id":id});
         // Telegram converts a remaining period below 30s to a permanent ban.
-        let until = if seconds > 0 && matches!(action, "mute" | "ban") {
+        let until = if let Some(deadline) = absolute_deadline {
+            // The caller has just verified the list and the remaining time.
+            // Recomputing a relative ban here would extend the editor's limit.
+            deadline
+        } else if seconds > 0 && matches!(action, "mute" | "ban") {
             chrono::Utc::now().timestamp() + seconds.max(35)
         } else {
             0
@@ -197,6 +203,19 @@ impl Context<'_> {
             .is_some())
     }
 
+    pub(crate) async fn enforce_shared_entry(&self) -> Result<bool> {
+        Ok(self
+            .apply_punishment(
+                self.actor(),
+                "ban",
+                0,
+                "Общий чёрный список",
+                Condition::SharedList,
+            )
+            .await?
+            .is_some())
+    }
+
     async fn apply_punishment(
         &self,
         id: i64,
@@ -211,6 +230,25 @@ impl Context<'_> {
             .api
             .call("getChatMember", json!({"chat_id":chat,"user_id":id}))
             .await?;
+        // The member lookup may outlive the entry. Read its current deadline
+        // after Telegram responds and never turn a short ban into a permanent
+        // one. Basic groups do not support timed bans.
+        let (action, deadline) = if let Condition::SharedList = condition {
+            let now = chrono::Utc::now().timestamp().max(self.now);
+            let Some(end) = self.store.shared_block_deadline(chat, id, now)? else {
+                return Ok(None);
+            };
+            ensure!(present(&live), "Пользователь не состоит в группе.");
+            if end == 0
+                || (self.chat["type"] == "supergroup" && (60..=31_536_000).contains(&(end - now)))
+            {
+                ("ban", Some(end))
+            } else {
+                ("kick", None)
+            }
+        } else {
+            (action, None)
+        };
         if let Condition::Undo(ticket) = condition {
             ensure!(
                 self.store.get(&restriction_key(chat, id), self.now)? == *ticket
@@ -268,6 +306,7 @@ impl Context<'_> {
                             num(&self.config["warnDuration"]),
                             &live,
                             &format!("Лимит предупреждений ({n}/{limit})"),
+                            None,
                         )
                         .await
                     {
@@ -296,7 +335,9 @@ impl Context<'_> {
             }
             answer
         } else {
-            let applied = self.sanction(id, action, seconds, &live, &reason).await?;
+            let applied = self
+                .sanction(id, action, seconds, &live, &reason, deadline)
+                .await?;
             until = num(&applied["until"]);
             state = applied;
             summary.push_str(action_label(action));

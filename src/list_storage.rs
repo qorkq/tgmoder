@@ -247,6 +247,7 @@ impl Store {
                     VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(list_id,member) DO UPDATE SET
                     expires=excluded.expires,editor=excluded.editor,changed=excluded.changed,note=excluded.note",
                     params![id,row.member,row.expires,actor,now,row.note])?;
+                Self::queue_list_change(&tx, id, row.member, now)?;
             }
         }
         let size: i64 = tx.query_row(

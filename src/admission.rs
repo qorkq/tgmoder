@@ -339,7 +339,11 @@ impl Context<'_> {
 
         let bot = self.user["is_bot"] == true;
         let cfg = self.config;
-        let sanction = if blocked(cfg, uid) || self.shared_block()? {
+        let local_block = blocked(cfg, uid);
+        if !local_block && self.shared_block()? && self.enforce_shared_entry().await? {
+            return Ok(());
+        }
+        let sanction = if local_block {
             Some(("ban", 0, "Чёрный список"))
         } else if matches!(crate::entry_policy::join(cfg), "kick" | "ban") {
             let action = crate::entry_policy::join(cfg);

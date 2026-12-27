@@ -19,6 +19,7 @@ mod group_modes;
 mod groups;
 mod guard_status;
 mod image_challenge;
+mod instant_worker;
 mod invites;
 mod join_deadline;
 mod local_models;
