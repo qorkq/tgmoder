@@ -102,8 +102,12 @@ fn first(s: &str) -> (&str, &str) {
     }
 }
 
-fn multiplier(unit: &str) -> Option<u32> {
-    Some(match unit {
+pub fn duration_unit(unit: &str) -> Option<u32> {
+    // Group Help distinguishes Latin M (a month) from m (a minute).
+    if unit == "M" {
+        return Some(2_592_000);
+    }
+    Some(match unit.to_lowercase().as_str() {
         "s" | "sec" | "secs" | "second" | "seconds" | "с" | "сек" | "секунда" | "секунды"
         | "секунд" => 1,
         "m" | "min" | "mins" | "minute" | "minutes" | "м" | "мин" | "минута" | "минуты"
@@ -145,7 +149,7 @@ pub fn duration(mut tail: &str) -> Option<(u32, &str)> {
         let end = piece
             .find(|c: char| !c.is_alphabetic())
             .unwrap_or(piece.len());
-        let factor = multiplier(&piece[..end].to_lowercase())?;
+        let factor = duration_unit(&piece[..end])?;
         total = total.checked_add(amount.checked_mul(factor)?)?;
         found = true;
         tail = &piece[end..];
@@ -337,6 +341,15 @@ mod tests {
             3_196_830
         );
         assert_eq!(cmd("/mute @user 30s")["seconds"], 30);
+        assert_eq!(cmd("/mute @user 1M")["seconds"], 30 * 86_400);
+        assert_eq!(cmd("/mute @user 1m")["seconds"], 60);
+        assert_eq!(
+            cmd("/ban @user 1M 3d 2h 4m spam")["seconds"],
+            33 * 86_400 + 2 * 3600 + 4 * 60
+        );
+        assert_eq!(cmd("/ban @user 1М")["seconds"], 60);
+        assert_eq!(duration_seconds("12M5d"), Some(365 * 86_400));
+        assert_eq!(duration_seconds("13M"), None);
         assert_eq!(cmd("/mute @user 29s")["invalidDuration"], true);
         assert_eq!(cmd("/mute @user 1d, 2bad")["invalidDuration"], true);
     }
