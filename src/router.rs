@@ -198,12 +198,16 @@ impl App {
             {
                 return self.private_panel(uid, group).await;
             }
+            let en = self.store.get(&format!("language:{uid}"), now)? == "en";
             let payload = match name {
-                "help" => settings::help("main"),
+                "help" => settings::help(if en { "main_en" } else { "main" }),
+                "settings" if en => {
+                    json!({"text":"Send /settings in a group you administer, then choose the private chat option."})
+                }
                 "settings" => {
                     json!({"text":"Откройте /settings в группе, где вы администратор, и нажмите «Открыть в личке бота»."})
                 }
-                _ => settings::home(&self.bot, false),
+                _ => settings::home(&self.bot, en),
             };
             self.api.send(id, payload).await?;
             return Ok(());

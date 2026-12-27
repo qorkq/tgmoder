@@ -139,6 +139,13 @@ impl App {
             "Эта кнопка устарела."
         );
         if let Some(page) = data.strip_prefix("h:") {
+            if id == uid && m["chat"]["type"] == "private" && matches!(page, "home" | "home_en") {
+                self.store.put(
+                    &format!("language:{uid}"),
+                    &json!(if page == "home_en" { "en" } else { "ru" }),
+                    0,
+                )?;
+            }
             let payload = match page {
                 "home" | "home_en" => settings::home(&self.bot, page.ends_with("_en")),
                 _ => settings::help(page),

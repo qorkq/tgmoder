@@ -240,3 +240,18 @@ async fn command_menu_preserves_existing_customizations() -> Result<()> {
     assert_eq!(menus[1]["scope"]["type"], "all_chat_administrators");
     Ok(())
 }
+
+#[tokio::test]
+async fn language_choice_is_private_to_the_user() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "h:home_en").await?;
+    f.message(10, 10, 1, "/help").await?;
+    f.message(11, 11, 1, "/help").await?;
+    f.click(10, 10, "h:home").await?;
+    f.message(10, 10, 2, "/help").await?;
+    let sent = f.requests("sendMessage");
+    assert!(sent[0].to_string().contains("h:basic_en"));
+    assert!(!sent[1].to_string().contains("h:basic_en"));
+    assert!(!sent[2].to_string().contains("h:basic_en"));
+    Ok(())
+}
