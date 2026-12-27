@@ -1954,3 +1954,109 @@ async fn free_is_timed_and_cofounder_is_owner_only() -> Result<()> {
     assert_eq!(f.app.store.roles(-1001, 42)?, ["free"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn private_restriction_lists_check_the_current_rights_and_receipt() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    f.message(-1001, 10, 1, "/mute 42 2ч реклама <ссылка>")
+        .await?;
+    f.message(-1001, 10, 2, "/mutelist").await?;
+    let report = f
+        .requests("sendMessage")
+        .into_iter()
+        .find(|m| m["chat_id"] == 10)
+        .unwrap();
+    assert!(text(&report["text"]).contains("реклама &lt;ссылка&gt;"));
+    let show = callback_for(&report, "1. @demo");
+    f.click(-1001, 10, &show).await?;
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    f.admin.set(false);
+    f.click(10, 10, &show).await?;
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    f.admin.set(true);
+    f.click(10, 10, &show).await?;
+    let item = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(item["chat_id"], 10);
+    let cancel = callback_for(&item, "✅ Снять ограничение");
+    f.message(-1001, 10, 3, "/mute 42 3ч").await?;
+    f.click(10, 10, &cancel).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 2);
+    let late = json!({"status":"member","user":{"id":42}});
+    f.app.reconcile_restriction(-1001, 42, &late, 100).await?;
+    assert_eq!(f.app.store.sanctions(-1001, "mute", 100, 0)?.len(), 1);
+    *live.borrow_mut() = late.clone();
+    f.app.reconcile_restriction(-1001, 42, &late, 100).await?;
+    assert!(f.app.store.sanctions(-1001, "mute", 100, 0)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn activity_reports_do_not_expose_a_hidden_roster_and_stop_after_demotion() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app
+        .store
+        .save(-1001, &json!({"hideUsers":true,"flood":"off"}), 99)?;
+    for id in 21..=35 {
+        f.message(-1001, id, id, "текст").await?;
+    }
+    f.message(-1001, 10, 50, "/top10 7").await?;
+    let first = f.requests("sendMessage");
+    assert_eq!(first[0]["chat_id"], 10);
+    assert_eq!(text(&first[0]["text"]).matches("tg://user").count(), 10);
+    assert!(!text(&first[1]["text"]).contains("tg://user"));
+    f.message(-1001, 10, 51, "/views 7").await?;
+    let reports = f.requests("sendMessage");
+    let list = reports.iter().rev().find(|s| s["chat_id"] == 10).unwrap();
+    let next = callback_for(list, "➡️");
+    f.click(10, 10, &next).await?;
+    assert_eq!(
+        text(&f.requests("editMessageText")[0]["text"])
+            .matches("tg://user")
+            .count(),
+        6
+    );
+    f.admin.set(false);
+    f.click(10, 10, &next).await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn warning_list_shortcut_and_chat_id_preserve_the_right_scope() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/warn 42 тест").await?;
+    f.message(-1001, 10, 2, "/ammoniti").await?;
+    let report = f
+        .requests("sendMessage")
+        .into_iter()
+        .find(|m| m["chat_id"] == 10)
+        .unwrap();
+    assert!(
+        report["reply_markup"]
+            .to_string()
+            .contains("s:-1001:warning_user.42")
+    );
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"message_id":3,"date":100,
+        "message_thread_id":22,"is_topic_message":true,"from":{"id":10},"text":"/chatid"}}),
+            100,
+        )
+        .await?;
+    let sent = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&sent["text"]).contains("<code>-1001</code>"));
+    assert!(text(&sent["text"]).contains("<code>22</code>"));
+    assert_eq!(sent["message_thread_id"], 22);
+    Ok(())
+}

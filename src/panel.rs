@@ -331,6 +331,9 @@ impl App {
                 .captcha_answer(data)
                 .await;
         }
+        if op == "roster" {
+            return self.roster_callback(q, group, key, now).await;
+        }
         if op == "inactive" {
             let role = self.role(group, uid).await?;
             ensure!(admin(&role), "Только для администраторов.");

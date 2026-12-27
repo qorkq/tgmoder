@@ -69,7 +69,14 @@ pub struct Notice {
 }
 
 impl Context<'_> {
-    async fn sanction(&self, id: i64, action: &str, seconds: i64, live: &Value) -> Result<Value> {
+    async fn sanction(
+        &self,
+        id: i64,
+        action: &str,
+        seconds: i64,
+        live: &Value,
+        reason: &str,
+    ) -> Result<Value> {
         ensure!(
             seconds == 0 || (30..=31_536_000).contains(&seconds),
             "Укажите срок от 30 секунд до 365 дней."
@@ -118,6 +125,9 @@ impl Context<'_> {
             _ => bail!("Неизвестный тип наказания."),
         };
         if matches!(action, "mute" | "ban") {
+            state["issued"] = json!(self.now);
+            state["moderator"] = json!(self.actor());
+            state["reason"] = json!(reason);
             self.store.put(&key, &state, until)?;
         } else if (action == "unmute" && current["action"] == "mute")
             || (action == "unban" && current["action"] == "ban")
@@ -196,7 +206,13 @@ impl Context<'_> {
                 let escalation = text(&self.config["warnAction"]);
                 if n >= limit && matches!(escalation, "mute" | "ban" | "kick") {
                     match self
-                        .sanction(id, escalation, num(&self.config["warnDuration"]), &live)
+                        .sanction(
+                            id,
+                            escalation,
+                            num(&self.config["warnDuration"]),
+                            &live,
+                            &format!("Лимит предупреждений ({n}/{limit})"),
+                        )
                         .await
                     {
                         Ok(applied) => {
@@ -224,7 +240,7 @@ impl Context<'_> {
             }
             answer
         } else {
-            let applied = self.sanction(id, action, seconds, &live).await?;
+            let applied = self.sanction(id, action, seconds, &live, &reason).await?;
             until = num(&applied["until"]);
             state = applied;
             summary.push_str(action_label(action));

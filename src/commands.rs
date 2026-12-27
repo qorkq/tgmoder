@@ -56,6 +56,11 @@ pub fn canonical(name: &str) -> &str {
         "закреп" | "закрепить" => "pin",
         "откреп" | "открепить" => "unpin",
         "список" => "list",
+        "муты" => "mutelist",
+        "баны" => "banlist",
+        "warnlist" | "списокварнов" => "ammoniti",
+        "топ" => "top10",
+        "идчата" => "chatid",
         "статистика" => "trend",
         "график" => "graphic",
         "свобода" | "свободный" => "free",
@@ -238,6 +243,9 @@ pub fn allowed(input: &Value) -> Value {
         }
         "rdel" | "rdelall" => admin || matches!(role, "moderator" | "manager" | "cleaner"),
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
+        "mutelist" => admin || matches!(role, "moderator" | "muter"),
+        "banlist" => admin || role == "moderator",
+        "ammoniti" | "top10" | "views" | "addviews" | "chatid" => admin,
         "cofounder" | "uncofounder" => role == "owner",
         _ if role_shortcut(name).is_some() => admin,
         "role" | "listroles" | "settings" | "delwarn" | "delban" | "delmute" | "delkick"

@@ -151,6 +151,7 @@ impl App {
             } else if matches!(text(&old["status"]), "administrator" | "creator") || !present(new) {
                 self.store.forget_group(group, Some(person))?;
             }
+            self.reconcile_restriction(group, person, new, now).await?;
             if present(old) != present(new) {
                 self.membership(chat, &new["user"], &event["from"], present(new), now)
                     .await?;
@@ -477,7 +478,10 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if crate::multi::action(name).is_some() {
+        let handled = if crate::rosters::handles(name) {
+            self.roster_command(&ctx, &cmd).await?;
+            true
+        } else if crate::multi::action(name).is_some() {
             ctx.multi_command(&cmd).await?;
             true
         } else if name == "pvtconfig" {

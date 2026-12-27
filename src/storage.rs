@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod history;
 #[path = "role_storage.rs"]
 mod role_storage;
+#[path = "roster_storage.rs"]
+mod roster_storage;
 #[path = "warnings.rs"]
 mod warnings;
 
@@ -41,6 +43,11 @@ CREATE TABLE IF NOT EXISTS role_expiry (
     PRIMARY KEY(chat,member,role)
 );
 CREATE INDEX IF NOT EXISTS due_roles ON role_expiry(expires);
+CREATE TABLE IF NOT EXISTS member_days (
+    chat INTEGER NOT NULL, day INTEGER NOT NULL, member INTEGER NOT NULL, messages INTEGER NOT NULL,
+    PRIMARY KEY (chat,day,member)
+);
+CREATE INDEX IF NOT EXISTS old_totals ON member_days(day);
 CREATE TABLE IF NOT EXISTS activity (
     chat INTEGER NOT NULL, day TEXT NOT NULL,
     joins INTEGER NOT NULL, leaves INTEGER NOT NULL,
@@ -253,6 +260,13 @@ impl Store {
             RETURNING *")?
             .query_row(params![chat,id,username,name.trim(),is_bot,!leave,sent,if sent {now} else {0},
                 if leave {0} else {now},now,user["first_name"].is_string(),entering,membership],decode_member)?;
+        if sent && id > 0 && !is_bot {
+            tx.execute(
+                "INSERT INTO member_days(chat,day,member,messages) VALUES(?1,?2,?3,1)
+                ON CONFLICT(chat,day,member) DO UPDATE SET messages=messages+1",
+                [chat, now.div_euclid(86400), id],
+            )?;
+        }
         if entering || leaving {
             tx.execute("INSERT INTO activity(chat,day,joins,leaves) VALUES (?1,date(?2,'unixepoch'),?3,?4)
                     ON CONFLICT(chat,day) DO UPDATE SET joins=joins+excluded.joins, leaves=leaves+excluded.leaves",
@@ -417,6 +431,10 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE at<=?1-300", [now])?;
         tx.execute("DELETE FROM deletion_queue WHERE sent<=?1-172800", [now])?;
         tx.execute("DELETE FROM arrivals WHERE at<=?1-60", [now])?;
+        tx.execute(
+            "DELETE FROM member_days WHERE day<=?1-30",
+            [now.div_euclid(86400)],
+        )?;
         tx.execute(
             "DELETE FROM state WHERE expires>0 AND expires<=?1
             AND substr(key,1,7)!='repeat:' AND substr(key,1,9)!='sanction:' AND substr(key,1,10)!='multi-run:'
