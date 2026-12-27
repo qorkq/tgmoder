@@ -397,12 +397,7 @@ impl Context<'_> {
         };
         let deadline = until
             .filter(|t| *t > 0)
-            .map(|t| {
-                format!(
-                    "\n🕒 <b>До:</b> {}",
-                    timestamp(t, num(&self.config["timezone"]))
-                )
-            })
+            .map(|t| format!("\n🕒 <b>До:</b> {}", timestamp(t, self.config)))
             .unwrap_or_default();
         self.send(
             &format!(

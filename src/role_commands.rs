@@ -1,6 +1,6 @@
 //! Commands that add or remove a single local role leave other grants intact.
 //! /role ID <built-in> replaces the standard roles. /role ID user clears all.
-use super::{Context, Result, Target, display_name, flag, label, num, text};
+use super::{Context, Result, Target, display_name, flag, label, text};
 use crate::moderation::{escape, mention, timestamp};
 use serde_json::{Value, json};
 use tgmoderator::commands;
@@ -172,10 +172,7 @@ impl Context<'_> {
             format!("Назначена роль «{}»", label(&edit.role))
         };
         let deadline = if until > 0 {
-            format!(
-                "\n🕒 <b>До:</b> {}",
-                timestamp(until, num(&self.config["timezone"]))
-            )
+            format!("\n🕒 <b>До:</b> {}", timestamp(until, self.config))
         } else {
             String::new()
         };

@@ -311,6 +311,12 @@ impl App {
             || (value.is_empty()
                 && state["op"] != "m"
                 && state["op"] != "poll"
+                && !(field == "timezone"
+                    && state["op"] == "e"
+                    && id == uid
+                    && id > 0
+                    && m["chat"]["type"] == "private"
+                    && m["location"].is_object())
                 && !(accepts_media && templates::attachment(m).is_some())
                 && !((template(field) || accepts_media)
                     && state["op"] == "e"
@@ -325,6 +331,11 @@ impl App {
             "cancel" | "start" | "settings" | "help" | "support" | "lang"
         ) {
             self.store.remove(&key)?;
+            if field == "timezone" && id == uid && id > 0 {
+                self.close_location_keyboard(id, "Выбор часового пояса отменён.")
+                    .await?;
+                return Ok(name == "cancel");
+            }
             if name == "cancel" {
                 self.api
                     .send(id, json!({"text":"Изменение отменено."}))
@@ -342,6 +353,10 @@ impl App {
         let field = text(&state["key"]);
         if crate::authority::founder_setting(field) || crate::named_roles::handles(field) {
             self.require_founder(group, uid).await?;
+        }
+        if state["op"] == "e" && field == "timezone" {
+            self.edit_zone(&chat, &state, m, now).await?;
+            return Ok(true);
         }
         let edited = if state["op"] == "poll" {
             repeat::poll::install(self.config(group)?, &state, m, now)
@@ -583,6 +598,24 @@ impl App {
         let chat = self.panel_chat(group, uid).await?;
         let config = self.config(group)?;
         let state = pending(id, uid);
+        if id == uid
+            && matches!(op, "s" | "x" | "t" | "m" | "b" | "a" | "d" | "e")
+            && key != "timezone"
+        {
+            let old = self.store.get(&state, now)?;
+            if old["key"] == "timezone" && old["selection"].is_null() {
+                self.store.remove_state(&state, &old)?;
+                self.close_location_keyboard(
+                    id,
+                    if config["lang"] == "en" {
+                        "Time zone selection cancelled."
+                    } else {
+                        "Выбор часового пояса отменён."
+                    },
+                )
+                .await?;
+            }
+        }
         if matches!(op, "t" | "e")
             && (crate::authority::founder_setting(key) || crate::named_roles::handles(key))
         {
@@ -607,6 +640,7 @@ impl App {
                     .await?;
                 return Ok(String::new());
             }
+            "zone" => return self.zone_choice(&chat, q, key, now).await,
             "sub" => return self.subscription_action(q, &chat, key, now).await,
             "audit" => return self.audit_callback(q, &chat, key, now).await,
             "mode" => return self.mode_callback(q, &chat, key, now).await,
@@ -754,6 +788,9 @@ impl App {
                     return Ok("Выберите параметр заново.".into());
                 };
                 let mut payload = json!({"text":prompt});
+                if op == "e" && key == "timezone" && id == uid && id > 0 {
+                    payload["reply_markup"] = crate::zone_editor::keyboard(&config);
+                }
                 if id == group {
                     payload["reply_markup"] = json!({"force_reply":true,"input_field_placeholder":"Ответьте на это сообщение"});
                     if m["is_topic_message"] == true {

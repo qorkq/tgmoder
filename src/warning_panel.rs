@@ -122,7 +122,7 @@ impl App {
                 .min(entries.len().saturating_sub(1));
             let mut rows = Vec::new();
             for entry in entries.iter().skip(offset).take(4) {
-                let stamp = |key: &str| timestamp(num(&entry[key]), num(&config["timezone"]));
+                let stamp = |key: &str| timestamp(num(&entry[key]), config);
                 let _ = write!(body, "<b>№ {}</b>", num(&entry["seq"]));
                 if num(&entry["issued"]) > 0 {
                     let _ = write!(body, " · {}", stamp("issued"));

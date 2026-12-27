@@ -125,7 +125,17 @@ fn overview(chat: i64, cfg: &Value, l: Lang) -> Value {
     let n = Window::new(cfg);
     let start = hour(n.start);
     let end = hour(n.end);
-    let tz = format!("UTC{:+}", n.zone / 3600);
+    let now = chrono::Utc::now().timestamp();
+    let tz = n.zone.label(now);
+    let clock = n.zone.format(now, "%d.%m.%Y, %H:%M");
+    let status = if !matches!(mode, "off") && n.active(now) {
+        l.pick("Ограничения действуют", "Restrictions are active")
+    } else {
+        l.pick(
+            "Сейчас без ночных ограничений",
+            "No night restrictions right now",
+        )
+    };
     let notices = cfg["nightNotices"] == true;
     let media = l.pick("Только текст", "Text only");
     let silent = l.pick("Тишина", "Quiet hours");
@@ -142,7 +152,7 @@ fn overview(chat: i64, cfg: &Value, l: Lang) -> Value {
         "Text only removes attachments and stickers. Quiet hours also removes regular messages. Tap the selected mode again to turn it off.");
     let schedule = days_label(n.days, l);
     let body = format!(
-        "🌙 <b>{}</b> · {label}\n\n{schedule} · {start}–{end} ({tz})\n\n{note}",
+        "🌙 <b>{}</b> · {label}\n\n{schedule} · {start}–{end}\n{tz} · {clock}\n{status}\n\n{note}",
         l.pick("Ночной режим", "Night mode")
     );
     let toggle = |title: &str, kind: &str| {
@@ -168,8 +178,8 @@ fn overview(chat: i64, cfg: &Value, l: Lang) -> Value {
             ),
         ],
         vec![button(
-            &format!("🌍 {} · {tz}", l.pick("Часовой пояс", "Time zone")),
-            format!("e:{chat}:timezone"),
+            l.pick("🌍 Часовой пояс", "🌍 Time zone"),
+            format!("s:{chat}:timezone"),
         )],
         vec![
             button(
@@ -210,9 +220,65 @@ fn hour_number(s: &str) -> Option<u8> {
     s.parse::<u8>().ok().filter(|n| *n < 24)
 }
 
+pub(super) fn clock_page(chat: i64, cfg: &Value) -> Value {
+    let l = Lang(cfg["lang"] == "en");
+    let zone = crate::zone::Zone::from(cfg);
+    let at = chrono::Utc::now().timestamp();
+    let name = zone.label(at);
+    let time = zone.format(at, "%d.%m.%Y, %H:%M");
+    let how = if zone.id().is_some() {
+        l.pick(
+            "При сезонном переводе часов расписание останется привязано к местному времени.",
+            "The schedule follows changes to the local clock, including daylight saving time.",
+        )
+    } else {
+        l.pick(
+            "Смещение от UTC постоянно. Выберите город, чтобы учитывать сезонный перевод часов.",
+            "This UTC offset stays fixed. Choose a city to follow daylight saving time.",
+        )
+    };
+    let body = format!(
+        "🌍 <b>{}</b>
+
+<b>{time}</b>
+{name}
+
+{} {how}",
+        l.pick("Время в группе", "Group time"),
+        l.pick(
+            "В этом часовом поясе работают ночной режим и расписание публикаций.",
+            "Night mode and scheduled posts use this time zone."
+        )
+    );
+    screen(
+        &body,
+        vec![
+            vec![button(
+                l.pick("📍 Выбрать часовой пояс", "📍 Set time zone"),
+                format!("e:{chat}:timezone"),
+            )],
+            vec![
+                button(
+                    l.pick("🌙 Ночной режим", "🌙 Night mode"),
+                    format!("s:{chat}:night"),
+                ),
+                button(
+                    l.pick("🌐 Язык группы", "🌐 Language"),
+                    format!("s:{chat}:lang"),
+                ),
+            ],
+            vec![button(
+                l.pick("← К настройкам", "← Settings"),
+                format!("s:{chat}:main"),
+            )],
+        ],
+    )
+}
+
 pub(super) fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
     let l = Lang(cfg["lang"] == "en");
     Some(match page {
+        "timezone" => clock_page(chat, cfg),
         "night" => overview(chat, cfg, l),
         "night_days" => days(chat, cfg, l),
         "night_hours" => chooser(chat, cfg, l, None),

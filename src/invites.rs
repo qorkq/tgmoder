@@ -147,7 +147,7 @@ fn invite_link(raw: &str) -> bool {
         })
 }
 
-fn screen(s: &Value, now: i64, zone: i64) -> Value {
+fn screen(s: &Value, now: i64, zone: impl Into<tgmoderator::zone::Zone>) -> Value {
     let nonce = text(&s["nonce"]);
     let button = |label: &str, op: &str| json!({"text":label,"callback_data":format!("invite:{nonce}:{op}")});
     let mut body = TITLE.to_owned();
@@ -313,7 +313,7 @@ impl Context<'_> {
             self.send(USAGE, json!({})).await?;
             return Ok(());
         };
-        let mut payload = screen(&state, self.now, num(&self.config["timezone"]));
+        let mut payload = screen(&state, self.now, self.config);
         let content = payload["text"].take();
         let sent = self.send(text(&content), payload).await?;
         let mid = num(&sent["message_id"]);
@@ -376,7 +376,7 @@ impl App {
         m: &Value,
         old: &Value,
         mut s: Value,
-        zone: i64,
+        zone: impl Into<tgmoderator::zone::Zone>,
         now: i64,
     ) -> Result<()> {
         let k = key(num(&m["chat"]["id"]), num(&m["message_id"]));
@@ -432,8 +432,7 @@ impl App {
                 self.store.replace_state(&k, &reserved, &live, until)?,
                 "{STALE}"
             );
-            self.edit(m, screen(&live, now, num(&cfg["timezone"])))
-                .await
+            self.edit(m, screen(&live, now, cfg)).await
         }
         .await;
         if let Err(e) = displayed {
@@ -553,8 +552,7 @@ impl App {
             }
             _ => bail!("{STALE}"),
         }
-        self.redraw_invite(m, &old, s, num(&cfg["timezone"]), now)
-            .await?;
+        self.redraw_invite(m, &old, s, &cfg, now).await?;
         Ok(notice)
     }
 
@@ -612,8 +610,7 @@ impl App {
         s[phase] = n;
         s["phase"] = json!("draft");
         let target = json!({"chat":m["chat"],"message_id":mid});
-        self.redraw_invite(&target, &old, s, num(&cfg["timezone"]), now)
-            .await?;
+        self.redraw_invite(&target, &old, s, &cfg, now).await?;
         self.store.remove_state(&input, &pending)?;
         Ok(true)
     }

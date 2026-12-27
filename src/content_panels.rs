@@ -705,7 +705,7 @@ mod tests {
         assert_eq!(rows[0][0]["callback_data"], "t:-6:night.off");
         assert_eq!(rows[0][0]["style"], "success");
         assert_eq!(rows[0][1]["callback_data"], "t:-6:night.delete");
-        assert_eq!(rows[2][0]["callback_data"], "e:-6:timezone");
+        assert_eq!(rows[2][0]["callback_data"], "s:-6:timezone");
         let (cfg, _) = change(&cfg, "night.delete").unwrap();
         assert_eq!(
             evaluate_message(&cfg, json!({"text":"text"}))["action"],

@@ -61,11 +61,7 @@ impl Context<'_> {
             let _ = write!(body, "\nРоли чата  <b>{}</b>", escape(&custom.join(", ")));
         }
         if let Some(joined) = member["joined"].as_i64().filter(|t| *t > 0) {
-            let _ = write!(
-                body,
-                "\nВ группе с {}",
-                timestamp(joined, num(&self.config["timezone"]))
-            );
+            let _ = write!(body, "\nВ группе с {}", timestamp(joined, self.config));
         }
         let deadlines = self.store.role_deadlines(self.group(), id)?;
         self.append_role_terms(&mut body, &deadlines);
@@ -92,7 +88,7 @@ impl Context<'_> {
                 body,
                 "\n🕒 {} до {}",
                 label(role),
-                timestamp(num(until), num(&self.config["timezone"]))
+                timestamp(num(until), self.config)
             );
         }
     }

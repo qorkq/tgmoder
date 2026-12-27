@@ -177,12 +177,7 @@ impl Context<'_> {
                 };
                 line = format!("<b>Запрет на реакции</b>\n{line}");
                 let reason = text(&cmd["reason"]).chars().take(500).collect::<String>();
-                notice_details(
-                    &mut line,
-                    Some(until),
-                    num(&self.config["timezone"]),
-                    &reason,
-                );
+                notice_details(&mut line, Some(until), self.config, &reason);
             }
             "runmute" => {
                 if self.newcomer_reaction(id, None).await?.is_none() {

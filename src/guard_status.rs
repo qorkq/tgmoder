@@ -94,11 +94,7 @@ impl App {
         let web = web_config::web_url().is_some();
         let keys = |mode| flag(web_config::missing(mode).is_none());
         let report = self.store.admission_stats(group, now, 30)?;
-        let when = |metric| {
-            report
-                .last(metric)
-                .map(|t| timestamp(t, num(&cfg["timezone"])))
-        };
+        let when = |metric| report.last(metric).map(|t| timestamp(t, cfg));
         let observations = match (when(Metric::Native), when(Metric::Ordinary)) {
             (Some(at), _) => format!("Последний запрос стражу получен {at}."),
             (None, Some(at)) => format!(

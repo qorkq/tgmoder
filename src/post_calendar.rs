@@ -1,9 +1,13 @@
-//! A recurring post uses the group's fixed UTC offset. For an overnight
+//! A recurring post uses the group's time zone. For an overnight
 //! interval, the day of the week is the day on which the interval starts.
 use super::{button, exists, screen, slot};
 use crate::app::{num, text};
 use chrono::{DateTime, NaiveDateTime, NaiveTime, Timelike, Utc};
 use serde_json::{Value, json};
+use tgmoderator::{
+    night::Window,
+    zone::{Edge, Zone},
+};
 
 const DAY: i64 = 86400;
 const DAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -47,26 +51,34 @@ pub(super) fn prompt(key: &str) -> Option<String> {
     ))
 }
 
-fn offset(cfg: &Value) -> i64 {
-    cfg["timezone"].as_i64().unwrap_or(3).clamp(-12, 14) * 3600
-}
-
 fn clock(s: &str) -> Option<i64> {
     let t = NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()?;
     Some(i64::from(t.num_seconds_from_midnight()))
 }
 
-fn time(s: &str, zone: i64, now: i64, allow_clock: bool) -> Option<i64> {
+fn time(s: &str, zone: &Zone, now: i64, allow_clock: bool) -> Option<i64> {
     if allow_clock && let Some(seconds) = clock(s) {
-        let start = (now + zone).div_euclid(DAY) * DAY + seconds - zone;
-        return Some(if start <= now { start + DAY } else { start });
+        let wall = zone.local(now).div_euclid(DAY) * DAY + seconds;
+        // A repeated time may still be ahead in today's second occurrence.
+        for candidate in [wall, wall + DAY] {
+            for edge in [Edge::Start, Edge::End] {
+                if let Some(at) = zone.resolve(candidate, edge)
+                    && at > now
+                {
+                    return Some(at);
+                }
+            }
+        }
+        return None;
     }
-    let raw = NaiveDateTime::parse_from_str(s, "%d.%m.%Y %H:%M")
+    let wall = NaiveDateTime::parse_from_str(s, "%d.%m.%Y %H:%M")
         .ok()?
         .and_utc()
-        .timestamp()
-        - zone;
-    (raw > now).then_some(raw)
+        .timestamp();
+    let edge = if allow_clock { Edge::Start } else { Edge::End };
+    let raw = zone.resolve(wall, edge)?;
+    // Reject a skipped explicit date rather than silently publishing at another time.
+    (raw > now && zone.local(raw) == wall).then_some(raw)
 }
 
 fn window(raw: &str) -> Option<(i64, i64)> {
@@ -128,8 +140,8 @@ pub(super) fn change(
             next[base] = json!(id);
         }
         ("repeatStart" | "repeatUntil", "", Some(raw)) => {
-            let at = time(raw, offset(cfg), now, prefix == "repeatStart")
-                .ok_or("Укажите дату в будущем в формате ДД.ММ.ГГГГ ЧЧ:ММ.")?;
+            let at = time(raw, &Zone::from(cfg), now, prefix == "repeatStart")
+                .ok_or("Укажите дату в будущем в формате ДД.ММ.ГГГГ ЧЧ:ММ. Время должно существовать в часовом поясе группы.")?;
             next[base] = json!(at);
             let start = num(&next[format!("repeatStart{n}")]);
             let until = num(&next[format!("repeatUntil{n}")]);
@@ -150,34 +162,24 @@ pub(super) fn signature(cfg: &Value, n: usize) -> Value {
     if days == 127 && window.is_null() && start.is_null() && until.is_null() {
         return Value::Null;
     }
-    json!([days, window, start, until, offset(cfg)])
+    json!([days, window, start, until, Zone::from(cfg).signature()])
 }
 
-/// First permitted second at or after the proposed instant. At most eight
-/// local dates are needed even if only one weekday is enabled.
+/// First permitted second at or after the proposed instant.
 pub(super) fn opening(cfg: &Value, n: usize, at: i64) -> Option<i64> {
     let at = at.max(num(&cfg[format!("repeatStart{n}")]));
     let until = num(&cfg[format!("repeatUntil{n}")]);
     if until > 0 && at >= until {
         return None;
     }
-    let zone = offset(cfg);
-    let first = (at + zone).div_euclid(DAY);
-    let mask = day_mask(cfg, n);
-    let (a, b) = window(text(&cfg[format!("repeatWindow{n}")])).unwrap_or((0, DAY));
-    let end = if b <= a { b + DAY } else { b };
-    for day in first - 1..=first + 7 {
-        // Unix day 0 was Thursday. Monday is bit zero.
-        if mask & (1 << ((day + 3).rem_euclid(7))) == 0 {
-            continue;
-        }
-        let midnight = day * DAY - zone;
-        let allowed = at.max(midnight + a);
-        if allowed < midnight + end && (until == 0 || allowed < until) {
-            return Some(allowed);
-        }
-    }
-    None
+    let (start, end) = window(text(&cfg[format!("repeatWindow{n}")])).unwrap_or((0, DAY));
+    let times = Window {
+        start,
+        end,
+        days: day_mask(cfg, n),
+        zone: Zone::from(cfg),
+    };
+    times.opening(at).filter(|t| until == 0 || *t < until)
 }
 
 pub(super) fn next(cfg: &Value, n: usize, now: i64, step: i64) -> i64 {
@@ -195,10 +197,11 @@ pub(super) fn next(cfg: &Value, n: usize, now: i64, step: i64) -> i64 {
 pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
     let set = |title: &str, key: &str| button(title, format!("t:{group}:{key}"));
     let edit = |title: &str, key: &str| button(title, format!("e:{group}:{key}{n}"));
+    let zone = Zone::from(cfg);
     let date = |key: &str, default: &str| {
         cfg[format!("{key}{n}")]
             .as_i64()
-            .and_then(|v| DateTime::from_timestamp(v + offset(cfg), 0))
+            .and_then(|v| DateTime::from_timestamp(zone.local(v), 0))
             .map(|v| v.format("%d.%m.%Y %H:%M").to_string())
             .unwrap_or_else(|| default.into())
     };
@@ -229,8 +232,8 @@ pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
         b
     };
     let mut body = format!(
-        "🗓 <b>Расписание сообщения №{n}</b>\n\nЧасовой пояс группы — UTC{:+}\nНачало — {start}\nОкончание — {end}\nВремя публикаций — {period}\nТема — {topic}\n\nЗелёным отмечены дни публикаций. Ночной интервал относится к дню его начала.",
-        offset(cfg) / 3600
+        "🗓 <b>Расписание сообщения №{n}</b>\n\nЧасовой пояс группы — {}\nНачало — {start}\nОкончание — {end}\nВремя публикаций — {period}\nТема — {topic}\n\nЗелёным отмечены дни публикаций. Ночной интервал относится к дню его начала.",
+        zone.label(Utc::now().timestamp())
     );
     if super::mode(cfg, n) == "messages" {
         body.push_str("\n\nСообщения участников учитываются только в разрешённое время.");
@@ -266,6 +269,53 @@ mod tests {
     use super::*;
     fn at(s: &str) -> i64 {
         DateTime::parse_from_rfc3339(s).unwrap().timestamp()
+    }
+
+    #[test]
+    fn weekly_windows_survive_skipped_and_repeated_hours() {
+        let cfg = json!({"timezoneName":"Europe/Berlin","repeatDays2":64,"repeatWindow2":"02:15–02:45",
+            "nightDays":64,"nightStart":"02:15","nightEnd":"02:45","repeatText":"News"});
+        let spring = at("2026-03-29T01:00:00+00:00");
+        let next = at("2026-04-05T00:15:00+00:00");
+        let n = Window::new(&cfg);
+        assert_eq!(n.next_change(spring - 120), Some((next, true)));
+        assert_eq!(opening(&cfg, 2, spring - 120), Some(next));
+        assert!(
+            change(
+                &cfg,
+                "repeatStart1",
+                Some("29.03.2026 02:32"),
+                spring - 3600
+            )
+            .is_err()
+        );
+        let before = at("2026-10-25T00:15:00+00:00");
+        let after = at("2026-10-25T01:45:00+00:00");
+        for t in (before..after).step_by(60) {
+            assert!(n.active(t));
+            assert_eq!(n.next_change(t), Some((after, false)));
+            assert_eq!(opening(&cfg, 2, t), Some(t));
+        }
+        assert!(!n.active(after));
+        assert_ne!(opening(&cfg, 2, after), Some(after));
+        assert_eq!(
+            time("02:25", &Zone::from(&cfg), before + 30 * 60, true),
+            Some(before + 70 * 60)
+        );
+        let full = Window::new(
+            &json!({"timezoneName":"Europe/Berlin","nightStart":"02:30","nightEnd":"02:00"}),
+        );
+        assert!(full.active(before));
+        assert_eq!(
+            full.next_change(before),
+            Some((at("2026-10-26T01:00:00+00:00"), false))
+        );
+        for (day, expected) in [
+            ("2026-07-07T10:00:00Z", "12:00"),
+            ("2026-12-07T10:00:00Z", "11:00"),
+        ] {
+            assert!(crate::moderation::timestamp(at(day), &cfg).contains(expected));
+        }
     }
 
     #[test]

@@ -37,8 +37,8 @@ pub fn mention(person: &Value) -> String {
     )
 }
 
-pub fn timestamp(at: i64, offset: i64) -> String {
-    let Some(t) = chrono::DateTime::from_timestamp(at + offset.clamp(-12, 14) * 3600, 0) else {
+pub fn timestamp(at: i64, zone: impl Into<tgmoderator::zone::Zone>) -> String {
+    let Some(t) = chrono::DateTime::from_timestamp(zone.into().local(at), 0) else {
         return String::new();
     };
     format!(
@@ -59,9 +59,14 @@ fn action_label(action: &str) -> &'static str {
 }
 
 /// None for one-off actions. A zero deadline is an open-ended restriction.
-pub(crate) fn notice_details(body: &mut String, until: Option<i64>, offset: i64, reason: &str) {
+pub(crate) fn notice_details(
+    body: &mut String,
+    until: Option<i64>,
+    zone: impl Into<tgmoderator::zone::Zone>,
+    reason: &str,
+) {
     match until {
-        Some(t) if t > 0 => body.push_str(&format!("\n<b>До</b>  {}", timestamp(t, offset))),
+        Some(t) if t > 0 => body.push_str(&format!("\n<b>До</b>  {}", timestamp(t, zone))),
         Some(_) => body.push_str("\n<b>Срок</b>  Бессрочно"),
         None => {}
     }
@@ -336,7 +341,7 @@ impl Context<'_> {
         }
         let reason = reason.trim().chars().take(700).collect::<String>();
         let who = mention(&live["user"]);
-        let offset = num(&self.config["timezone"]);
+        let zone = self.config;
         let mut state;
         let mut summary = String::new();
         let mut incomplete = false;
@@ -403,7 +408,7 @@ impl Context<'_> {
             format!("<b>{}</b>\n{who}", action_label(action))
         };
         let timed = matches!(text(&state["action"]), "mute" | "ban" | "warn");
-        notice_details(&mut body, timed.then_some(until), offset, &reason);
+        notice_details(&mut body, timed.then_some(until), zone, &reason);
         if until > 0 {
             summary.push_str(&format!(
                 " · до {}",

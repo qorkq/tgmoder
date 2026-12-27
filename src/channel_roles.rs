@@ -201,7 +201,7 @@ impl Context<'_> {
         } else {
             format!(
                 "до {}",
-                timestamp(self.now + i64::from(seconds), num(&self.config["timezone"]))
+                timestamp(self.now + i64::from(seconds), self.config)
             )
         };
         let token = format!("{:024x}", rand::random::<u128>() >> 32);
@@ -306,7 +306,7 @@ impl App {
         let duration = if until == 0 {
             "без срока".into()
         } else {
-            format!("до {}", timestamp(until, num(&cfg["timezone"])))
+            format!("до {}", timestamp(until, &cfg))
         };
         self.edit(m,json!({"text":format!("➰ <b>Назначена роль «{}»</b>\n\n📢 {} [<code>{channel}</code>]\n⏱ {duration}",label(role),escape(text(&draft["title"]))),"parse_mode":"HTML"})).await?;
         Ok(String::new())

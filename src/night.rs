@@ -1,5 +1,6 @@
 //! Local night windows. Weekdays refer to the start of a window, so an
 //! interval from Friday evening to Saturday morning belongs to Friday.
+use crate::zone::{Edge, Zone};
 use serde_json::Value;
 
 pub const ALL: i64 = 0b111_1111;
@@ -21,11 +22,11 @@ fn time(value: &Value, fallback: i64) -> i64 {
     parse().unwrap_or(fallback)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Window {
     pub start: i64,
     pub end: i64,
-    pub zone: i64,
+    pub zone: Zone,
     pub days: i64,
 }
 
@@ -34,56 +35,65 @@ impl Window {
         Self {
             start: time(&cfg["nightStart"], 23 * 3600),
             end: time(&cfg["nightEnd"], 7 * 3600),
-            zone: cfg["timezone"].as_i64().unwrap_or(3).clamp(-12, 14) * 3600,
+            zone: Zone::from(cfg),
             days: days(cfg),
         }
     }
 
-    fn selected(self, local_day: i64) -> bool {
-        // 1970-01-01 was Thursday. Monday is bit zero.
+    fn selected(&self, local_day: i64) -> bool {
+        // Unix day 0 was Thursday. Monday is bit zero.
         self.days & (1 << (local_day + 3).rem_euclid(7)) != 0
     }
 
-    pub fn active(self, now: i64) -> bool {
-        let local = now.saturating_add(self.zone);
-        let day = local.div_euclid(DAY);
-        let t = local.rem_euclid(DAY);
-        if self.start <= self.end {
-            self.start <= t && t < self.end && self.selected(day)
-        } else if t >= self.start {
-            self.selected(day)
-        } else {
-            t < self.end && self.selected(day - 1)
-        }
-    }
-
-    /// The next transition strictly after `now`, in UTC. The flag is true
-    /// for an opening boundary and false for an ending boundary.
-    pub fn next_change(self, now: i64) -> Option<(i64, bool)> {
-        if self.start == self.end {
+    fn interval(&self, date: i64) -> Option<(i64, i64)> {
+        if self.start == self.end || !self.selected(date) {
             return None;
         }
-        let local = now.checked_add(self.zone)?;
-        let day = local.div_euclid(DAY);
-        for date in day - 1..=day + 7 {
-            if !self.selected(date) {
-                continue;
-            }
-            let midnight = date.checked_mul(DAY)?.checked_sub(self.zone)?;
-            let start = midnight.checked_add(self.start)?;
-            let end =
-                midnight.checked_add(self.end + if self.start > self.end { DAY } else { 0 })?;
-            if start > now {
-                return Some((start, true));
-            }
-            if end > now {
-                return Some((end, false));
-            }
+        let midnight = date.checked_mul(DAY)?;
+        let a = midnight.checked_add(self.start)?;
+        let b = midnight.checked_add(self.end + if self.start > self.end { DAY } else { 0 })?;
+        let start = self.zone.resolve(a, Edge::Start)?;
+        let end = self.zone.resolve(b, Edge::End)?;
+        // A daily interval lying fully inside a spring gap does not exist.
+        (start < end).then_some((start, end))
+    }
+
+    pub fn active(&self, now: i64) -> bool {
+        let day = self.zone.local(now).div_euclid(DAY);
+        (day - 1..=day)
+            .filter_map(|d| self.interval(d))
+            .any(|(a, b)| a <= now && now < b)
+    }
+
+    /// The extra week covers a once-a-week window skipped by a clock jump.
+    fn upcoming(&self, now: i64) -> impl Iterator<Item = (i64, i64)> + '_ {
+        let day = self.zone.local(now).div_euclid(DAY);
+        (day - 1..=day + 14)
+            .filter_map(|d| self.interval(d))
+            .filter(move |&(_, b)| b > now)
+    }
+
+    pub fn opening(&self, now: i64) -> Option<i64> {
+        self.upcoming(now).next().map(|(start, _)| start.max(now))
+    }
+
+    /// The next real transition after now. Merge adjacent or overlapping
+    /// periods so the repeated autumn hour cannot trigger phantom notices.
+    pub fn next_change(&self, now: i64) -> Option<(i64, bool)> {
+        let mut spans = self.upcoming(now);
+        let (start, mut end) = spans.next()?;
+        if start > now {
+            return Some((start, true));
         }
-        None
+        for (next, finish) in spans {
+            if next > end {
+                break;
+            }
+            end = end.max(finish);
+        }
+        Some((end, false))
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

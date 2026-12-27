@@ -7267,3 +7267,105 @@ async fn night_notices_retry_rate_limits_but_never_repeat_an_uncertain_send() ->
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn timezone_editor_uses_a_private_pin_without_storing_coordinates() -> Result<()> {
+    let f = Fixture::new()?;
+    let group = -1001;
+    let key = panel::pending(10, 10);
+    f.click(10, 10, "e:-1001:timezone").await?;
+    let prompt = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(
+        prompt["reply_markup"]["keyboard"][0][0]["request_location"],
+        true
+    );
+    let mark = json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":21,"date":100,
+        "location":{"latitude":27.71723,"longitude":85.32417}}});
+    f.app.update(&mark, 100).await?;
+    let cfg = f.app.store.config(group)?;
+    assert_eq!(cfg["timezoneName"], "Asia/Kathmandu");
+    assert!(f.app.store.get(&key, 101)?.is_null());
+    let sent = f.requests("sendMessage");
+    assert_eq!(sent[1]["reply_markup"]["remove_keyboard"], true);
+    assert!(text(&sent[2]["text"]).contains("Asia/Kathmandu"));
+    for v in ["27.71723", "85.32417", "latitude", "longitude"] {
+        assert!(!cfg.to_string().contains(v));
+        assert!(!json!(sent).to_string().contains(v));
+    }
+    f.click(10, 10, "e:-1001:timezone").await?;
+    f.message(10, 10, 22, "/cancel").await?;
+    assert_eq!(
+        f.requests("sendMessage").last().unwrap()["reply_markup"]["remove_keyboard"],
+        true
+    );
+    assert!(f.app.store.get(&key, 0)?.is_null());
+    f.click(10, 10, "e:-1001:timezone").await?;
+    f.click(10, 10, "s:-1001:main").await?;
+    assert_eq!(
+        f.requests("sendMessage").last().unwrap()["reply_markup"]["remove_keyboard"],
+        true
+    );
+    assert!(f.app.store.get(&key, 0)?.is_null());
+    f.click(-1001, 10, "e:-1001:timezone").await?;
+    let prompt = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(prompt["reply_markup"]["force_reply"], true);
+    assert!(!prompt.to_string().contains("request_location"));
+    let mut group_pin = mark["message"].clone();
+    group_pin["chat"] = chat_info(group);
+    group_pin["reply_to_message"] = json!({"message_id":88});
+    group_pin["location"] = json!({"latitude":51.5,"longitude":-0.1});
+    assert!(!f.app.editing(&group_pin, 100).await?);
+    assert_eq!(f.app.store.config(group)?, cfg);
+    Ok(())
+}
+
+#[tokio::test]
+async fn city_suggestions_require_the_same_message_and_current_rights() -> Result<()> {
+    let f = Fixture::new()?;
+    let key = panel::pending(10, 10);
+    f.click(10, 10, "e:-1001:timezone").await?;
+    f.message(10, 10, 33, "Москва").await?;
+    let state = f.app.store.get(&key, 100)?;
+    assert_eq!(state["selection"], 88);
+    assert!(!state.to_string().contains("Москва"));
+    let i = state["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|v| v == "Europe/Moscow")
+        .unwrap();
+    let data = format!("zone:-1001:{i}");
+    let q = json!({"from":{"id":10},"data":data,"message":{"chat":chat_info(10),"from":{"id":999},"message_id":89}});
+    assert!(f.app.callback(&q, 100).await.is_err());
+    f.admin.set(false);
+    f.click(10, 10, &data).await?;
+    assert!(f.app.store.config(-1001)?["timezoneName"].is_null());
+    f.admin.set(true);
+    f.click(10, 10, &data).await?;
+    assert_eq!(f.app.config(-1001)?["timezoneName"], "Europe/Moscow");
+    assert!(f.app.store.get(&key, 0)?.is_null());
+    f.click(10, 10, "e:-1001:timezone").await?;
+    f.message(10, 10, 34, "UTC+5:30").await?;
+    f.click(10, 10, &data).await?;
+    let cfg = f.app.config(-1001)?;
+    assert!(cfg["timezoneName"].is_null());
+    assert_eq!(cfg["timezoneMinutes"], 330);
+    assert!(moderation::timestamp(0, &cfg).contains("05:30"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn new_zone_rebuilds_both_night_and_publication_schedules() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(-1001,&json!({"nightStart":"12:30","nightEnd":"18:00","night":"media","nightNotices":true,"timezone":0,
+        "repeatMinutes":1,"repeatText":"Hi","repeatEnabled1":true,"repeatWindow1":"12:30–18:00"}),1)?;
+    f.app.schedule_repeats(-1001, &f.app.config(-1001)?, 100)?;
+    let first = 12 * 3600 + 1800;
+    assert_eq!(f.app.store.get("night:-1001", 0)?["at"], first);
+    assert_eq!(f.app.store.due("repeat:", first)?[0].1["next"], first);
+    f.click(10, 10, "e:-1001:timezone").await?;
+    f.message(10, 10, 91, "+05:30").await?;
+    assert_eq!(f.app.store.get("night:-1001", 0)?["at"], 7 * 3600);
+    assert_eq!(f.app.store.due("repeat:", first)?[0].1["next"], 7 * 3600);
+    Ok(())
+}

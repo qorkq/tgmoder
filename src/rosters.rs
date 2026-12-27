@@ -54,10 +54,10 @@ fn short_html(value: &str, limit: usize) -> String {
     escape(&out)
 }
 
-fn until(state: &Value, offset: i64) -> String {
+fn until(state: &Value, zone: impl Into<tgmoderator::zone::Zone>) -> String {
     match num(&state["until"]) {
         0 => "без срока".into(),
-        at => format!("до {}", timestamp(at, offset)),
+        at => format!("до {}", timestamp(at, zone)),
     }
 }
 
@@ -97,11 +97,7 @@ impl Context<'_> {
             } else {
                 "Участник".to_string()
             };
-            let _ = write!(
-                body,
-                "\n\n{index}. {label} · {}",
-                until(entry, num(&self.config["timezone"]))
-            );
+            let _ = write!(body, "\n\n{index}. {label} · {}", until(entry, self.config));
             if self.private_details() {
                 let reason = text(&entry["reason"])
                     .split_whitespace()
@@ -335,15 +331,15 @@ impl Context<'_> {
             self.store.remove(&key)?;
             bail!("Участник уже освобождён или его права изменились. Обновите список.");
         }
-        let offset = num(&self.config["timezone"]);
+        let zone = self.config;
         let mut body = format!(
             "<b>{title}</b> · {}\n\n{}\n{}",
             escape(text(&self.chat["title"])),
             mention(&live["user"]),
-            until(&receipt, offset)
+            until(&receipt, zone)
         );
         if let Some(at) = receipt["issued"].as_i64() {
-            let _ = write!(body, "\n<b>Назначено:</b> {}", timestamp(at, offset));
+            let _ = write!(body, "\n<b>Назначено:</b> {}", timestamp(at, zone));
         }
         if let Some(uid) = receipt["moderator"].as_i64() {
             if uid == id {

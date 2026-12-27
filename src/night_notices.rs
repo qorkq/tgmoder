@@ -14,7 +14,7 @@ fn job(chat: i64, cfg: &Value, now: i64) -> Option<Value> {
     let n = Window::new(cfg);
     let (at, start) = n.next_change(now)?;
     Some(
-        json!({"group":chat,"at":at,"start":start,"plan":[cfg["night"],n.start,n.end,n.zone,n.days]}),
+        json!({"group":chat,"at":at,"start":start,"plan":[cfg["night"],n.start,n.end,n.zone.signature(),n.days]}),
     )
 }
 

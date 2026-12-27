@@ -1313,6 +1313,12 @@ fn parse_bindings(text: &str, magic: bool) -> Option<Value> {
 }
 
 pub fn prompt(key: &str, config: &Value) -> Option<String> {
+    if key == "timezone" {
+        return Some(Lang(config["lang"]=="en").pick(
+            "Пришлите город, например Казань, название часового пояса (Europe/Rome) или смещение от UTC (от −12 до +14, например +5:30).\n\nВ личном чате можно выбрать точку на карте. В настройках сохраню только часовой пояс.\n\nДля отмены — /cancel.",
+            "Send a city such as Kazan, a time zone like Europe/Rome, or a UTC offset from −12 to +14 (for example +5:30).\n\nIn private you can also send a map pin. Only the time zone will be saved in settings.\n\nUse /cancel to go back."
+        ).into());
+    }
     if let Some(prompt) = crate::bindings::responses::prompt(config, key) {
         return Some(prompt);
     }
@@ -1352,6 +1358,17 @@ fn removes_flood(config: &Value) -> bool {
 }
 
 pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    if key == "timezone"
+        && let Some(s) = value
+    {
+        let zones = crate::zone::lookup(s);
+        let l = Lang(config["lang"] == "en");
+        return match zones.as_slice(){
+            [zone]=>Ok((zone.apply(config),"timezone".into())),
+            []=>Err(l.pick("Не нашёл этот часовой пояс. Попробуйте другой город или смещение, например UTC+3.","I couldn't identify that time zone. Try another city or an offset such as UTC+3.").into()),
+            _=>Err(l.pick("Такое название встречается в нескольких поясах. Пришлите название нужного пояса или точку на карте в личном чате.","There is more than one match. Send the time zone name or a map pin in private.").into())
+        };
+    }
     if value.is_none()
         && let Some(changed) = night_panel::change(config, key)
     {
@@ -1892,6 +1909,9 @@ impl Menu<'_> {
         }
         if page == "lang" {
             let mut rows = self.choices("lang", LANGUAGES, &Value::from(l.pick("ru", "en")));
+            rows.push(vec![
+                self.go(l.pick("🌍 Часовой пояс", "🌍 Time zone"), "timezone"),
+            ]);
             rows.push(self.footer("main"));
             return screen(
                 &self.header(l.pick(

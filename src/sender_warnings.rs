@@ -196,12 +196,7 @@ impl Context<'_> {
             .store
             .add_warning(group, id, actor, self.now, until, &why)?;
         let mut body = format!("⚠️ <b>Предупреждение {n}/{limit}</b>\n{}", label(item));
-        crate::moderation::notice_details(
-            &mut body,
-            Some(until),
-            num(&self.config["timezone"]),
-            &why,
-        );
+        crate::moderation::notice_details(&mut body, Some(until), self.config, &why);
         let mut applied = None;
         let mut incomplete = false;
         if threshold {
@@ -256,11 +251,7 @@ impl Context<'_> {
             return Ok(());
         }
         let mut data = if let Some(receipt) = applied {
-            let _ = write!(
-                body,
-                "\n{}",
-                super::actions::details(&receipt, num(&self.config["timezone"]))
-            );
+            let _ = write!(body, "\n{}", super::actions::details(&receipt, self.config));
             json!({"stage":"undo","item":receipt})
         } else {
             json!({"stage":"warning","item":item,"seq":seq,"expires":until})

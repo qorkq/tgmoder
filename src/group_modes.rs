@@ -68,7 +68,7 @@ impl Mode {
                 } else {
                     "✅ Включена до "
                 });
-                line.push_str(&timestamp(until, num(&cfg["timezone"])));
+                line.push_str(&timestamp(until, cfg));
             } else {
                 line.push_str(if en {
                     "✅ Enabled until turned off"

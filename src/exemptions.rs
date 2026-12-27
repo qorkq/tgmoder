@@ -103,7 +103,7 @@ impl Context<'_> {
         if let Some(until) = self.store.role_deadlines(self.group(), id)?["free"].as_i64() {
             body.push_str(&format!(
                 "\n\n🕒 <b>До:</b> {}",
-                timestamp(until, num(&self.config["timezone"]))
+                timestamp(until, self.config)
             ));
         }
         let mut card = Card::new(id, body, json!({"action":"free","selected":selected}));

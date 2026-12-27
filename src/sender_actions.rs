@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 const CONFIRM: &str = "Заблокировать канал";
 const STOP: &str = "Отмена";
 
-pub(super) fn details(state: &Value, offset: i64) -> String {
+pub(super) fn details(state: &Value, zone: impl Into<tgmoderator::zone::Zone>) -> String {
     let action = text(&state["action"]);
     let headline = match (action, state["native"] == true) {
         ("ban", true) => "⛔️ Бан канала в Telegram",
@@ -19,7 +19,7 @@ pub(super) fn details(state: &Value, offset: i64) -> String {
     crate::moderation::notice_details(
         &mut body,
         restricted.then(|| num(&state["until"])),
-        offset,
+        zone,
         text(&state["reason"]),
     );
     if restricted && state["native"] != true {
@@ -106,13 +106,13 @@ impl Context<'_> {
         warning: &str,
     ) -> Result<()> {
         let undo = matches!(text(&state["action"]), "ban" | "mute");
-        let mut body = details(state, num(&self.config["timezone"]));
+        let mut body = details(state, self.config);
         if undo && self.message["chat"]["type"] == "private" {
             body = format!("👥 <b>{}</b>\n\n{body}", escape(text(&self.chat["title"])));
             let _ = write!(
                 body,
                 "\n• <b>Назначено:</b> {}",
-                timestamp(num(&state["issued"]), num(&self.config["timezone"]))
+                timestamp(num(&state["issued"]), self.config)
             );
             if state["native"] == true {
                 body.push_str("\n\nЭто последняя запись бота. Telegram не сообщает о ручном снятии бана канала.");

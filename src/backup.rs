@@ -82,6 +82,8 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "formatting"
                 | "mediaRules"
                 | "alphabetRules"
+                | "timezoneName"
+                | "timezoneMinutes"
                 | "forwardRules"
                 | "blockedMedia"
                 | "penalties"
@@ -275,7 +277,7 @@ fn backup_message(token: &str, ticket: &Value) -> Value {
         "💾 <b>Копия настроек</b>\n\nГруппа «{}»\n{}\nДействует до {}.\n\n<b>Что перенести</b>\n{}\n\nВ раздел «Команды» входят автоответы и псевдонимы, а в «Стикеры и GIF» — привязки и блокировки. Правила и приветствие переносятся вместе с оформлением. Изменение выбора отменит прошлый предпросмотр.\n\nПерешлите это сообщение в нужную группу или отправьте туда команду ниже. Перед изменениями я пришлю вам список отличий. Восстановить копию можете только вы.\n\n<code>/restore {token}</code>",
         escape(text(&ticket["name"])),
         summary(cfg),
-        timestamp(expires, num(&cfg["timezone"])),
+        timestamp(expires, cfg),
         included_text(ticket)
     );
     let choices = PARTS

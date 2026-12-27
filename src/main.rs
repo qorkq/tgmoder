@@ -58,6 +58,7 @@ mod view_counter;
 mod warning_panel;
 mod web;
 mod web_config;
+mod zone_editor;
 
 use anyhow::{Context as _, Result, ensure};
 use api::Api;
