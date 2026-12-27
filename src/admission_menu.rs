@@ -370,6 +370,9 @@ impl Menu<'_> {
                 self.set("botGuard.off", "Отключить подтверждение заявки"),
             ]);
         }
+        rows.push(vec![
+            self.go("guard_diagnostics", "🛠 Проверить подключение"),
+        ]);
         rows.push(self.back("main"));
         page(&body, rows)
     }

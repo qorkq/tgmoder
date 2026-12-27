@@ -397,6 +397,8 @@ impl App {
                 }
                 let payload = if key == "choose" {
                     choose(group, &self.bot)
+                } else if key == "guard_diagnostics" {
+                    self.guard_health(group, &config).await?
                 } else if matches!(key, "guard_preview" | "cap_preview") {
                     crate::admission_menu::preview(&chat, user, &config, key == "guard_preview")
                 } else if key == "warning_list"

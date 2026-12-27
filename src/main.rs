@@ -8,6 +8,7 @@ mod blocked_media;
 mod challenges;
 mod cleanup;
 mod groups;
+mod guard_status;
 mod image_challenge;
 mod local_models;
 mod media_scan;
@@ -169,6 +170,15 @@ async fn main() -> Result<()> {
     let token = std::env::var("BOT_TOKEN").context("Укажите BOT_TOKEN")?;
     let api = Api::new(token.trim())?;
     let bot = api.call("getMe", json!({})).await?;
+    let enable =
+        std::env::var("TG_GUARD_QUERIES").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes"));
+    let bot = match guard_status::enable(&api, &bot, enable).await {
+        Ok(me) => me,
+        Err(e) => {
+            eprintln!("Не удалось включить поддержку стража: {e}");
+            bot
+        }
+    };
     let webhook = api.call("getWebhookInfo", json!({})).await?;
     ensure!(
         text(&webhook["url"]).is_empty(),
