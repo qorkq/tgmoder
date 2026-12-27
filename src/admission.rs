@@ -977,27 +977,45 @@ impl Context<'_> {
 
     async fn challenge_failure(&self, challenge: &Value) -> Result<()> {
         if challenge["request"] == true {
-            if challenge["manual"] != true && self.config["approval"] != "manual" {
+            let manual = challenge["manual"] == true
+                || self.config["approval"] == "manual"
+                || (challenge["guard"] == true && self.config["botGuard"] != true);
+            let resolution = if !manual {
                 self.resolve_challenge(challenge, false).await?;
                 if challenge["guard"] == true
                     && challenge["guardPenalty"] == "ban"
-                    && let Err(e) = self
-                        .punish(
-                            self.actor(),
-                            "ban",
-                            0,
-                            "Не пройдена проверка перед вступлением",
-                        )
-                        .await
+                    && self.config["guardPenalty"] == "ban"
                 {
-                    eprintln!("Заявка отклонена, заблокировать участника не удалось: {e}");
+                    match self.ban_declined_applicant(challenge).await {
+                        Ok(true) => "Заявка отклонена. Пользователь заблокирован.",
+                        Ok(false) => "Заявка отклонена. Условия изменились, бан не применён.",
+                        Err(e) => {
+                            eprintln!("Заявка отклонена, заблокировать участника не удалось: {e}");
+                            "Заявка отклонена. Не удалось подтвердить блокировку."
+                        }
+                    }
+                } else {
+                    "Заявка отклонена."
                 }
-            } else if let Some(query) = challenge["query"].as_str() {
-                self.answer_join_query(query, "queue").await?;
-            }
+            } else {
+                if let Some(query) = challenge["query"].as_str() {
+                    self.answer_join_query(query, "queue").await?;
+                } else {
+                    self.admission_event(Metric::Queued);
+                }
+                "Решение оставлено администраторам."
+            };
+            let why = if challenge["answering"] == false {
+                "Неверный ответ или отказ."
+            } else {
+                "Время истекло."
+            };
             self.event(
                 crate::audit::Event::Admission,
-                &format!("Проверка заявки не пройдена · {}", self.actor()),
+                &format!(
+                    "Проверка заявки не пройдена · {}\n{why} {resolution}",
+                    self.actor()
+                ),
             )
             .await;
         } else {
@@ -1884,10 +1902,20 @@ mod tests {
     #[tokio::test]
     async fn rejecting_rules_declines_before_the_optional_ban_and_does_not_issue_a_quiz()
     -> Result<()> {
-        let (app, calls) = mock_app()?;
+        let (mut app, calls) = mock_app()?;
         let chat = json!({"id":-1001});
         let user = json!({"id":42,"first_name":"Тест"});
         let cfg = json!({"botGuard":true,"guardRules":true,"guardCaptcha":true,"guardMode":"quiz","guardPenalty":"ban","rules":"Текст"});
+        app.store.save(-1001, &cfg, 99)?;
+        let base = app.api.mock.take().unwrap();
+        app.api.mock = Some(Box::new(move |method, body| {
+            let v = base(method, body)?;
+            Ok(if method == "getChatMember" {
+                json!({"user":{"id":42},"status":"left"})
+            } else {
+                v
+            })
+        }));
         let ctx = app.context(&chat, &user, &Value::Null, &cfg, "user", 100);
         ctx.request(&json!({"user_chat_id":42000})).await?;
         let state = app.store.get(KEY, 100)?;

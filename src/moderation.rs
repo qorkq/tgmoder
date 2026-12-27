@@ -67,6 +67,7 @@ enum Condition<'a> {
     Undo(&'a Value),
     Captcha(&'a Value),
     SharedList,
+    DeclinedRequest(&'a Value),
 }
 
 pub struct Notice {
@@ -203,6 +204,19 @@ impl Context<'_> {
             .is_some())
     }
 
+    pub(crate) async fn ban_declined_applicant(&self, challenge: &Value) -> Result<bool> {
+        Ok(self
+            .apply_punishment(
+                self.actor(),
+                "ban",
+                0,
+                "Не пройдена проверка перед вступлением",
+                Condition::DeclinedRequest(challenge),
+            )
+            .await?
+            .is_some())
+    }
+
     pub(crate) async fn enforce_shared_entry(&self) -> Result<bool> {
         Ok(self
             .apply_punishment(
@@ -259,6 +273,32 @@ impl Context<'_> {
                     ),
                 "Кнопка устарела. Ограничение уже изменилось."
             );
+        }
+        if let Condition::DeclinedRequest(ticket) = condition {
+            // Declining the query and banning the applicant are two separate
+            // calls. A manual admission, new challenge or existing Telegram
+            // sanction in that gap always supersedes the optional ban.
+            let cfg = self.store.config(chat)?;
+            if ticket["guard"] != true
+                || ticket["request"] != true
+                || ticket["guardPenalty"] != "ban"
+                || ticket["manual"] == true
+                || live["status"] != "left"
+                || live["user"]["is_bot"] == true
+                || cfg["botGuard"] != true
+                || cfg["guardPenalty"] != "ban"
+                || cfg["approval"] == "manual"
+                || self.store.get(&format!("captcha:{chat}:{id}"), 0)? != *ticket
+                || self.store.get(&restriction_key(chat, id), self.now)?["action"] == "ban"
+                || !self.store.roles(chat, id)?.is_empty()
+                || self
+                    .store
+                    .named_grants(chat, id, self.now)?
+                    .as_object()
+                    .is_some_and(|roles| !roles.is_empty())
+            {
+                return Ok(None);
+            }
         }
         let local = self.store.member(chat, id)?;
         if let Condition::Captcha(state) = condition

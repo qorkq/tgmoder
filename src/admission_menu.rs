@@ -361,7 +361,7 @@ impl Menu<'_> {
         }
         rows.push(self.expand("guard_penalty", "guard", "⛔️ Наказание"));
         if self.open == "guard_penalty" {
-            body.push_str("\n\nЧто делать при отказе от правил или неверном ответе?");
+            body.push_str("\n\nЧто делать при отказе, неверном ответе или истечении времени? В ручном режиме решение остаётся за администраторами. Если участник уже принят в группу, бот не заблокирует его по старой заявке.");
             rows.push(vec![
                 self.set("guardPenalty.decline", &chosen("🙅‍♂️ Отклонить", !ban)),
                 self.set("guardPenalty.ban", &chosen("🚷 Заблокировать", ban)),

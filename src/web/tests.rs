@@ -504,3 +504,96 @@ async fn late_or_unconfirmed_web_app_never_leaves_an_approvable_session() -> Res
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn a_failed_request_cannot_ban_an_admitted_user_or_override_an_admin_decision() -> Result<()>
+{
+    for case in [
+        "left",
+        "member",
+        "kicked",
+        "restricted",
+        "administrator",
+        "creator",
+        "exempt",
+        "named",
+        "manual",
+        "disabled",
+        "decline_only",
+        "existing",
+        "replaced",
+    ] {
+        let mut guard = Guard::new()?;
+        let mut cfg = json!({"botGuard":true,"guardPenalty":"ban","guardRules":true,
+            "rules":"Правила","captchaTime":15,"namedRoles":{"edit":{}}});
+        let state = guard.challenge(cfg.clone(), "one", 100).await?;
+        let db = &guard.app.store;
+        let base = guard.app.api.mock.take().unwrap();
+        guard.app.api.mock = Some(Box::new(move |method, body| {
+            let result = base(method, body)?;
+            if method == "getChatMember"
+                && matches!(
+                    case,
+                    "member" | "kicked" | "restricted" | "administrator" | "creator"
+                )
+            {
+                return Ok(json!({"user":{"id":MEMBER},"status":case,"is_member":true}));
+            }
+            Ok(result)
+        }));
+        match case {
+            "exempt" => {
+                db.observe(GROUP, &json!({"id":MEMBER}), 102, "seen")?;
+                db.set_role(GROUP, MEMBER, "free")?;
+            }
+            "named" => {
+                db.observe(GROUP, &json!({"id":MEMBER}), 102, "join")?;
+                db.set_named_grant(GROUP, MEMBER, "edit", Some(500))?;
+            }
+            "manual" => cfg["approval"] = json!("manual"),
+            "disabled" => cfg["botGuard"] = json!(false),
+            "decline_only" => cfg["guardPenalty"] = json!("decline"),
+            "existing" => db.put(
+                "sanction:-1001:42",
+                &json!({"action":"ban","until":550}),
+                550,
+            )?,
+            "replaced" => {
+                let _ = guard.challenge(cfg.clone(), "second", 103).await?;
+                let ctx = guard.app.context(
+                    &state["chat"],
+                    &state["user"],
+                    &Value::Null,
+                    &cfg,
+                    "user",
+                    110,
+                );
+                assert!(!ctx.ban_declined_applicant(&state).await?);
+                assert!(guard.results().is_empty());
+                assert_eq!(db.get("captcha:-1001:42", 110)?["query"], "second");
+                continue;
+            }
+            _ => {}
+        }
+        db.save(GROUP, &cfg, 104)?;
+        guard.app.expire_challenges(115).await?;
+        guard.app.expire_challenges(118).await?;
+        let expected = if matches!(case, "manual" | "disabled") {
+            "queue"
+        } else {
+            "decline"
+        };
+        assert_eq!(guard.results(), [expected], "{case}");
+        let count = guard
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(k, _)| k == "banChatMember")
+            .count();
+        assert_eq!(count, usize::from(case == "left"), "{case}");
+        if case == "existing" {
+            assert_eq!(db.get("sanction:-1001:42", 120)?["until"], 550);
+        }
+    }
+    Ok(())
+}
