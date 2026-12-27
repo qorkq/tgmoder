@@ -11,3 +11,5 @@
 *.env
 *.pem
 *.key
+
+/models/target/

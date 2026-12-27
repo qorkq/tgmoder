@@ -1,0 +1,12 @@
+coloredlogs==15.0.1
+ctranslate2==4.9.5
+flatbuffers==26.12.11
+humanfriendly==10.1
+mpmath==1.3.0
+numpy==2.2.6
+onnxruntime==1.23.2
+packaging==26.4
+protobuf==7.37.1
+PyYAML==6.0.5
+sentencepiece==0.2.1
+sympy==1.14.0

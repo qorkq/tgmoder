@@ -1,0 +1,18 @@
+[package]
+name = "tgmoder-models"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "tgmoder_models"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow = "1"
+pyo3 = { version = "0.30", features = ["abi3-py310", "anyhow"] }
+serde_json = "1"
+tempfile = "3"
+
+[profile.release]
+strip = true

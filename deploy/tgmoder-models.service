@@ -1,0 +1,21 @@
+[Unit]
+Description=Local translation and media classification for Telegram moderation
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/tgmoder/models
+ExecStart=%h/.local/share/tgmoder/inference/bin/python3 -I -c "import tgmoder_models; tgmoder_models.serve()"
+Restart=on-failure
+RestartSec=10
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MALLOC_ARENA_MAX=2 MKL_NUM_THREADS=1
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+LimitCORE=0
+MemoryMax=600M
+CPUQuota=75%
+TasksMax=48
+Nice=8
+
+[Install]
+WantedBy=default.target
