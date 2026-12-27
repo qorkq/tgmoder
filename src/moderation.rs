@@ -69,7 +69,7 @@ pub struct Notice {
 }
 
 impl Context<'_> {
-    async fn sanction(&self, id: i64, action: &str, seconds: i64) -> Result<Value> {
+    async fn sanction(&self, id: i64, action: &str, seconds: i64, live: &Value) -> Result<Value> {
         ensure!(
             seconds == 0 || (30..=31_536_000).contains(&seconds),
             "Укажите срок от 30 секунд до 365 дней."
@@ -81,14 +81,29 @@ impl Context<'_> {
         } else {
             0
         };
+        let key = restriction_key(self.group(), id);
+        let current = self.store.get(&key, 0)?;
+        let mut state = json!({"action":action,"until":until,"group":self.group(),"id":id,"stamp":format!("{:032x}",rand::random::<u128>())});
         match action {
-            "mute" | "unmute" => {
-                body["permissions"] = permissions(action == "unmute");
+            "mute" => {
+                let plan = crate::mute::plan(live, &current, until);
+                state["previous"] = plan["previous"].clone();
+                state["telegramUntil"] = plan["telegramUntil"].clone();
+                body["permissions"] = permissions(false);
                 body["use_independent_chat_permissions"] = json!(true);
-                if action == "mute" {
-                    body["until_date"] = json!(until);
-                }
+                body["until_date"] = plan["telegramUntil"].clone();
                 self.api.call("restrictChatMember", body).await?;
+            }
+            "unmute" => {
+                crate::mute::release(
+                    self.api,
+                    self.group(),
+                    id,
+                    live,
+                    &current,
+                    chrono::Utc::now().timestamp(),
+                )
+                .await?
             }
             "ban" => {
                 body["until_date"] = json!(until);
@@ -102,19 +117,12 @@ impl Context<'_> {
             }
             _ => bail!("Неизвестный тип наказания."),
         };
-        let key = restriction_key(self.group(), id);
-        let state = json!({"action":action,"until":until,"stamp":format!("{:032x}",rand::random::<u128>())});
         if matches!(action, "mute" | "ban") {
-            self.store.put(
-                &key,
-                &state,
-                if until > 0 {
-                    until
-                } else {
-                    self.now + 366 * 86400
-                },
-            )?;
-        } else {
+            self.store.put(&key, &state, until)?;
+        } else if (action == "unmute" && current["action"] == "mute")
+            || (action == "unban" && current["action"] == "ban")
+            || action == "kick"
+        {
             self.store.remove(&key)?;
         }
         Ok(state)
@@ -127,12 +135,34 @@ impl Context<'_> {
         seconds: i64,
         reason: &str,
     ) -> Result<Notice> {
+        self.punish_checked(id, action, seconds, reason, None).await
+    }
+
+    pub(crate) async fn punish_checked(
+        &self,
+        id: i64,
+        action: &str,
+        seconds: i64,
+        reason: &str,
+        expected: Option<&Value>,
+    ) -> Result<Notice> {
         let chat = self.group();
         ensure!(id > 0 && self.bot["id"] != id, "Недопустимый получатель.");
         let live = self
             .api
             .call("getChatMember", json!({"chat_id":chat,"user_id":id}))
             .await?;
+        if let Some(ticket) = expected {
+            ensure!(
+                self.store.get(&restriction_key(chat, id), self.now)? == *ticket
+                    && crate::mute::matches_live(&live, ticket)
+                    && matches!(
+                        (action, text(&ticket["action"])),
+                        ("unban", "ban") | ("unmute", "mute")
+                    ),
+                "Кнопка устарела. Ограничение уже изменилось."
+            );
+        }
         let local = self.store.member(chat, id)?;
         ensure!(
             live["user"]["id"] == id
@@ -166,7 +196,7 @@ impl Context<'_> {
                 let escalation = text(&self.config["warnAction"]);
                 if n >= limit && matches!(escalation, "mute" | "ban" | "kick") {
                     match self
-                        .sanction(id, escalation, num(&self.config["warnDuration"]))
+                        .sanction(id, escalation, num(&self.config["warnDuration"]), &live)
                         .await
                     {
                         Ok(applied) => {
@@ -194,7 +224,7 @@ impl Context<'_> {
             }
             answer
         } else {
-            let applied = self.sanction(id, action, seconds).await?;
+            let applied = self.sanction(id, action, seconds, &live).await?;
             until = num(&applied["until"]);
             state = applied;
             summary.push_str(action_label(action));

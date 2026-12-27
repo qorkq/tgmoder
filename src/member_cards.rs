@@ -2,8 +2,8 @@
 //! to one chat, message, target and set of operations. Replacing a keyboard
 //! invalidates the old identifier, even if a client kept its callback data.
 use crate::{
-    app::{App, Context, num, present, text},
-    moderation::{Notice, mention, restriction_key, warning_summary},
+    app::{App, Context, num, text},
+    moderation::{Notice, mention, warning_summary},
 };
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
@@ -162,28 +162,11 @@ impl Context<'_> {
     async fn undo_sanction(&self, state: &Value, action: &str, live: &Value) -> Result<()> {
         let id = num(&state["target"]);
         let applied = &state["operation"];
-        let current = self
-            .store
-            .get(&restriction_key(self.group(), id), self.now)?;
-        ensure!(
-            !current.is_null() && &current == applied && live["until_date"] == current["until"],
-            "Кнопка устарела. Ограничение уже изменилось."
-        );
         let muted = action == "unmute";
-        if muted {
-            ensure!(
-                live["status"] == "restricted"
-                    && present(live)
-                    && live["can_send_messages"] == false
-                    && !live
-                        .as_object()
-                        .is_some_and(|o| o.iter().any(|(k, v)| k.starts_with("can_") && v == true)),
-                "{STALE}"
-            );
-        } else {
-            ensure!(action == "unban" && live["status"] == "kicked", "{STALE}");
-        }
-        let notice = self.punish(id, action, 0, "").await?;
+        ensure!(crate::mute::matches_live(live, applied), "{STALE}");
+        let notice = self
+            .punish_checked(id, action, 0, "", Some(applied))
+            .await?;
         let label = if muted {
             "Ограничения сняты"
         } else {

@@ -13,6 +13,7 @@ mod member_cards;
 mod mentions;
 mod menu;
 mod moderation;
+mod mute;
 mod panel;
 mod permissions;
 mod reactions;
@@ -49,6 +50,7 @@ const UPDATES: &[&str] = &[
 impl App {
     async fn sweep(&self, now: i64) -> Result<()> {
         self.store.expire_warnings(now)?;
+        self.sweep_sanctions(now).await?;
         self.sweep_reactions(now).await?;
         self.sweep_deletions(now).await?;
         self.sweep_users(now).await?;

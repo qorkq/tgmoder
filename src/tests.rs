@@ -1618,3 +1618,101 @@ async fn queued_translation_is_local_and_replies_to_the_original_message_in_its_
     assert_eq!(sent["text"], "🌐 Перевод · RU\n\nПривет!");
     Ok(())
 }
+
+fn partial_permissions(id: i64, until: i64) -> Value {
+    let mut before = app::permissions(true);
+    before["status"] = json!("restricted");
+    before["is_member"] = json!(true);
+    before["user"] = json!({"id":id,"first_name":"Тест"});
+    before["can_send_photos"] = json!(false);
+    before["until_date"] = json!(until);
+    before
+}
+
+#[tokio::test]
+async fn expiry_of_a_shorter_mute_restores_the_original_permissions_even_after_cleanup()
+-> Result<()> {
+    for prior in [0, Utc::now().timestamp() + 7200] {
+        let mut f = Fixture::new()?;
+        let live = f.track_target(42);
+        *live.borrow_mut() = partial_permissions(42, prior);
+        f.message(-1001, 10, 1, "/mute 42 15m").await?;
+        let key = "sanction:-1001:42";
+        let ticket = f.app.store.get(key, 0)?;
+        let ends = num(&ticket["until"]);
+        assert_eq!(ticket["telegramUntil"], prior);
+        assert!(ends > 0);
+        f.app.sweep_sanctions(ends - 1).await?;
+        assert_eq!(live.borrow()["can_send_messages"], false);
+        f.app.store.cleanup(ends)?;
+        f.app.sweep_sanctions(ends).await?;
+        f.app.sweep_sanctions(ends + 2).await?;
+        assert_eq!(live.borrow()["can_send_messages"], true);
+        assert_eq!(live.borrow()["can_send_photos"], false);
+        assert_eq!(live.borrow()["until_date"], prior);
+        assert_eq!(f.requests("restrictChatMember").len(), 2);
+        assert!(f.app.store.get(key, 0)?.is_null());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn mute_undo_preserves_prior_restrictions_and_respects_new_admin_changes() -> Result<()> {
+    for mode in ["button", "command", "changed"] {
+        let mut f = Fixture::new()?;
+        let live = f.track_target(42);
+        let prior = Utc::now().timestamp() + 5400;
+        *live.borrow_mut() = partial_permissions(42, prior);
+        f.message(-1001, 10, 1, "/mute 42 5m").await?;
+        f.message(-1001, 10, 2, "/mute 42 15m").await?;
+        let undo = callback_for(
+            f.requests("sendMessage").last().unwrap(),
+            "✅ Снять ограничение",
+        );
+        let ends = num(&f.app.store.get("sanction:-1001:42", 0)?["until"]);
+        if mode == "changed" {
+            live.borrow_mut()["can_send_audios"] = json!(true);
+        }
+        if mode == "command" {
+            f.message(-1001, 10, 3, "/unmute 42").await?;
+        } else {
+            f.click(-1001, 10, &undo).await?;
+        }
+        f.app.sweep_sanctions(ends).await?;
+        assert_eq!(live.borrow()["can_send_messages"], mode != "changed");
+        assert_eq!(live.borrow()["can_send_photos"], false);
+        assert_eq!(live.borrow()["until_date"], prior);
+        assert_eq!(
+            f.requests("restrictChatMember").len(),
+            if mode == "changed" { 2 } else { 3 }
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn external_edits_between_member_lookups_invalidate_a_mute_button() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.message(-1001, 10, 1, "/mute 42 15m").await?;
+    let undo = callback_for(
+        f.requests("sendMessage").last().unwrap(),
+        "✅ Снять ограничение",
+    );
+    let base = f.app.api.mock.take().unwrap();
+    let seen = Cell::new(false);
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let mut result = base(method, body)?;
+        if method == "getChatMember" && body["user_id"] == 42 && seen.replace(true) {
+            result["until_date"] = json!(0);
+        }
+        Ok(result)
+    }));
+    f.click(-1001, 10, &undo).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    Ok(())
+}
