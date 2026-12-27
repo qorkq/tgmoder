@@ -64,6 +64,10 @@ pub fn home(bot: &Value, en: bool) -> Value {
                     &format!("{url}?startchannel&admin=post_messages"),
                 ),
             ],
+            vec![button(
+                l.pick("⚙️ Мои группы", "⚙️ My groups"),
+                "h:groups.0",
+            )],
             vec![
                 l.go("⛑ Поддержка", "⛑ Support", "main"),
                 l.go("Информация 💬", "Information 💬", "info"),

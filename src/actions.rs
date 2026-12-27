@@ -628,6 +628,10 @@ impl Context<'_> {
             // Refresh names for @username lookups. Telegram itself remains the
             // authority for admin rights, so demotions take effect immediately.
             for entry in &admins {
+                if entry["user"]["is_bot"] != true {
+                    self.store
+                        .remember_group(self.group(), num(&entry["user"]["id"]))?;
+                }
                 self.store
                     .observe(num(&self.chat["id"]), &entry["user"], self.now, "seen")?;
             }

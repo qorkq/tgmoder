@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod challenges;
 mod cleanup;
+mod groups;
 mod image_challenge;
 mod member_cards;
 mod mentions;

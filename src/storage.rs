@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS members (
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS member_handles ON members(chat, username, changed DESC);
+CREATE TABLE IF NOT EXISTS management_chats(
+    actor INTEGER NOT NULL, chat INTEGER NOT NULL, PRIMARY KEY(actor,chat)
+);
+CREATE INDEX IF NOT EXISTS managed_chat ON management_chats(chat);
 CREATE TABLE IF NOT EXISTS additional_roles (
     chat INTEGER NOT NULL, member INTEGER NOT NULL, role TEXT NOT NULL,
     PRIMARY KEY(chat,member,role)
@@ -126,6 +130,34 @@ impl Store {
         )?)
     }
 
+    pub fn remember_group(&self, chat: i64, user: i64) -> Result<()> {
+        if chat < 0 && user > 0 {
+            self.0
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO management_chats(actor,chat) VALUES (?1,?2)",
+                )?
+                .execute([user, chat])?;
+        }
+        Ok(())
+    }
+
+    pub fn forget_group(&self, chat: i64, user: Option<i64>) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM management_chats WHERE chat=?1 AND (?2 IS NULL OR actor=?2)",
+            params![chat, user],
+        )?;
+        Ok(())
+    }
+
+    pub fn management_groups(&self, user: i64, limit: i64, offset: i64) -> Result<Vec<i64>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT chat FROM management_chats WHERE actor=?1 ORDER BY chat LIMIT ?2 OFFSET ?3",
+        )?;
+        Ok(stmt
+            .query_map([user, limit, offset], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn member(&self, chat: i64, id: i64) -> Result<Value> {
         Ok(self
             .0
@@ -219,6 +251,12 @@ impl Store {
         } else {
             selected.remove(0)
         };
+        if primary == "cofounder" {
+            tx.execute(
+                "INSERT OR IGNORE INTO management_chats(actor,chat) VALUES (?1,?2)",
+                [id, chat],
+            )?;
+        }
         tx.execute(
             "INSERT INTO members(chat,id,role) VALUES (?1,?2,?3)
             ON CONFLICT(chat,id) DO UPDATE SET role=excluded.role",

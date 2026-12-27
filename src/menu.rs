@@ -41,7 +41,26 @@ fn entries(list: &'static [(&'static str, &'static str)]) -> impl Iterator<Item 
         .map(|(command, description)| json!({"command":command,"description":description}))
 }
 
-/// Upgrade only the original menu shipped with the bot. Leave custom commands intact.
+const PRIVATE_SETTINGS: &[(&str, &str)] = &[("settings", "Мои группы")];
+const MODERATION: &[(&str, &str)] = &[
+    ("warns", "Предупреждения участника"),
+    ("unwarn", "Снять предупреждение"),
+    ("rmute", "Запретить реакции"),
+    ("runmute", "Снять запрет на реакции"),
+    ("rdel", "Удалить реакцию с сообщения"),
+    ("rdelall", "Удалить последние реакции участника"),
+    ("delall", "Начать выбор диапазона сообщений"),
+    ("delallgo", "Закончить выбор диапазона"),
+    ("multidel", "Удалить последние сообщения"),
+    ("free", "Выбрать исключения из проверок"),
+    ("unfree", "Убрать исключения"),
+    ("infopvt", "Получить карточку участника в личке"),
+    ("pvtconfig", "Открыть настройки в личке"),
+    ("topic_captcha", "Выбрать тему для капчи"),
+    ("reload", "Обновить список администраторов"),
+];
+
+/// Upgrade only known complete menu revisions. Leave custom commands intact.
 pub async fn initialize(api: &Api) -> Result<()> {
     for (kind, commands) in [
         ("all_private_chats", PRIVATE),
@@ -59,16 +78,20 @@ pub async fn initialize(api: &Api) -> Result<()> {
         let Some(existing) = current.as_array() else {
             continue;
         };
-        if !existing.is_empty() && *existing != items {
-            continue;
-        }
+        let original = *existing == items;
         if kind == "all_chat_administrators" {
             items.extend(entries(NEW_MANAGEMENT));
         }
         if kind != "all_private_chats" {
             items.extend(entries(NEW_GROUP));
         }
-        if *existing == items {
+        let previous = *existing == items;
+        match kind {
+            "all_chat_administrators" => items.extend(entries(MODERATION)),
+            "all_private_chats" => items.extend(entries(PRIVATE_SETTINGS)),
+            _ => {}
+        }
+        if *existing == items || (!existing.is_empty() && !original && !previous) {
             continue;
         }
         api.call("setMyCommands", json!({"scope":scope, "commands":items}))

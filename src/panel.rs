@@ -155,6 +155,7 @@ impl App {
             chat["id"] == group && matches!(text(&chat["type"]), "group" | "supergroup"),
             "Выберите группу для управления."
         );
+        self.store.remember_group(group, user)?;
         Ok(chat)
     }
 
@@ -279,6 +280,20 @@ impl App {
             return self.resolve_report(q, now).await;
         }
         if let Some(page) = data.strip_prefix("h:") {
+            if page.starts_with("groups.") || page == "pick_group" {
+                ensure!(
+                    id == uid && m["chat"]["type"] == "private",
+                    "Откройте /settings в личном чате."
+                );
+                self.store.remove(&pending(id, uid))?;
+                if page == "pick_group" {
+                    self.pick_group(uid, now).await?;
+                } else {
+                    let n = page.trim_start_matches("groups.").parse::<i64>()?;
+                    self.edit(m, self.my_groups(uid, n, now).await?).await?;
+                }
+                return Ok(String::new());
+            }
             if id == uid && m["chat"]["type"] == "private" && matches!(page, "home" | "home_en") {
                 self.store.put(
                     &format!("language:{uid}"),

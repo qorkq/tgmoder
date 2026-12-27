@@ -119,6 +119,13 @@ impl App {
         } else if let Some(event) = u.get("my_chat_member") {
             let chat = &event["chat"];
             let id = num(&chat["id"]);
+            if id < 0 && chat["type"] != "channel" {
+                if present(&event["new_chat_member"]) {
+                    self.store.remember_group(id, num(&event["from"]["id"]))?;
+                } else {
+                    self.store.forget_group(id, None)?;
+                }
+            }
             if id < 0
                 && chat["type"] != "channel"
                 && !present(&event["old_chat_member"])
@@ -133,6 +140,14 @@ impl App {
             }
             let new = &event["new_chat_member"];
             let old = &event["old_chat_member"];
+            let (group, person) = (num(&chat["id"]), num(&new["user"]["id"]));
+            if matches!(text(&new["status"]), "administrator" | "creator")
+                && new["user"]["is_bot"] != true
+            {
+                self.store.remember_group(group, person)?;
+            } else if matches!(text(&old["status"]), "administrator" | "creator") || !present(new) {
+                self.store.forget_group(group, Some(person))?;
+            }
             if present(old) != present(new) {
                 self.membership(chat, &new["user"], &event["from"], present(new), now)
                     .await?;
@@ -356,6 +371,9 @@ impl App {
         }
         if id > 0 && id == uid && chat["type"] == "private" && !by_channel {
             self.store.put(&format!("private:{uid}"), &json!(true), 0)?;
+            if self.selected_group(m, now).await? {
+                return Ok(());
+            }
         }
         if !edited && !by_channel && self.editing(m, now).await? {
             return Ok(());
@@ -395,12 +413,7 @@ impl App {
             let en = self.store.get(&format!("language:{uid}"), now)? == "en";
             let payload = match name {
                 "help" => settings::help(if en { "main_en" } else { "main" }),
-                "settings" if en => {
-                    json!({"text":"Send /settings in a group you administer, then choose the private chat option."})
-                }
-                "settings" => {
-                    json!({"text":"Откройте /settings в группе, где вы администратор, и нажмите «Открыть в личке бота»."})
-                }
+                "settings" | "pvtconfig" => self.my_groups(uid, 0, now).await?,
                 _ => settings::home(&self.bot, en),
             };
             self.api.send(id, payload).await?;
@@ -421,6 +434,9 @@ impl App {
                 self.role(id, uid).await?
             }
         };
+        if !name.is_empty() && admin(&role) {
+            self.store.remember_group(id, uid)?;
+        }
         let ctx = self.context(chat, user, m, &config, &role, now);
         let discussion = self.is_discussion(m, now)?;
         if ctx.filter(edited, discussion).await? {
@@ -453,7 +469,20 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if matches!(name, "delall" | "delallgo" | "multidel") {
+        let handled = if name == "pvtconfig" {
+            if ctx.allowed("settings") {
+                self.private_panel(uid, id).await?;
+                ctx.send("📩 Настройки отправлены в личные сообщения.", json!({}))
+                    .await?;
+            } else {
+                ctx.send(
+                    "Настройки доступны только администраторам группы.",
+                    json!({}),
+                )
+                .await?;
+            }
+            true
+        } else if matches!(name, "delall" | "delallgo" | "multidel") {
             self.range_command(&ctx, &cmd).await?;
             true
         } else {

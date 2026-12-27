@@ -6,12 +6,12 @@ const MAX_DURATION: u32 = 365 * 86_400;
 pub fn canonical(name: &str) -> &str {
     match name {
         "старт" => "start",
-        "перевод" | "перевести" => "translate",
+        "перевод" | "перевести" | "trad" => "translate",
         "помощь" | "команды" => "help",
         "модер" | "мод" => "mod",
         "снятьмод" => "unmod",
         "роль" => "role",
-        "настройки" | "параметры" => "settings",
+        "настройки" | "параметры" | "config" => "settings",
         "обновить" => "reload",
         "бан" | "забанить" => "ban",
         "разбан" | "разбанить" => "unban",

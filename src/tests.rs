@@ -1382,3 +1382,90 @@ async fn multidel_excludes_the_command_and_any_subsequent_messages() -> Result<(
     assert_eq!(f.requests("deleteMessages").len(), 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn private_settings_lists_only_groups_the_user_can_still_manage() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/config").await?;
+    f.message(10, 10, 2, "/settings").await?;
+    let my_groups = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(callback_for(&my_groups, "👥 Группа"), "s:-1001:main");
+    assert_eq!(
+        callback_for(&my_groups, "🔎 Выбрать группу"),
+        "h:pick_group"
+    );
+    f.message(11, 11, 3, "/settings").await?;
+    assert!(
+        !f.requests("sendMessage")
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("-1001")
+    );
+    f.admin.set(false);
+    f.click(10, 10, "h:groups.0").await?;
+    let unavailable = f.requests("editMessageText").pop().unwrap();
+    assert!(!unavailable.to_string().contains("-1001"));
+    f.click(10, 10, "s:-1001:main").await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    f.admin.set(true);
+    f.app.update(&json!({"my_chat_member":{"chat":chat_info(-1001),"old_chat_member":{"status":"administrator"},
+        "new_chat_member":{"status":"left"},"from":{"id":10}}}),100).await?;
+    assert!(f.app.store.management_groups(10, 7, 0)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_picker_uses_a_private_single_use_request_and_checks_authority() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(-1001, 10, "h:pick_group").await?;
+    assert!(f.requests("sendMessage").is_empty());
+    f.click(10, 10, "h:pick_group").await?;
+    let picker = f.requests("sendMessage").pop().unwrap();
+    let request = &picker["reply_markup"]["keyboard"][0][0]["request_chat"];
+    assert_eq!(request["chat_is_channel"], false);
+    assert_eq!(request["bot_is_member"], true);
+    let response = |user: i64, id: i64| {
+        json!({"message":{"chat":chat_info(user),"from":{"id":user},"message_id":7,"date":100,
+                    "chat_shared":{"chat_id":-1001,"request_id":id}}})
+    };
+    let id = num(&request["request_id"]);
+    f.app.update(&response(10, id + 1), 100).await?;
+    f.app.update(&response(11, id), 100).await?;
+    assert!(f.requests("getChat").is_empty());
+    f.app.update(&response(10, id), 100).await?;
+    f.app.update(&response(10, id), 100).await?;
+    assert_eq!(f.requests("getChat").len(), 1);
+    assert!(
+        f.requests("sendMessage")
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("s:-1001:")
+    );
+    f.click(11, 11, "h:pick_group").await?;
+    let forged = num(
+        &f.requests("sendMessage").last().unwrap()["reply_markup"]["keyboard"][0][0]["request_chat"]
+            ["request_id"],
+    );
+    assert!(f.app.update(&response(11, forged), 100).await.is_err());
+    assert_eq!(f.requests("getChat").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_group_list_paginates_without_losing_groups() -> Result<()> {
+    let f = Fixture::new()?;
+    for i in 1..=8 {
+        f.app.store.remember_group(-1000 - i, 10)?;
+    }
+    let first = f.app.my_groups(10, 0, 100).await?;
+    assert_eq!(callback_for(&first, "›"), "h:groups.1");
+    assert!(!first.to_string().contains("s:-1001:"));
+    f.click(10, 10, "h:groups.1").await?;
+    let last = f.requests("editMessageText").pop().unwrap();
+    assert!(last.to_string().contains("s:-1001:"));
+    assert_eq!(callback_for(&last, "‹"), "h:groups.0");
+    assert_eq!(f.requests("getChat").len(), 8);
+    Ok(())
+}
