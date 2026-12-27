@@ -44,7 +44,7 @@ async fn native_channel_bans_are_confirmed_once_and_undo_never_targets_a_fake_us
         [json!({"chat_id":-1001,"message_id":19})]
     );
     let card = f.requests("editMessageText").pop().unwrap();
-    let undo = callback_for(&card, "✅ Разблокировать");
+    let undo = callback_for(&card, "🔓 Снять бан");
     assert!(f.app.sender_callback(&q(42, &undo), 107).await.is_err());
     f.app.sender_callback(&q(10, &undo), 108).await?;
     assert!(f.app.sender_callback(&q(10, &undo), 109).await.is_err());
@@ -116,7 +116,7 @@ async fn a_replaced_mute_cannot_be_undone_from_an_old_card_and_an_unknown_id_is_
     f.bot_admin();
     assert!(f.message(-1001, 10, 1, "/mute -882 1ч").await.is_err());
     let initial = f.channel_role_preview("/mute 1м").await?;
-    let old = q(10, &callback_for(&initial, "🔊 Снять ограничения"));
+    let old = q(10, &callback_for(&initial, "🔊 Снять мут"));
     f.message(-1001, 10, 2, "/mute -882 1ч новый срок").await?;
     assert!(f.app.sender_callback(&old, 104).await.is_err());
     let now = f.app.store.get(K, 105)?;
@@ -129,7 +129,7 @@ async fn a_replaced_mute_cannot_be_undone_from_an_old_card_and_an_unknown_id_is_
     let button = text(&reply["reply_markup"]["inline_keyboard"][0][0]["callback_data"]);
     f.click(10, 10, button).await?;
     let private = f.events_in("sendMessage", 10).pop().unwrap();
-    let undo = callback_for(&private, "🔊 Снять ограничения");
+    let undo = callback_for(&private, "🔊 Снять мут");
     f.click(10, 10, &undo).await?;
     assert!(f.app.store.get(K, 0)?.is_null());
     Ok(())
@@ -334,7 +334,7 @@ async fn channel_warnings_follow_the_same_expiry_and_exact_undo_rules_without_pe
         [json!({"chat_id":-1001,"message_id":19})]
     );
     assert!(text(&first["text"]).contains("первое &lt;1&gt;"));
-    let revoke = callback_for(&first, "❌ Отмена");
+    let revoke = callback_for(&first, "Отменить предупреждение");
     f.message(-1001, 10, 31, "/warn -882 2м второе").await?;
     assert_eq!(f.app.store.warning_list(-1001, -882)?.len(), 2);
     f.app.sender_callback(&q(10, &revoke), 101).await?;
@@ -374,7 +374,7 @@ async fn channel_warning_buttons_never_clear_newer_warnings_and_recheck_the_limi
     f.channel_role_preview("/warn").await?;
     f.message(-1001, 10, 25, "/warns -882").await?;
     let summary = f.requests("sendMessage").pop().unwrap();
-    let reset = callback_for(&summary, "Сброс предупреждений");
+    let reset = callback_for(&summary, "Снять все предупреждения");
     let plus = callback_for(&summary, "+1");
     assert!(f.app.sender_callback(&q(80, &plus), 101).await.is_err());
     f.message(-1001, 10, 26, "/warn -882").await?;

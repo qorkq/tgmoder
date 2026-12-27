@@ -26,9 +26,9 @@ impl Context<'_> {
         let role = match status {
             "creator" => "Владелец".to_owned(),
             "administrator" => "Администратор".to_owned(),
-            "restricted" => "Ограничен(а)".to_owned(),
-            "kicked" => "Заблокирован(а)".to_owned(),
-            "left" => "Вышел(ла)".to_owned(),
+            "restricted" => "Действуют ограничения".to_owned(),
+            "kicked" => "В бане".to_owned(),
+            "left" => "Вне группы".to_owned(),
             _ if !roles.is_empty() => roles
                 .iter()
                 .map(|r| label(r))
@@ -38,36 +38,32 @@ impl Context<'_> {
         };
         let fullname = format!("{} {}", text(&user["first_name"]), text(&user["last_name"]));
         let mut body = if dest > 0 {
-            format!("👥 <b>{}</b>\n\n", escape(text(&self.chat["title"])))
+            format!("💬 <b>{}</b>\n\n", escape(text(&self.chat["title"])))
         } else {
             String::new()
         };
         let _ = write!(
             body,
-            "🆔 <b>ID:</b> <code>{id}</code> #id{id}\n👱 <b>Имя:</b> <a href=\"tg://user?id={id}\">{}</a>",
+            "<b><a href=\"tg://user?id={id}\">{}</a></b>",
             escape(fullname.trim())
         );
         if let Some(username) = user["username"].as_str().filter(|s| !s.is_empty()) {
-            let _ = write!(body, "\n🌐 <b>Имя пользователя:</b> @{}", escape(username));
+            let _ = write!(body, " · @{}", escape(username));
         }
         let _ = write!(
             body,
-            "\n👀 <b>Состояние:</b> {role}\n❕ <b>Предупреждения:</b> {}/{}",
+            "\n<code>{id}</code>  #id{id}\n\nСтатус  <b>{role}</b>\nПредупреждения  <b>{}/{}</b>",
             num(&member["warns"]),
             self.config["warnLimit"]
         );
         let custom = self.named_labels(id)?;
         if !custom.is_empty() {
-            let _ = write!(
-                body,
-                "\n🧰 <b>Свои роли:</b> {}",
-                escape(&custom.join(", "))
-            );
+            let _ = write!(body, "\nРоли чата  <b>{}</b>", escape(&custom.join(", ")));
         }
         if let Some(joined) = member["joined"].as_i64().filter(|t| *t > 0) {
             let _ = write!(
                 body,
-                "\n⤵️ <b>Вступил(а):</b> {}",
+                "\nВ группе с {}",
                 timestamp(joined, num(&self.config["timezone"]))
             );
         }

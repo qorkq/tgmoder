@@ -3,7 +3,7 @@
 use crate::{
     api::Api,
     app::{App, Context, num, present, text},
-    moderation::{escape, mention, timestamp},
+    moderation::{mention, notice_details},
     permissions::normalized,
 };
 use anyhow::{Result, ensure};
@@ -158,7 +158,7 @@ impl Context<'_> {
                         json!({"chat_id":group,"message_id":mid,"user_id":id}),
                     )
                     .await?;
-                line = format!("🗑 Реакция пользователя {line} удалена.");
+                line = format!("<b>Реакция удалена</b>\n{line}");
             }
             "rdelall" => {
                 self.api
@@ -167,7 +167,7 @@ impl Context<'_> {
                         json!({"chat_id":group,"user_id":id}),
                     )
                     .await?;
-                line = format!("🗑 Последние реакции пользователя {line} удалены.");
+                line = format!("<b>Последние реакции удалены</b>\n{line}");
             }
             "rmute" => {
                 let seconds = num(&cmd["seconds"]);
@@ -175,17 +175,14 @@ impl Context<'_> {
                     Some(t) => t,
                     None => self.block_reactions(id, seconds).await?,
                 };
-                line.push_str(" больше не может оставлять реакции.");
-                if until > 0 {
-                    line.push_str(&format!(
-                        "\n• <b>До:</b> {}",
-                        timestamp(until, num(&self.config["timezone"]))
-                    ));
-                }
+                line = format!("<b>Запрет на реакции</b>\n{line}");
                 let reason = text(&cmd["reason"]).chars().take(500).collect::<String>();
-                if !reason.is_empty() {
-                    line.push_str(&format!("\n• <b>Причина:</b> {}", escape(&reason)));
-                }
+                notice_details(
+                    &mut line,
+                    Some(until),
+                    num(&self.config["timezone"]),
+                    &reason,
+                );
             }
             "runmute" => {
                 if self.newcomer_reaction(id, None).await?.is_none() {
@@ -198,7 +195,7 @@ impl Context<'_> {
                     );
                     self.store.remove_state(&k, &state)?;
                 }
-                line.push_str(" снова может оставлять реакции.");
+                line = format!("<b>Запрет на реакции снят</b>\n{line}");
             }
             _ => anyhow::bail!("Неизвестная команда."),
         }

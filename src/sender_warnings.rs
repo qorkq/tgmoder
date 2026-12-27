@@ -8,12 +8,12 @@ const CHANGED: &str = "Список изменился. Запросите /warn
 pub(super) fn keyboard(token: &str, stage: &str, has_warnings: bool) -> Value {
     let btn = |label: &str, op: &str| json!({"text":label,"callback_data":format!("sender:{token}:{op}")});
     if stage == "warning" {
-        return json!([[btn("❌ Отмена", "revoke")]]);
+        return json!([[btn("Отменить предупреждение", "revoke")]]);
     }
     if has_warnings {
         json!([
             [btn("-1", "less"), btn("+1", "more")],
-            [btn("Сброс предупреждений", "reset")]
+            [btn("Снять все предупреждения", "reset")]
         ])
     } else {
         json!([[btn("+1", "more")]])
@@ -195,20 +195,13 @@ impl Context<'_> {
         let (seq, n) = self
             .store
             .add_warning(group, id, actor, self.now, until, &why)?;
-        let mut body = format!(
-            "{} получил предупреждение (<b>{n}/{limit}</b>).",
-            label(item)
+        let mut body = format!("⚠️ <b>Предупреждение {n}/{limit}</b>\n{}", label(item));
+        crate::moderation::notice_details(
+            &mut body,
+            Some(until),
+            num(&self.config["timezone"]),
+            &why,
         );
-        if until > 0 {
-            let _ = write!(
-                body,
-                "\n• <b>До:</b> {}",
-                timestamp(until, num(&self.config["timezone"]))
-            );
-        }
-        if !why.is_empty() {
-            let _ = write!(body, "\n• <b>Причина:</b> {}", escape(&why));
-        }
         let mut applied = None;
         let mut incomplete = false;
         if threshold {

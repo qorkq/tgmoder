@@ -115,10 +115,10 @@ impl Context<'_> {
             card.state["original"] = json!(card.body);
         }
         match action.as_str() {
-            "warn" => card.row(&[("❌ Отмена", "cancel")]),
-            "ban" => card.row(&[("✅ Разблокировать", "unban")]),
+            "warn" => card.row(&[("Отменить предупреждение", "cancel")]),
+            "ban" => card.row(&[("🔓 Снять бан", "unban")]),
             "mute" => {
-                card.row(&[("✅ Снять ограничение", "unmute")]);
+                card.row(&[("🔊 Снять мут", "unmute")]);
                 let link = card.permission_link(self.bot);
                 card.rows[0].insert(0, link);
             }
@@ -176,7 +176,7 @@ impl Context<'_> {
         card.state["snapshot"] = json!(snapshot);
         if snapshot > 0 {
             card.row(&[("-1", "less"), ("+1", "more")]);
-            card.row(&[("Сброс предупреждений", "reset")]);
+            card.row(&[("Снять все предупреждения", "reset")]);
         } else {
             card.row(&[("+1", "more")]);
         }
@@ -210,11 +210,11 @@ impl Context<'_> {
             .punish_checked(id, action, 0, "", Some(applied))
             .await?;
         let label = if muted {
-            "Ограничения сняты"
+            "Мут снят"
         } else {
-            "Пользователь разблокирован"
+            "Бан снят"
         };
-        let body = format!("{}\n\n<b>~ {label}</b>", text(&state["original"]));
+        let body = format!("{}\n\n✅ <b>{label}</b>", text(&state["original"]));
         let dest = num(&state["dest"]);
         Card::new(id, body, Value::Null)
             .publish(self, true, dest, false)

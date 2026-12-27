@@ -5,26 +5,28 @@ use std::fmt::Write as _;
 const CONFIRM: &str = "Заблокировать канал";
 const STOP: &str = "Отмена";
 
-fn reason(action: &mut String, why: &str) {
-    if !why.is_empty() {
-        let _ = write!(action, "\n• <b>Причина:</b> {}", escape(why));
-    }
-}
-
 pub(super) fn details(state: &Value, offset: i64) -> String {
-    let verb = match (text(&state["action"]), state["native"] == true) {
-        ("ban", true) => "🚷 заблокирован в Telegram.",
-        ("ban", false) => "🚷 временно заблокирован. Бот удаляет сообщения канала.",
-        ("mute", _) => "🔇 ограничен. Бот удаляет сообщения канала.",
-        ("unban", _) => "разблокирован.",
-        _ => "🔊 ограничения сняты.",
+    let action = text(&state["action"]);
+    let headline = match (action, state["native"] == true) {
+        ("ban", true) => "⛔️ Бан канала в Telegram",
+        ("ban", false) => "⛔️ Временный бан канала",
+        ("mute", _) => "🔇 Мут канала",
+        ("unban", _) => "✅ Бан канала снят",
+        _ => "🔊 Мут канала снят",
     };
-    let mut body = format!("{} {verb}", label(state));
-    let end = num(&state["until"]);
-    if end > 0 {
-        let _ = write!(body, "\n• <b>До:</b> {}", timestamp(end, offset));
+    let mut body = format!("<b>{headline}</b>\n{}", label(state));
+    let restricted = matches!(action, "mute" | "ban");
+    crate::moderation::notice_details(
+        &mut body,
+        restricted.then(|| num(&state["until"])),
+        offset,
+        text(&state["reason"]),
+    );
+    if restricted && state["native"] != true {
+        body.push_str(
+            "\n\nПока действует ограничение, я удаляю сообщения от имени этого канала в группе.",
+        );
     }
-    reason(&mut body, text(&state["reason"]));
     body
 }
 
@@ -34,9 +36,9 @@ fn buttons(nonce: &str, stage: &str, kind: &str) -> Value {
              {"text":STOP,"callback_data":format!("sender:{nonce}:cancel")}]])
     } else {
         let undo = if kind == "ban" {
-            "✅ Разблокировать"
+            "🔓 Снять бан"
         } else {
-            "🔊 Снять ограничения"
+            "🔊 Снять мут"
         };
         json!([[{"text":undo,"callback_data":format!("sender:{nonce}:undo")}]])
     }
@@ -248,7 +250,7 @@ impl Context<'_> {
             if delete {
                 body.push_str("\nБот также удалит исходное сообщение.");
             }
-            reason(&mut body, &why);
+            crate::moderation::notice_details(&mut body, None, 0, &why);
             body.push_str("\n\nНа подтверждение есть две минуты.");
             self.sender_card(plan, &body, false).await?;
         } else {

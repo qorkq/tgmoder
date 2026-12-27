@@ -693,20 +693,18 @@ async fn moderator_can_only_cancel_the_current_restriction() -> Result<()> {
     f.message(-1001, 10, 1, "/mute 42 1m <проверка>&").await?;
     let notice = f.requests("sendMessage").pop().unwrap();
     let body = text(&notice["text"]);
-    assert!(body.contains("@demo</a> [<code>42</code>] 🔇 ограничен(а)."));
+    assert!(body.starts_with("<b>🔇 Мут</b>\n"));
+    assert!(body.contains("@demo</a> [<code>42</code>]"));
     assert!(body.contains("<tg-time unix=") && body.contains("format=\"dt\""));
-    assert!(body.contains("• <b>Причина:</b> &lt;проверка&gt;&amp;"));
-    let first = callback_for(&notice, "✅ Снять ограничение");
+    assert!(body.contains("<b>Причина</b>  &lt;проверка&gt;&amp;"));
+    let first = callback_for(&notice, "🔊 Снять мут");
     f.click(-1001, 11, &first).await?;
     f.click(-2002, 10, &first).await?;
     f.click(-1001, 10, &first.replace(":unmute", ":unban"))
         .await?;
     assert_eq!(f.requests("restrictChatMember").len(), 1);
     f.message(-1001, 10, 2, "/mute 42 1m").await?;
-    let second = callback_for(
-        &f.requests("sendMessage").pop().unwrap(),
-        "✅ Снять ограничение",
-    );
+    let second = callback_for(&f.requests("sendMessage").pop().unwrap(), "🔊 Снять мут");
     assert_ne!(first, second);
     f.click(-1001, 10, &first).await?;
     live.borrow_mut()["can_send_photos"] = json!(true);
@@ -718,7 +716,7 @@ async fn moderator_can_only_cancel_the_current_restriction() -> Result<()> {
     assert_eq!(f.requests("restrictChatMember").len(), 3);
     let edits = f.requests("editMessageText");
     assert_eq!(edits.len(), 1);
-    assert!(text(&edits[0]["text"]).ends_with("~ Ограничения сняты</b>"));
+    assert!(text(&edits[0]["text"]).ends_with("✅ <b>Мут снят</b>"));
     assert_eq!(edits[0]["reply_markup"]["inline_keyboard"], json!([]));
     Ok(())
 }
@@ -729,15 +727,50 @@ async fn ban_undo_edits_the_notice_and_posts_a_receipt_once() -> Result<()> {
     f.track_target(42);
     f.message(-1001, 10, 1, "/ban 42 2m проверка").await?;
     let notice = f.requests("sendMessage").pop().unwrap();
-    assert!(text(&notice["text"]).contains("заблокирован(а)."));
-    let undo = callback_for(&notice, "✅ Разблокировать");
+    assert!(text(&notice["text"]).starts_with("<b>⛔️ Бан</b>\n"));
+    let undo = callback_for(&notice, "🔓 Снять бан");
     f.click(-1001, 10, &undo).await?;
     f.click(-1001, 10, &undo).await?;
     assert_eq!(f.requests("unbanChatMember").len(), 1);
+    assert!(text(&f.requests("editMessageText")[0]["text"]).contains("✅ <b>Бан снят</b>"));
+    assert!(text(&f.requests("sendMessage")[1]["text"]).starts_with("<b>✅ Бан снят</b>\n"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sanction_receipts_distinguish_deadlines_open_ended_bans_and_one_time_actions() -> Result<()>
+{
+    for (command, title, permanent) in [
+        ("/ban 42", "⛔️ Бан", true),
+        ("/mute 42", "🔇 Мут", true),
+        ("/kick 42", "🚪 Исключение из группы", false),
+    ] {
+        let f = Fixture::new()?;
+        f.message(-1001, 10, 1, command).await?;
+        let notice = f.requests("sendMessage").pop().unwrap();
+        let body = text(&notice["text"]);
+        assert!(body.starts_with(&format!("<b>{title}</b>\n")), "{body}");
+        assert_eq!(body.contains("Бессрочно"), permanent, "{body}");
+        assert!(!body.contains("Причина") && !body.contains("<tg-time"));
+    }
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"warnLimit":2,"warnAction":"mute","warnDuration":3600}),
+        99,
+    )?;
+    f.message(-1001, 10, 1, "/warn 42 первая").await?;
+    f.message(-1001, 10, 2, "/warn 42 повтор").await?;
+    let notice = f.requests("sendMessage").pop().unwrap();
+    let body = text(&notice["text"]);
     assert!(
-        text(&f.requests("editMessageText")[0]["text"]).contains("~ Пользователь разблокирован")
+        body.contains("Предупреждение 2/2") && body.contains("Лимит достигнут. <b>🔇 Мут</b>"),
+        "{body}"
     );
-    assert!(text(&f.requests("sendMessage")[1]["text"]).ends_with("разблокирован(а)."));
+    assert_eq!(body.matches("tg://user?id=42").count(), 1);
+    assert_eq!(body.matches("<tg-time").count(), 1);
+    assert!(!body.contains("Бессрочно"));
+    assert!(callback_for(&notice, "🔊 Снять мут").ends_with(":unmute"));
     Ok(())
 }
 
@@ -746,9 +779,9 @@ async fn a_cancel_button_removes_only_its_own_warning_and_cannot_be_replayed() -
     let f = Fixture::new()?;
     f.message(-1001, 10, 1, "/warn 42 5m первая").await?;
     let notice = f.requests("sendMessage").pop().unwrap();
-    assert!(text(&notice["text"]).contains("предупреждён (<b>1/3</b>)"));
+    assert!(text(&notice["text"]).contains("⚠️ <b>Предупреждение 1/3</b>"));
     assert!(text(&notice["text"]).contains("unix=\"400\""));
-    let cancel = callback_for(&notice, "❌ Отмена");
+    let cancel = callback_for(&notice, "Отменить предупреждение");
     f.message(-1001, 10, 2, "/warn 42 вторая").await?;
     f.click(-1001, 11, &cancel).await?;
     assert_eq!(f.app.store.member(-1001, 42)?["warns"], 2);
@@ -763,11 +796,14 @@ async fn a_cancel_button_removes_only_its_own_warning_and_cannot_be_replayed() -
     let minus = callback_for(&f.requests("editMessageText")[1], "-1");
     f.click(-1001, 10, &minus).await?;
     assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
-    let reset = callback_for(&f.requests("editMessageText")[2], "Сброс предупреждений");
+    let reset = callback_for(
+        &f.requests("editMessageText")[2],
+        "Снять все предупреждения",
+    );
     f.click(-1001, 10, &reset).await?;
     assert_eq!(f.app.store.member(-1001, 42)?["warns"], 0);
     let last = f.requests("editMessageText").pop().unwrap();
-    assert!(text(&last["text"]).contains("нет предупреждений!"));
+    assert!(text(&last["text"]).contains("Активных предупреждений нет."));
     assert_eq!(
         last["reply_markup"]["inline_keyboard"][0]
             .as_array()
@@ -1676,10 +1712,7 @@ async fn mute_undo_preserves_prior_restrictions_and_respects_new_admin_changes()
         *live.borrow_mut() = partial_permissions(42, prior);
         f.message(-1001, 10, 1, "/mute 42 5m").await?;
         f.message(-1001, 10, 2, "/mute 42 15m").await?;
-        let undo = callback_for(
-            f.requests("sendMessage").last().unwrap(),
-            "✅ Снять ограничение",
-        );
+        let undo = callback_for(f.requests("sendMessage").last().unwrap(), "🔊 Снять мут");
         let ends = num(&f.app.store.get("sanction:-1001:42", 0)?["until"]);
         if mode == "changed" {
             live.borrow_mut()["can_send_audios"] = json!(true);
@@ -1706,10 +1739,7 @@ async fn external_edits_between_member_lookups_invalidate_a_mute_button() -> Res
     let mut f = Fixture::new()?;
     f.track_target(42);
     f.message(-1001, 10, 1, "/mute 42 15m").await?;
-    let undo = callback_for(
-        f.requests("sendMessage").last().unwrap(),
-        "✅ Снять ограничение",
-    );
+    let undo = callback_for(f.requests("sendMessage").last().unwrap(), "🔊 Снять мут");
     let base = f.app.api.mock.take().unwrap();
     let seen = Cell::new(false);
     f.app.api.mock = Some(Box::new(move |method, body| {
@@ -1733,10 +1763,7 @@ async fn admin_with_only_pin_rights_cannot_punish_or_undo_a_mute() -> Result<()>
     let mut f = Fixture::new()?;
     f.track_target(42);
     f.message(-1001, 10, 1, "/mute 42 10m").await?;
-    let k = callback_for(
-        f.requests("sendMessage").last().unwrap(),
-        "✅ Снять ограничение",
-    );
+    let k = callback_for(f.requests("sendMessage").last().unwrap(), "🔊 Снять мут");
     let base = f.app.api.mock.take().unwrap();
     f.app.api.mock = Some(Box::new(move |method, body| {
         let mut v = base(method, body)?;
@@ -1995,7 +2022,7 @@ async fn private_restriction_lists_check_the_current_rights_and_receipt() -> Res
     f.click(10, 10, &show).await?;
     let item = f.requests("sendMessage").pop().unwrap();
     assert_eq!(item["chat_id"], 10);
-    let cancel = callback_for(&item, "✅ Снять ограничение");
+    let cancel = callback_for(&item, "🔊 Снять мут");
     f.message(-1001, 10, 3, "/mute 42 3ч").await?;
     f.click(10, 10, &cancel).await?;
     assert_eq!(f.requests("restrictChatMember").len(), 2);

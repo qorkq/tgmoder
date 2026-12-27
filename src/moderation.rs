@@ -49,12 +49,24 @@ pub fn timestamp(at: i64, offset: i64) -> String {
 
 fn action_label(action: &str) -> &'static str {
     match action {
-        "mute" => "🔇 ограничен(а).",
-        "unmute" => "🔊 ограничения сняты.",
-        "ban" => "заблокирован(а).",
-        "unban" => "разблокирован(а).",
-        "kick" => "исключён(а).",
+        "mute" => "🔇 Мут",
+        "unmute" => "🔊 Мут снят",
+        "ban" => "⛔️ Бан",
+        "unban" => "✅ Бан снят",
+        "kick" => "🚪 Исключение из группы",
         _ => "",
+    }
+}
+
+/// None for one-off actions. A zero deadline is an open-ended restriction.
+pub(crate) fn notice_details(body: &mut String, until: Option<i64>, offset: i64, reason: &str) {
+    match until {
+        Some(t) if t > 0 => body.push_str(&format!("\n<b>До</b>  {}", timestamp(t, offset))),
+        Some(_) => body.push_str("\n<b>Срок</b>  Бессрочно"),
+        None => {}
+    }
+    if !reason.is_empty() {
+        body.push_str(&format!("\n<b>Причина</b>  {}", escape(reason)));
     }
 }
 
@@ -338,7 +350,7 @@ impl Context<'_> {
                     self.store
                         .add_warning(chat, id, self.actor(), self.now, until, &reason)?;
                 state = json!({"action":"warn","seq":seq});
-                answer = format!("{who} предупреждён (<b>{n}/{limit}</b>).");
+                answer = format!("⚠️ <b>Предупреждение {n}/{limit}</b>\n{who}");
                 summary = format!("Предупреждение {n}/{limit}");
                 let escalation = text(&self.config["warnAction"]);
                 if n >= limit && matches!(escalation, "mute" | "ban" | "kick") {
@@ -357,7 +369,10 @@ impl Context<'_> {
                             self.store.reset_warnings(chat, id, limit)?;
                             state = applied;
                             until = num(&state["until"]);
-                            answer.push_str(&format!("\n{who} {}", action_label(escalation)));
+                            answer.push_str(&format!(
+                                "\n\nЛимит достигнут. <b>{}</b>",
+                                action_label(escalation)
+                            ));
                             summary.push_str(&format!(" · {}", action_label(escalation)));
                         }
                         Err(e) => {
@@ -385,10 +400,11 @@ impl Context<'_> {
             until = num(&applied["until"]);
             state = applied;
             summary.push_str(action_label(action));
-            format!("{who} {}", action_label(action))
+            format!("<b>{}</b>\n{who}", action_label(action))
         };
+        let timed = matches!(text(&state["action"]), "mute" | "ban" | "warn");
+        notice_details(&mut body, timed.then_some(until), offset, &reason);
         if until > 0 {
-            body.push_str(&format!("\n• <b>До:</b> {}", timestamp(until, offset)));
             summary.push_str(&format!(
                 " · до {}",
                 chrono::DateTime::from_timestamp(until, 0)
@@ -397,7 +413,6 @@ impl Context<'_> {
             ));
         }
         if !reason.is_empty() {
-            body.push_str(&format!("\n• <b>Причина:</b> {}", escape(&reason)));
             summary.push_str(&format!("\nПричина — {reason}"));
         }
         let source = if self.actor() == id {
@@ -435,7 +450,7 @@ impl Context<'_> {
 
 pub fn warning_summary(who: &str, n: i64, limit: i64) -> String {
     if n == 0 {
-        return format!("{who} нет предупреждений!");
+        return format!("{who}\nАктивных предупреждений нет.");
     }
     let word = match (n % 100, n % 10) {
         (11..=14, _) => "предупреждений",
@@ -443,7 +458,7 @@ pub fn warning_summary(who: &str, n: i64, limit: i64) -> String {
         (_, 2..=4) => "предупреждения",
         _ => "предупреждений",
     };
-    format!("Пользователь {who} получил(а) <b>{n}</b> {word} (из {limit})")
+    format!("{who}\n<b>{n}</b> {word} из {limit}")
 }
 
 #[cfg(test)]
@@ -452,7 +467,7 @@ mod tests {
     #[test]
     fn russian_warning_counts_and_time_fallback() {
         for (n, word) in [
-            (0, "нет предупреждений!"),
+            (0, "Активных предупреждений нет."),
             (1, "предупреждение "),
             (2, "предупреждения "),
             (5, "предупреждений "),
