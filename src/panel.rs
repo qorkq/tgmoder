@@ -65,11 +65,25 @@ use tgmoderator::{commands, settings};
 fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
     crate::cleanup::render(id, config, page)
-        .unwrap_or_else(|| settings::settings(chat, config, page))
+        .or_else(|| crate::users::render(id, config, page))
+        .or_else(|| crate::mentions::render(id, config, page))
+        .unwrap_or_else(|| {
+            settings::settings(
+                chat,
+                config,
+                if page == "mention_filter" {
+                    "mentions"
+                } else {
+                    page
+                },
+            )
+        })
 }
 
 fn edit_page<'a>(field: &str, page: &'a str) -> &'a str {
     match field.split('.').next().unwrap_or_default() {
+        "notifyMentions" => "mentions",
+        "mentions" | "maxMentions" => "mention_filter",
         "deleteCommands" => "delete_commands",
         "silent" if page == "warnings" => "delete_silent",
         "deleteService" => "delete_service",
@@ -212,7 +226,9 @@ impl App {
         }
         self.store.save(group, &config, now)?;
         self.store.remove(&key)?;
-        self.api.send(id, view(&chat, &config, &page)).await?;
+        self.api
+            .send(id, view(&chat, &config, edit_page(field, &page)))
+            .await?;
         Ok(true)
     }
 
@@ -233,6 +249,9 @@ impl App {
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
         );
+        if data.starts_with("users:") {
+            return self.users_callback(q, now).await;
+        }
         if data.starts_with("clean:") {
             return self.cleanup_callback(q, now).await;
         }

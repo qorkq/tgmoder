@@ -165,6 +165,9 @@ impl App {
             }
             return Ok(());
         }
+        if id > 0 && id == uid && chat["type"] == "private" && !by_channel {
+            self.store.put(&format!("private:{uid}"), &json!(true), 0)?;
+        }
         if !edited && !by_channel && self.editing(m, now).await? {
             return Ok(());
         }
@@ -226,6 +229,9 @@ impl App {
             return Ok(());
         }
         if name.is_empty() {
+            if !edited && !by_channel {
+                ctx.notify_mentions().await;
+            }
             if !edited
                 && !by_channel
                 && let Some(template) = bindings::reply(&config, text(&m["text"]))

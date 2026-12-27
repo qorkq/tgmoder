@@ -706,6 +706,13 @@ const FIELDS: &[Field] = &[
         "UTC offset, h",
         number(3, -12, 14),
     ),
+    field(
+        "mention_alerts",
+        "notifyMentions",
+        "Отправлять в личку",
+        "Notify in private",
+        Toggle(false),
+    ),
     field("mentions", "mentions", "Наказание", "Action", PENALTY),
     field(
         "mentions",

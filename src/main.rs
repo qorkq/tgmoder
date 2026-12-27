@@ -3,6 +3,7 @@ mod admission;
 mod api;
 mod app;
 mod cleanup;
+mod mentions;
 mod menu;
 mod panel;
 mod reports;
@@ -10,6 +11,7 @@ mod router;
 mod templates;
 #[cfg(test)]
 mod tests;
+mod users;
 
 use anyhow::{Context as _, Result, ensure};
 use api::Api;
@@ -32,6 +34,7 @@ const UPDATES: &[&str] = &[
 impl App {
     async fn sweep(&self, now: i64) -> Result<()> {
         self.sweep_deletions(now).await?;
+        self.sweep_users(now).await?;
         for (key, challenge) in self.store.due("captcha:", now)? {
             let chat = &challenge["chat"];
             let config = self.config(num(&chat["id"]))?;
