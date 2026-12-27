@@ -4123,3 +4123,83 @@ async fn presentation_rehearsal_only_consumes_a_reply_to_its_own_private_prompt(
     assert!(f.requests("deleteMessage").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn rich_message_checks_inside_blocks_do_not_treat_headings_as_commands() -> Result<()> {
+    let f = Fixture::new()?;
+    let now = Utc::now().timestamp();
+    let post = |id, user, blocks| {
+        json!({"message":{"chat":chat_info(-1001),"message_id":id,"date":now,
+        "from":{"id":user},"rich_message":{"blocks":blocks}}})
+    };
+    f.app.store.save(-1001,&json!({"words":"warn","bannedWords":["казино"],"links":"delete","telegram":"mute","allowedLinks":["example.org"]}),now)?;
+    f.app
+        .update(
+            &post(1, 10, json!([{"type":"heading","text":"/ban 42"}])),
+            now,
+        )
+        .await?;
+    assert!(f.requests("banChatMember").is_empty());
+    let blocks = json!([{"type":"details","summary":"📰","blocks":[{"type":"paragraph","text":["ка",{"type":"italic","text":"зи"},"но"]}]}]);
+    f.app.update(&post(2, 42, blocks), now).await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    let links = json!([{"type":"table","cells":[[{"text":{"type":"url","text":"Привет","url":"https://example.org/article"}}]]},
+        {"type":"buttons","buttons":[[{"text":"Читать","url":"https://t.me/other"}]]}]);
+    f.app.update(&post(3, 43, links), now).await?;
+    assert_eq!(f.requests("restrictChatMember")[0]["user_id"], 43);
+    f.app
+        .store
+        .save(-1001, &json!({"repeated":"delete","flood":"off"}), now)?;
+    for (id, inline) in [
+        (4, json!("Текст статьи")),
+        (5, json!([{"type":"bold","text":"Текст"}," статьи"])),
+    ] {
+        f.app
+            .update(
+                &post(id, 44, json!([{"type":"paragraph","text":inline}])),
+                now,
+            )
+            .await?;
+    }
+    assert_eq!(f.requests("deleteMessage").last().unwrap()["message_id"], 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn article_photos_share_a_revision_and_yield_to_other_jobs_between_files() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let now = Utc::now().timestamp();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    f.app.models = Some(tx);
+    f.app.store.save(
+        -1001,
+        &json!({"porn":"warn","scanMedia":true,"pornThreshold":95,"flood":"off"}),
+        now,
+    )?;
+    let pics = ["first", "first", "second", "third"]
+        .map(|k| json!({"type":"photo","photo":[{"file_id":k,"file_unique_id":k}]}));
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"message_id":515,"from":{"id":42},"date":now,
+        "rich_message":{"blocks":[{"type":"collage","blocks":pics}]}}}),
+            now,
+        )
+        .await?;
+    for (id, score) in [("first", 0.12), ("second", 0.97), ("third", 0.99)] {
+        f.app
+            .store
+            .put(&format!("score:v1:-1001:{id}"), &json!(score), now + 300)?;
+    }
+    for expected in [0, 1] {
+        let local_models::Job::Media(scan) = rx.try_recv()? else {
+            panic!("expected media")
+        };
+        scan.process(&f.app, std::path::Path::new("/no-such-service"))
+            .await?;
+        assert_eq!(f.requests("deleteMessage").len(), expected);
+    }
+    assert!(rx.try_recv().is_err());
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    assert!(f.requests("getFile").is_empty());
+    Ok(())
+}

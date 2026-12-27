@@ -107,8 +107,9 @@ impl Context<'_> {
 
     async fn translate_using(&self, args: &str, service: Option<&str>) -> Result<()> {
         let english = self.config["lang"] == "en";
-        let reply = &self.message["reply_to_message"];
-        let (Some(source), Some(target)) = (original(reply), target_language(args, english)) else {
+        let reply = tgmoderator::article::projected(&self.message["reply_to_message"]);
+        let (Some(source), Some(target)) = (original(&reply), target_language(args, english))
+        else {
             let usage = if english {
                 "Reply to text or a caption with /translate. To choose the language, add a language code, for example /translate fr."
             } else {

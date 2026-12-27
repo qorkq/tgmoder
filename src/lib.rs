@@ -1,4 +1,5 @@
 //! Telegram moderation rules, menus and SQLite storage.
+pub mod article;
 pub mod bindings;
 pub mod commands;
 pub mod engine;

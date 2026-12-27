@@ -499,8 +499,15 @@ impl App {
             self.store.remember_group(id, uid)?;
         }
         let ctx = self.context(chat, user, m, &config, &role, now);
+        // Rich messages participate in content checks but never become bot
+        // commands, even when the first paragraph starts with a slash.
+        let visible = tgmoderator::article::projected(m);
+        let checked = Context {
+            message: &visible,
+            ..ctx
+        };
         let discussion = self.is_discussion(m, now)?;
-        if ctx.filter(edited, discussion).await? {
+        if checked.filter(edited, discussion).await? {
             return Ok(());
         }
         if !edited
@@ -513,13 +520,15 @@ impl App {
         if name.is_empty() {
             if !edited && !by_channel {
                 self.repeat_message(id, &config, now)?;
-                ctx.notify_mentions().await;
+                checked.notify_mentions().await;
             }
             if !edited
                 && !by_channel
                 && let Some(trigger) = bindings::trigger(
                     &config,
-                    m["text"].as_str().unwrap_or_else(|| text(&m["caption"])),
+                    visible["text"]
+                        .as_str()
+                        .unwrap_or_else(|| text(&visible["caption"])),
                 )
             {
                 ctx.respond("replies", trigger).await?;

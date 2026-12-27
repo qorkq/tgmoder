@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::VecDeque, path::Path};
 use tgmoderator::engine;
 
 const MAX_FILE: i64 = 8 * 1024 * 1024;
@@ -71,8 +71,7 @@ pub(crate) struct Scan {
     pub(crate) chat: Value,
     user: Value,
     message: Value,
-    file: String,
-    cache: Option<String>,
+    files: VecDeque<(String, Option<String>)>,
     key: String,
     state: Value,
 }
@@ -85,18 +84,33 @@ impl Context<'_> {
         if !enabled(self.config) {
             return Ok(());
         }
-        let Some(file) = select(self.message) else {
+        let analyzed = tgmoderator::article::projected(self.message);
+        let m = analyzed.as_ref();
+        let mut files = VecDeque::new();
+        for file in std::iter::once(m)
+            .chain(m["article_media"].as_array().into_iter().flatten())
+            .filter_map(select)
+            .take(50)
+        {
+            let id = text(&file["file_id"]).to_string();
+            let cache = file["file_unique_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() < 256)
+                .map(|v| format!("score:v1:{}:{v}", self.group()));
+            if !files
+                .iter()
+                .any(|(old, key)| old == &id || (cache.is_some() && key == &cache))
+            {
+                files.push_back((id, cache));
+            }
+        }
+        if files.is_empty() {
             return Ok(());
-        };
-        let m = self.message;
+        }
         let mid = num(&m["message_id"]);
         if mid <= 0 || self.group() >= 0 {
             return Ok(());
         }
-        let cache = file["file_unique_id"]
-            .as_str()
-            .filter(|id| !id.is_empty() && id.len() < 256)
-            .map(|id| format!("score:v1:{}:{id}", self.group()));
         let key = key(self.group(), mid);
         let state = json!({"nonce":format!("{:032x}",rand::random::<u128>()),"action":self.config["porn"],"at":self.now});
         let job = Scan {
@@ -104,8 +118,7 @@ impl Context<'_> {
             user: self.user.clone(),
             message: json!({"message_id":mid,
             "sender_chat":m["sender_chat"],"is_topic_message":m["is_topic_message"],"message_thread_id":m["message_thread_id"]}),
-            file: text(&file["file_id"]).into(),
-            cache,
+            files,
             key: key.clone(),
             state: state.clone(),
         };
@@ -130,7 +143,11 @@ impl App {
 
 impl Scan {
     async fn classify(&self, app: &App, path: &Path, now: i64) -> Result<f64> {
-        if let Some(key) = &self.cache
+        let (file, cache) = self
+            .files
+            .front()
+            .ok_or_else(|| anyhow::anyhow!("Пустое задание проверки медиа."))?;
+        if let Some(key) = cache
             && let Some(score) = app
                 .store
                 .get(key, now)?
@@ -139,20 +156,20 @@ impl Scan {
         {
             return Ok(score);
         }
-        let bytes = app.api.download(&self.file, MAX_FILE as usize).await?;
+        let bytes = app.api.download(file, MAX_FILE as usize).await?;
         let answer = local_models::request(path, 1, &bytes).await?;
         let score = answer["score"].as_f64().filter(|s| (0.0..=1.0).contains(s));
         ensure!(
             score.is_some() && (1..=3).contains(&num(&answer["frames"])),
             "Неполный ответ модели"
         );
-        if let Some(key) = &self.cache {
+        if let Some(key) = cache {
             app.store.put(key, &answer["score"], now + 6 * 3600)?;
         }
         Ok(score.unwrap())
     }
 
-    pub(crate) async fn process(self, app: &App, path: &Path) -> Result<()> {
+    pub(crate) async fn process(mut self, app: &App, path: &Path) -> Result<()> {
         let now = chrono::Utc::now().timestamp();
         if self.state != app.store.get(&self.key, now)?
             || !enabled(&app.config(num(&self.chat["id"]))?)
@@ -163,7 +180,23 @@ impl Scan {
             Ok(score) => self.apply(app, score).await,
             Err(e) => Err(e),
         };
-        app.store.consume_preview(&self.key, &self.state, now)?;
+        self.files.pop_front();
+        let now = chrono::Utc::now().timestamp();
+        // One file per turn keeps large articles from blocking unrelated
+        // translations. A hit consumes the common ticket for the whole post.
+        if !self.files.is_empty()
+            && self.state == app.store.get(&self.key, now)?
+            && let Some(queue) = &app.models
+        {
+            if let Err(e) = queue.try_send(Job::Media(self)) {
+                if let Job::Media(job) = e.into_inner() {
+                    app.store.consume_preview(&job.key, &job.state, now)?;
+                }
+                eprintln!("Нет места для продолжения проверки медиа.");
+            }
+        } else {
+            app.store.consume_preview(&self.key, &self.state, now)?;
+        }
         result
     }
 

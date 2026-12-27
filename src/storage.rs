@@ -444,13 +444,22 @@ impl Store {
             .or_else(|| message["from"]["id"].as_i64())
             .context("У сообщения нет отправителя")?;
         let message_id = message["message_id"].as_i64().filter(|id| *id != 0);
+        let projection = crate::article::projected(message);
+        let message = projection.as_ref();
         let raw = message["text"]
             .as_str()
             .or_else(|| message["caption"].as_str())
             .unwrap_or("")
             .trim();
         let body = (!raw.is_empty()).then(|| fingerprint(&raw.to_lowercase()));
-        let media = media_id(message).map(fingerprint);
+        let media = media_id(message).map(fingerprint).or_else(|| {
+            let ids = message["article_media"]
+                .as_array()?
+                .iter()
+                .filter_map(media_id)
+                .collect::<Vec<_>>();
+            (!ids.is_empty()).then(|| fingerprint(&ids.join("|")))
+        });
         let window = window.clamp(1, 300);
         let tx = self.write()?;
         tx.execute(

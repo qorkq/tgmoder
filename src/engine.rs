@@ -420,8 +420,7 @@ fn blocked_attachment(msg: &Value, config: &Value) -> bool {
     })
 }
 
-fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
-    let msg = &input["message"];
+fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
     let config = &input["config"];
     let raw = msg["text"]
         .as_str()
@@ -435,7 +434,8 @@ fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
         &msg["caption_entities"]
     };
 
-    if blocked_attachment(msg, config) {
+    let media = || std::iter::once(msg).chain(items(&msg["article_media"]));
+    if media().any(|m| blocked_attachment(m, config)) {
         hit("blockedMedia", "Заблокированный стикер, набор или GIF");
     }
     if msg["sender_chat"]["type"] == "channel"
@@ -472,10 +472,12 @@ fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
     if active("porn")
         && (input["nsfw"] == true
             || adult_label(&clean)
-            || ["document", "video", "animation", "audio"]
-                .iter()
-                .filter_map(|ty| msg[*ty]["file_name"].as_str())
-                .any(|file| adult_label(&visible(file))))
+            || media().any(|m| {
+                ["document", "video", "animation", "audio"]
+                    .iter()
+                    .filter_map(|ty| m[*ty]["file_name"].as_str())
+                    .any(|file| adult_label(&visible(file)))
+            }))
     {
         hit("porn", "Нежелательный контент 18+");
     }
@@ -808,8 +810,12 @@ pub fn evaluate(input: &Value) -> Value {
         profile_checks(input, &mut hit);
     }
     if !join {
-        message_checks(input, &mut hit);
-        best.content(msg, config);
+        let visible = crate::article::projected(msg);
+        message_checks(input, &visible, &mut hit);
+        best.content(&visible, config);
+        for attachment in items(&visible["article_media"]) {
+            best.content(attachment, config);
+        }
     }
     let Decision {
         rule,
