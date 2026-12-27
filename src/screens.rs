@@ -272,7 +272,7 @@ const EXPERT: &str = "<b>Инструменты группы</b>
 <code>/inactives 30</code> — кто не писал 30 дней
 /top10 — рейтинг активности
 /graphic 14 — график за две недели
-/trend — изменение численности
+/trend — численность сейчас и изменения за 1, 7 и 10 дней
 /views — счётчик просмотров через канал событий
 <code>/views 7</code> — активность за неделю
 /chatid и /geturl — ID чата и ссылка на сообщение
@@ -304,7 +304,7 @@ const EXPERT_EN: &str = "<b>Group tools</b>
 
 <b>Activity</b>
 /list shows members and message counts. <code>/inactives 30</code> finds members who have been quiet for 30 days.
-/top10 ranks speakers. /graphic 14 charts two weeks. /trend tracks membership.
+/top10 ranks speakers. /graphic 14 charts two weeks. /trend shows membership changes over 1, 7 and 10 days.
 /views adds a native view counter through your log channel. <code>/views 7</code> shows weekly activity.
 /chatid and /geturl give the chat ID and a message link.
 

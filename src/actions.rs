@@ -250,7 +250,7 @@ pub(crate) fn report(events: &[Value], now: i64, chart: Option<usize>) -> String
         output.push_str("</pre>");
         return output;
     }
-    let mut output = "📈 Динамика группы · UTC".to_owned();
+    let mut output = "📈 Вступления и выходы · UTC".to_owned();
     for (days, name) in [(1, "Сегодня"), (7, "За 7 дн."), (30, "За 30 дн.")] {
         let joins: i64 = history.iter().take(days).map(|d| d.1).sum();
         let leaves: i64 = history.iter().take(days).map(|d| d.2).sum();
@@ -260,7 +260,7 @@ pub(crate) fn report(events: &[Value], now: i64, chart: Option<usize>) -> String
             joins - leaves
         );
     }
-    output.push_str("\n\nУчтены события, которые получил бот.");
+    output.push_str("\n\nЗдесь учтены только события, которые я получил от Telegram.");
     output
 }
 

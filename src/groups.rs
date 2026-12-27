@@ -26,6 +26,7 @@ impl App {
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("Список администраторов недоступен."))?;
         self.store.refresh_admins(group, admins, ctx.now)?;
+        self.track_population(group, ctx.now)?;
         // Reinitialize just this group, using the same routine as startup.
         // Never restart the process or move other groups' deadlines.
         self.schedule_repeats(group, &self.config(group)?, ctx.now)?;

@@ -8108,3 +8108,77 @@ fn old_profile_delete_preference_is_not_lost_on_upgrade() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn promotion_starts_daily_counts_once_and_removal_cancels_the_schedule() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let group = -1001;
+    let event = |old: &str, new: &str| {
+        json!({"my_chat_member":{"from":{"id":10},"chat":chat_info(group),
+        "old_chat_member":{"status":old,"user":{"id":999,"is_bot":true}},
+        "new_chat_member":{"status":new,"can_restrict_members":true,"user":{"id":999,"is_bot":true}}}})
+    };
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |name, body| {
+        let fallback = base(name, body)?;
+        if name == "getChatMemberCount" {
+            return Ok(json!(37));
+        }
+        Ok(fallback)
+    }));
+    f.app.update(&event("left", "member"), 100).await?;
+    assert!(f.app.store.due("population:", 100)?.is_empty());
+    f.app.update(&event("member", "administrator"), 101).await?;
+    f.app.sample_groups(101).await?;
+    assert_eq!(f.app.store.population(group, 102)?, [(0, 37)]);
+    f.app
+        .update(&event("administrator", "administrator"), 103)
+        .await?;
+    f.app.sample_groups(104).await?;
+    assert_eq!(f.requests("getChatMemberCount").len(), 1);
+    f.app.update(&event("administrator", "left"), 105).await?;
+    f.app.sample_groups(90000).await?;
+    assert_eq!(f.requests("getChatMemberCount").len(), 1);
+    assert!(f.app.store.get("population:-1001", 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn trend_counts_real_totals_and_background_sampling_honours_a_retry_delay() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let group = -1001;
+    let now = 10 * 86400 + 130;
+    let base = f.app.api.mock.take().unwrap();
+    let failures = Cell::new(0);
+    f.app.api.mock = Some(Box::new(move |name, body| {
+        let fallback = base(name, body)?;
+        if name == "getChatMemberCount" {
+            let phase = failures.get();
+            failures.set(phase + 1);
+            return match phase {
+                0 => Api::decode(
+                    name,
+                    json!({"ok":false,"error_code":429,"parameters":{"retry_after":180}}),
+                ),
+                3 => Api::decode(name, json!({"ok":false,"error_code":403})),
+                _ => Ok(json!(110)),
+            };
+        }
+        Ok(fallback)
+    }));
+    f.app.store.record_population(group, 90, 100)?;
+    f.app.store.record_population(-1002, 90, 300)?;
+    f.app.track_population(group, now)?;
+    f.app.sample_groups(now).await?;
+    f.app.sample_groups(now + 179).await?;
+    assert_eq!(f.requests("getChatMemberCount").len(), 1);
+    f.app.sample_groups(now + 180).await?;
+    assert_eq!(f.requests("getChatMemberCount").len(), 2);
+    f.app.update(&json!({"message":{"from":{"id":10},"chat":chat_info(group),"text":"/trend","message_id":12,"date":now+190}}),now+190).await?;
+    let answer = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&answer["text"]).contains("За 10 дней · +10 (10,0%)"));
+    assert!(text(&answer["text"]).contains("вошли 0, вышли 0"));
+    f.app.sample_groups(now + 88000).await?;
+    assert!(f.app.store.get("population:-1001", 0)?.is_null());
+    Ok(())
+}

@@ -185,6 +185,11 @@ impl App {
                 }
                 if present(&event["new_chat_member"]) {
                     self.store.remember_group(id, num(&event["from"]["id"]))?;
+                    if member["status"] == "administrator"
+                        && event["old_chat_member"]["status"] != "administrator"
+                    {
+                        self.track_population(id, now)?;
+                    }
                 } else {
                     self.store.forget_group(id, None)?;
                     self.store.remove(&format!("population:{id}"))?;
