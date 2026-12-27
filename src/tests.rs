@@ -6610,3 +6610,104 @@ async fn rankings_stay_in_the_requesting_topic_and_fall_back_to_a_readable_list(
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn pin_events_cancel_only_the_original_timer_even_with_service_cleanup_enabled() -> Result<()>
+{
+    let f = Fixture::new()?;
+    let cfg = json!({"deleteAfter":10,"timerProtectStaff":false,"deletePins":true});
+    for group in [-1001, -1002] {
+        f.app.store.save(group, &cfg, 100)?;
+        for mid in 11..=14 {
+            f.app
+                .store
+                .track_retention(group, mid, 100, 110, 0, Some((42, "text")))?;
+        }
+    }
+    for (mid, source) in [(11, -1001), (12, -1001), (13, -1002)] {
+        let update = json!({"message":{"chat":chat_info(-1001),"date":101,"message_id":mid+10,
+            "from":{"id":10},"pinned_message":{"message_id":mid,"chat":chat_info(source),"date":100}}});
+        f.app.update(&update, 101).await?;
+    }
+    assert_eq!(
+        f.requests("deleteMessage")
+            .iter()
+            .map(|p| num(&p["message_id"]))
+            .collect::<Vec<_>>(),
+        [21, 22, 23]
+    );
+    // Late redelivery of the original update must not re-arm the timer.
+    f.app
+        .store
+        .track_retention(-1001, 11, 100, 110, 0, Some((42, "text")))?;
+    f.app.sweep_deletions(110).await?;
+    let batches = f.requests("deleteMessages");
+    assert_eq!(batches.len(), 2);
+    assert_eq!(
+        batches[0],
+        json!({"chat_id":-1002,"message_ids":[11,12,13,14]})
+    );
+    assert_eq!(batches[1], json!({"chat_id":-1001,"message_ids":[13,14]}));
+    assert_eq!(f.app.store.deletion_preview(-1001, 111, None)?["count"], 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pin_command_cancels_the_timer_only_when_telegram_confirms_the_pin() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        if method == "pinChatMessage" && body["message_id"] == 12 {
+            anyhow::bail!("Недостаточно прав")
+        }
+        base(method, body)
+    }));
+    for mid in [11, 12] {
+        f.app
+            .store
+            .track_retention(-1001, mid, 100, 110, 0, Some((42, "text")))?;
+        f.app.update(&json!({"message":{"chat":chat_info(-1001),"date":101,"message_id":mid+10,
+            "from":{"id":10},"text":"/pin","reply_to_message":{"message_id":mid,"from":{"id":42}}}}),101).await?;
+    }
+    assert_eq!(f.app.store.due_deletions(110)?, vec![(-1001, 12)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unavailable_pin_check_postpones_deletion_and_refresh_protects_the_latest_pin() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    let cfg = json!({"deleteAfter":10,"timerProtectStaff":false});
+    f.app.store.save(-1001, &cfg, 100)?;
+    for mid in [11, 12, 13] {
+        f.app
+            .store
+            .track_retention(-1001, mid, 100, 110, 0, Some((42, "text")))?;
+    }
+    let base = f.app.api.mock.take().unwrap();
+    let first = Cell::new(true);
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        if method == "getChat" {
+            if first.replace(false) {
+                return api::Api::decode(
+                    method,
+                    json!({"ok":false,"error_code":429,"parameters":{"retry_after":100}}),
+                );
+            }
+            return Ok(
+                json!({"id":-1001,"pinned_message":{"chat":chat_info(-1001),"message_id":12}}),
+            );
+        }
+        base(method, body)
+    }));
+    f.app.sweep_deletions(110).await?;
+    f.app.sweep_deletions(209).await?;
+    assert!(f.requests("deleteMessages").is_empty());
+    f.app.sweep_deletions(210).await?;
+    assert_eq!(
+        f.requests("deleteMessages"),
+        [json!({"chat_id":-1001,"message_ids":[11,13]})]
+    );
+    assert!(f.app.store.due_deletions(300)?.is_empty());
+    Ok(())
+}

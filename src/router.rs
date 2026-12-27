@@ -415,6 +415,7 @@ impl App {
             return Ok(());
         }
         if id < 0 && is_service(m) {
+            self.keep_pin(id, &m["pinned_message"])?;
             for who in m["new_chat_members"].as_array().into_iter().flatten() {
                 if let Some(uid) = who["id"].as_i64()
                     && num(&m["message_id"]) > 0

@@ -106,7 +106,15 @@ impl Context<'_> {
         if cmd != "pin" {
             params["disable_notification"] = json!(silent);
         }
-        if self.api.call("pinChatMessage", params).await.is_err() {
+        if self
+            .api
+            .call("pinChatMessage", params)
+            .await
+            .is_ok_and(|v| v == true)
+        {
+            self.store
+                .finish_deletions(self.group(), &[message_id], Some(0))?;
+        } else {
             self.send("Не удалось закрепить сообщение. Проверьте право на закрепление.",json!({"reply_parameters":{"message_id":message_id,"allow_sending_without_reply":true}})).await?;
         }
         Ok(())
@@ -143,6 +151,9 @@ impl Context<'_> {
         let group = self.group();
         let info = self.api.call("getChat", json!({"chat_id":group})).await?;
         let pinned = &info["pinned_message"];
+        if let Some(mid) = pinned["message_id"].as_i64().filter(|n| *n > 0) {
+            self.store.finish_deletions(group, &[mid], Some(0))?;
+        }
         let reply = &self.message["reply_to_message"];
         let direct = cmd == "unpin" && reply["message_id"].is_i64();
         let selected = if direct { reply } else { pinned };

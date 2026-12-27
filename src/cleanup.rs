@@ -183,8 +183,8 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             };
             let body = tr(
                 en,
-                "🕗 <b>Удаление по таймеру</b>\n\nТаймер действует на новые сообщения. Чтобы отменить все таймеры в группе, задайте 0. Удаление у границы 48 часов может начаться на несколько секунд раньше.",
-                "🕗 <b>Timed deletion</b>\n\nThe timer applies to new messages. Enter 0 to cancel all timers in the group. At the 48-hour limit deletion may start a few seconds early.",
+                "🕗 <b>Удаление по таймеру</b>\n\nТаймер действует на новые сообщения. Закрепление отменяет таймер сообщения даже после открепления. Чтобы отменить все таймеры в группе, задайте 0. Удаление у границы 48 часов может начаться на несколько секунд раньше.",
+                "🕗 <b>Timed deletion</b>\n\nThe timer applies to new messages. Pinning a message cancels its timer, even if it is later unpinned. Enter 0 to cancel all timers in the group. At the 48-hour limit deletion may start a few seconds early.",
             );
             let preset = |label: &str, n: i64| button(label, format!("t:{chat}:deleteAfter.{n}"));
             screen(
@@ -409,6 +409,29 @@ impl App {
         self.store.finish_deletions(chat, ids, None)
     }
 
+    // Service updates cover *each* pin. getChat only exposes the latest
+    // by message date, but can catch a pin missed while the bot was offline.
+    pub(crate) fn keep_pin(&self, chat: i64, pinned: &Value) -> Result<()> {
+        let mid = num(&pinned["message_id"]);
+        if mid > 0 && pinned["chat"]["id"].as_i64().is_none_or(|id| id == chat) {
+            self.store.finish_deletions(chat, &[mid], Some(0))?;
+        }
+        Ok(())
+    }
+
+    async fn refresh_pin(&self, chat: i64) -> Result<()> {
+        let found = self.api.call("getChat", json!({"chat_id":chat})).await?;
+        ensure!(found["id"] == chat, "Telegram не вернул данные группы.");
+        let pin = &found["pinned_message"];
+        ensure!(
+            pin.is_null()
+                || (num(&pin["message_id"]) > 0
+                    && pin["chat"]["id"].as_i64().is_none_or(|id| id == chat)),
+            "Не удалось проверить закреплённое сообщение."
+        );
+        self.keep_pin(chat, pin)
+    }
+
     pub async fn sweep_deletions(&self, now: i64) -> Result<()> {
         let mut groups = BTreeMap::<i64, Vec<i64>>::new();
         for (chat, message_id) in self.store.due_deletions(now)? {
@@ -431,8 +454,14 @@ impl App {
                         }
                     }
                 }
-                // A user could have disabled the timer or changed the filter
-                // while Telegram was returning the administrator list.
+                if let Err(error) = self.refresh_pin(chat).await {
+                    eprintln!("Не удалось проверить закрепления перед удалением: {error}");
+                    let delay = crate::api::retry_after(&error).unwrap_or(60);
+                    self.store.defer_deletions(chat, now + delay)?;
+                    break;
+                }
+                // A pin, cancellation or change of filters may have arrived
+                // while the Telegram requests were in flight.
                 let protect = self.config(chat)?["timerProtectStaff"] == true;
                 let mut skip = vec![];
                 let mut remove = vec![];
