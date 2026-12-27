@@ -1215,3 +1215,96 @@ async fn admission_temporarily_disables_only_reactions_once_per_newcomer() -> Re
     assert_eq!(changes[0]["permissions"]["can_react_to_messages"], false);
     Ok(())
 }
+
+#[tokio::test]
+async fn free_user_can_post_links_but_is_still_checked_for_flood_and_words() -> Result<()> {
+    let f = Fixture::new()?;
+    let policy = json!({"links":"delete","floodLimit":3,"flood":"delete","words":"delete","bannedWords":["testword"]});
+    f.app.store.save(-1001, &policy, 100)?;
+    f.app.store.save(-1002, &policy, 100)?;
+    f.message(-1001, 10, 1, "/free 42").await?;
+    let keyboard = f.requests("sendMessage").pop().unwrap();
+    let flood = callback_for(&keyboard, "🌊 Флуд и повторы");
+    let checks = callback_for(&keyboard, "📋 Слова и проверки");
+    f.click(-1001, 10, &flood).await?;
+    f.click(-1001, 10, &checks).await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    let next = callback_for(
+        f.requests("editMessageText").last().unwrap(),
+        "📋 Слова и проверки",
+    );
+    f.click(-1001, 10, &next).await?;
+    f.message(-1001, 42, 3, "https://example.org").await?;
+    f.message(-1001, 42, 4, "testword").await?;
+    f.message(-1001, 42, 5, "текст").await?;
+    f.message(-1002, 42, 6, "https://example.org").await?;
+    let ids = f
+        .requests("deleteMessage")
+        .iter()
+        .map(|d| num(&d["message_id"]))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, vec![4, 5, 6]);
+    assert_eq!(f.app.store.config(-1001)?, policy);
+    assert_eq!(f.app.store.member(-1001, 42)?["role"], "free");
+    f.message(-1001, 10, 7, "/free 42").await?;
+    let again = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(again["reply_markup"]["inline_keyboard"][0][1]["text"], "❌");
+    assert_eq!(again["reply_markup"]["inline_keyboard"][1][1]["text"], "✅");
+    Ok(())
+}
+
+#[tokio::test]
+async fn exemption_buttons_cannot_outlive_a_role_or_apply_in_other_chats() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/free 42").await?;
+    let k = callback_for(
+        f.requests("sendMessage").last().unwrap(),
+        "🔗 Спам и ссылки",
+    );
+    f.click(-1001, 42, &k).await?;
+    f.click(-1002, 10, &k).await?;
+    f.click(-1001, 11, &k).await?;
+    f.admin.set(false);
+    f.click(-1001, 10, &k).await?;
+    f.admin.set(true);
+    f.message(-1001, 10, 2, "/unfree 42").await?;
+    assert!(f.app.store.get("free:-1001:42", 0)?.is_null());
+    f.message(-1001, 10, 3, "/free 42").await?;
+    f.click(-1001, 10, &k).await?;
+    assert!(f.requests("editMessageText").is_empty());
+    assert!(f.app.store.get("free:-1001:42", 0)?["spam"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn free_checks_exemption_is_applied_to_join_and_selected_media_overrides() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.app.store.save(
+        -1001,
+        &json!({"captcha":true,"checkJoin":false,
+       "mediaRules":{"photo":{"action":"delete","delete":true}},"wordsDelete":true,
+       "bannedWords":["testword"],"discussionOnly":true,"lengthDelete":true,"maxLength":2}),
+        100,
+    )?;
+    f.message(-1001, 10, 1, "/free 42").await?;
+    f.join(-1001, 42, 2).await?;
+    assert!(f.requests("restrictChatMember").is_empty());
+    let k = callback_for(f.requests("sendMessage").last().unwrap(), "🌙 Ночной режим");
+    f.click(-1001, 10, &k).await?;
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"from":{"id":42},"message_id":12,"date":100,
+           "photo":[{"file_unique_id":"one"}],"caption":"testword"}}),
+            100,
+        )
+        .await?;
+    assert!(f.requests("deleteMessage").is_empty());
+    f.app
+        .store
+        .put("free:-1001:42", &json!({"checks":false}), 0)?;
+    f.app.store.remove("membership:-1001:42")?;
+    f.join(-1001, 42, 3).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    Ok(())
+}

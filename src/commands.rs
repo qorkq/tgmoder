@@ -43,6 +43,8 @@ pub fn canonical(name: &str) -> &str {
         "список" => "list",
         "статистика" => "trend",
         "график" => "graphic",
+        "свобода" | "свободный" => "free",
+        "несвободный" => "unfree",
         "отмена" => "cancel",
         _ => name,
     }

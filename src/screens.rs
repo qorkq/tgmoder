@@ -87,7 +87,7 @@ pub(super) fn roles(l: Lang) -> &'static str {
 <code>manager</code>, <code>cleaner</code> — удаление сообщений
 <code>muter</code> — мут и снятие мута
 <code>helper</code> — помощник команды
-<code>free</code> — исключение из фильтров
+<code>free</code> — исключения из отдельных фильтров. Настройте их командой /free в ответ на сообщение участника.
 <code>user</code> — снять роль
 
 Быстрые команды — /mod, /unmod, /free и /unfree.",
@@ -100,7 +100,7 @@ Reply to a member or include an ID, e.g. <code>/role 123456 moderator</code>. Us
 <code>manager</code>, <code>cleaner</code> — delete messages
 <code>muter</code> — mute and unmute
 <code>helper</code> — staff helper
-<code>free</code> — exempt from filters
+<code>free</code> — exemptions from individual filters. Reply with /free to choose them.
 <code>user</code> — remove the role
 
 Shortcuts — /mod, /unmod, /free and /unfree."

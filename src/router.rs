@@ -178,6 +178,13 @@ impl App {
         let config = self.config(id)?;
         let local = self.store.member(id, uid)?;
         let role = local["role"].as_str().unwrap_or("user");
+        let role = if role == "free"
+            && !crate::member_cards::exemptions::skips_checks(&self.store, id, uid)?
+        {
+            "user"
+        } else {
+            role
+        };
         let ctx = self.context(chat, user, inviter, &config, role, now);
         if joined {
             ctx.joined(inviter).await
@@ -419,7 +426,11 @@ impl App {
         if ctx.filter(edited, discussion).await? {
             return Ok(());
         }
-        if !edited && !by_channel && role == "user" && ctx.presentation_message().await? {
+        if !edited
+            && !by_channel
+            && matches!(role.as_str(), "user" | "free")
+            && ctx.presentation_message().await?
+        {
             return Ok(());
         }
         if name.is_empty() {

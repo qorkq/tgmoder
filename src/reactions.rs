@@ -126,7 +126,14 @@ impl Context<'_> {
         let seconds = num(&self.config["reactionDelay"]);
         if self.role == "user" && seconds >= 30 && self.user["is_bot"] != true {
             let local = self.store.member(self.group(), self.actor())?;
-            if matches!(text(&local["role"]), "" | "user") {
+            if matches!(text(&local["role"]), "" | "user")
+                || (local["role"] == "free"
+                    && !crate::member_cards::exemptions::skips_checks(
+                        self.store,
+                        self.group(),
+                        self.actor(),
+                    )?)
+            {
                 self.block_reactions(self.actor(), seconds).await?;
             }
         }

@@ -84,7 +84,7 @@ impl Context<'_> {
         let id = num(&user["id"]);
         let active = self.store.roles(self.group(), id)?;
         let body = format!(
-            "<b>➰ Роли</b>\n\n👤 {}\n👥 {}\n\n👷🏻 <b>Модератор</b> ограничивает, исключает и блокирует участников, выдаёт предупреждения.\n🙊 <b>Ограничитель</b> выдаёт и снимает мут.\n🛃 <b>Очиститель</b> удаляет сообщения.\n⛑ <b>Помощник</b> входит в команду группы.\n🔓 <b>Свободный</b> освобождён от автоматических фильтров.",
+            "<b>➰ Роли</b>\n\n👤 {}\n👥 {}\n\n👷🏻 <b>Модератор</b> ограничивает, исключает и блокирует участников, выдаёт предупреждения.\n🙊 <b>Ограничитель</b> выдаёт и снимает мут.\n🛃 <b>Очиститель</b> удаляет сообщения.\n⛑ <b>Помощник</b> входит в команду группы.\n🔓 <b>Свободный</b> может пропускать выбранные проверки.",
             mention(user),
             escape(text(&self.chat["title"]))
         );
@@ -97,6 +97,9 @@ impl Context<'_> {
             };
             let op = format!("role.{role}");
             card.row(&[(title, &op), (flag, &op)]);
+        }
+        if active == ["free"] && self.allowed("free") {
+            card.row(&[("⚙️ Настроить исключения", "free")]);
         }
         card.row(&[("🔙 Назад", "info")]);
         card.publish(self, true, dest, false).await
@@ -165,6 +168,9 @@ impl Context<'_> {
                 .await?
             }
             "roles" if self.allowed("info") => self.roles_card(user, dest).await?,
+            _ if op == "free" || op.starts_with("free.") => {
+                self.change_exemption(op, state, member).await?
+            }
             _ if op.starts_with("role.") => {
                 ensure!(
                     self.allowed("role")

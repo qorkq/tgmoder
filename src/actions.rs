@@ -432,6 +432,14 @@ impl Context<'_> {
     }
 
     async fn change_member_role(&self, cmd: &Value, target: &Target) -> Result<()> {
+        if cmd["name"] == "free"
+            && target.role == "free"
+            && target.present
+            && target.id != self.actor()
+            && target.person["is_bot"] != true
+        {
+            return self.free_card(&target.person, self.group(), false).await;
+        }
         let new_role = match assignable(
             text(&cmd["name"]),
             text(&cmd["reason"]),
@@ -460,6 +468,9 @@ impl Context<'_> {
             self.user["id"]
         ))
         .await;
+        if new_role == "free" {
+            return self.free_card(&target.person, group, false).await;
+        }
         self.action_reply(&result).await
     }
 

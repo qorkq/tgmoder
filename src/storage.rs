@@ -199,6 +199,18 @@ impl Store {
             "Неверное сочетание ролей."
         );
         let tx = self.write()?;
+        let free_key = format!("free:{chat}:{id}");
+        if selected.contains(&"free") {
+            tx.execute(
+                "INSERT OR IGNORE INTO state(key,value,expires) VALUES (?1,?2,0)",
+                params![
+                    free_key,
+                    json!({"revision":format!("{:032x}",rand::random::<u128>())}).to_string()
+                ],
+            )?;
+        } else {
+            tx.execute("DELETE FROM state WHERE key=?1", [free_key])?;
+        }
         let primary = if selected.is_empty() {
             "user"
         } else {

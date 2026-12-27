@@ -251,7 +251,14 @@ impl Context<'_> {
     }
 
     pub(crate) async fn request_profile_ok(&self) -> Result<bool> {
-        if self.config["checkJoin"] == false {
+        if self.config["checkJoin"] == false
+            || (self.store.member(self.group(), self.actor())?["role"] == "free"
+                && crate::member_cards::exemptions::skips_checks(
+                    self.store,
+                    self.group(),
+                    self.actor(),
+                )?)
+        {
             return Ok(true);
         }
         let hit = self.decision(true, false, 0, false, false).await?;
@@ -296,12 +303,28 @@ impl Context<'_> {
     }
 
     pub async fn filter(&self, edited: bool, discussion: bool) -> Result<bool> {
+        match self.role {
+            "user" => self.filter_rules(edited, discussion).await,
+            "free" => {
+                let policy = self.filter_policy()?;
+                if policy.is_null() {
+                    return Ok(false);
+                }
+                Context {
+                    config: &policy,
+                    ..*self
+                }
+                .filter_rules(edited, discussion)
+                .await
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn filter_rules(&self, edited: bool, discussion: bool) -> Result<bool> {
         let chat = self.group();
         let channel = self.message["sender_chat"]["id"].as_i64();
-        if self.role != "user"
-            || channel == Some(chat)
-            || self.message["is_automatic_forward"] == true
-        {
+        if channel == Some(chat) || self.message["is_automatic_forward"] == true {
             return Ok(false);
         }
         let (count, duplicate) = if edited {

@@ -8,6 +8,8 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 
+#[path = "exemptions.rs"]
+pub(crate) mod exemptions;
 #[path = "profile.rs"]
 mod profile;
 
@@ -227,6 +229,8 @@ impl App {
         ensure!(chat["id"] == group, "{STALE}");
         let ctx = self.context(&chat, &q["from"], m, &config, &role, now);
         if matches!(op, "info" | "roles" | "warnings" | "askmute" | "askban")
+            || op == "free"
+            || op.starts_with("free.")
             || op.starts_with("role.")
             || op.starts_with("apply.")
         {
