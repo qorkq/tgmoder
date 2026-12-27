@@ -32,7 +32,7 @@ fn page_items(cfg: &Value, rule: &str) -> Vec<String> {
 }
 
 fn label(cfg: &Value, rule: &str, l: Lang) -> String {
-    if rule == "forward" && forwarding::has_overrides(cfg) {
+    if forwarding::has_overrides(cfg, rule) {
         return l.pick("по источнику", "by source").into();
     }
     let (a, d) = if matches!(rule, "links" | "telegram") {
@@ -173,8 +173,8 @@ impl Menu<'_> {
         if page == "shared_telegram" {
             let active = cfg["sharedTelegram"] == true;
             let mut body=format!("{}\n\n{}\n",self.header(l.pick("📚 Общий список каналов","📚 Shared channel list")),
-                l.pick("Если включить список, я разрешу ссылки на эти каналы и пересылки из них. Другие правила группы продолжат действовать.",
-                    "Enable this list to allow links to these channels and forwarded posts from them. Other rules still apply."));
+                l.pick("Если включить список, я разрешу ссылки на эти каналы, пересылки и цитаты из них. Другие правила группы продолжат действовать.",
+                    "Enable this list to allow links, forwards and quotes from these channels. Other rules still apply."));
             for &(id, name) in SHARED {
                 let _ = write!(body, "\n@{name} · <code>{id}</code>");
             }

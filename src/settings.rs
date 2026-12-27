@@ -6,7 +6,7 @@ mod content_panels;
 mod extra_panels;
 #[path = "forwarding.rs"]
 pub(crate) mod forwarding;
-pub use forwarding::{channel_source, is_forwarded};
+pub use forwarding::{channel_source, is_forwarded, source_chat};
 #[path = "link_panels.rs"]
 mod link_panels;
 #[path = "night_panel.rs"]
@@ -1909,7 +1909,7 @@ impl Menu<'_> {
                     .iter()
                     .find(|o| current == o.0)
                     .unwrap_or(&options[0]);
-                let state = if f.key == "forward" && forwarding::has_overrides(self.config) {
+                let state = if forwarding::has_overrides(self.config, f.key) {
                     l.pick("По источнику", "By source")
                 } else {
                     l.pick(ru, en)
@@ -1996,15 +1996,7 @@ impl Menu<'_> {
                 .cloned()
                 .unwrap_or_else(|| f.kind.initial());
             let mut rows = self.choices(f.key, options, &current);
-            let mut body = self.header(l.pick(f.ru, f.en));
-            if page == "action_quote" {
-                body.push_str(l.pick(
-                    "\n\nПо умолчанию правило действует на ответы с цитатой из другого чата. Дополнительно можно проверять цитаты внутри группы и текст, оформленный как цитата.",
-                    "\n\nBy default, this rule covers replies to messages from other chats. You can also check quotes within the group and text formatted as a block quote."));
-                for item in FIELDS.iter().filter(|item| item.page == page) {
-                    self.field_rows(item, false, &mut body, &mut rows);
-                }
-            }
+            let body = self.header(l.pick(f.ru, f.en));
             rows.push(self.footer(f.page));
             return screen(&body, rows);
         }

@@ -1,5 +1,6 @@
 //! Pure moderation decisions. The caller handles staff exemptions, storage and
 //! side effects. One update produces at most one sanction, even for many matches.
+use crate::settings::forwarding;
 use serde_json::{Value, json};
 
 pub(crate) fn items(value: &Value) -> &[Value] {
@@ -187,12 +188,7 @@ fn blocked_attachment(msg: &Value, config: &Value) -> bool {
     })
 }
 
-fn message_checks(
-    input: &Value,
-    msg: &Value,
-    forwarded: bool,
-    mut hit: impl FnMut(&'static str, &'static str),
-) {
+fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
     let config = &input["config"];
     let raw = msg["text"]
         .as_str()
@@ -227,12 +223,14 @@ fn message_checks(
             "Разрешены только комментарии к публикациям канала",
         );
     }
+    let external = forwarding::quote_source(msg).is_some();
+    if external {
+        hit("quote", "Цитата из другого чата");
+    }
     if active("quote") {
-        let other_topic = msg["external_reply"]["chat"]["id"]
-            .as_i64()
-            .is_some_and(|id| msg["chat"]["id"] == id);
-        let external = msg["external_reply"].is_object() && !other_topic;
-        let local = config["quoteLocal"] != false && (other_topic || msg["quote"].is_object());
+        let local = !external
+            && config["quoteLocal"] != false
+            && (msg["external_reply"].is_object() || msg["quote"].is_object());
         let formatted = config["quoteFormatting"] != false
             && items(entities).iter().any(|e| {
                 matches!(
@@ -240,13 +238,15 @@ fn message_checks(
                     Some("blockquote" | "expandable_blockquote")
                 )
             });
-        if external || local || formatted {
+        // The sender's own block formatting remains subject to the general
+        // rule even when the external reply is from an allowed source.
+        if local || formatted {
             hit(
-                "quote",
-                if external {
-                    "Цитата из другого чата"
+                "quoteLocal",
+                if local {
+                    "Цитата внутри группы"
                 } else {
-                    "Цитирование запрещено"
+                    "Текст оформлен как цитата"
                 },
             );
         }
@@ -278,8 +278,8 @@ fn message_checks(
     {
         hit("night", "Действует ночной режим");
     }
-    if forwarded {
-        hit("forward", "Пересланное сообщение");
+    if forwarding::is_forwarded(msg) {
+        hit("forward", "Пересылка из другого чата");
     }
     if !raw.is_empty() && (active("length") || config["lengthDelete"] == true) {
         if raw.chars().count() as u64 > config["maxLength"].as_u64().unwrap_or(2000) {
@@ -521,6 +521,7 @@ impl<'a> Decision<'a> {
         self.delete |= delete || action == "delete";
         if weight > self.weight {
             self.weight = weight;
+            self.kind = "";
             self.rule = rule;
             self.action = action;
             self.reason = reason;
@@ -564,14 +565,27 @@ impl<'a> Decision<'a> {
 pub fn evaluate(input: &Value) -> Value {
     let config = &input["config"];
     let mut best = Decision::default();
-    let source = crate::settings::forwarding::origin(&input["message"]);
+    let msg = &input["message"];
     let mut hit = |rule: &'static str, reason: &'static str| {
-        if rule == "forward" {
-            let (action, delete) =
-                crate::settings::forwarding::policy(config, source.unwrap_or_default());
-            best.add(rule, action, reason, delete);
+        if matches!(rule, "quote" | "forward") {
+            let origin = if rule == "quote" {
+                forwarding::quote_source(msg)
+            } else {
+                forwarding::origin(msg)
+            };
+            if let Some(source) = origin
+                && !source.trusted(config, rule)
+            {
+                let (action, delete) = forwarding::policy(config, rule, source.kind);
+                let before = best.weight;
+                best.add(rule, action, reason, delete);
+                if best.weight > before {
+                    best.kind = source.kind;
+                }
+            }
             return;
         }
+        let rule = if rule == "quoteLocal" { "quote" } else { rule };
         if matches!(
             rule,
             "length" | "words" | "words2" | "channel" | "links" | "telegram"
@@ -595,7 +609,6 @@ pub fn evaluate(input: &Value) -> Value {
         best.add(rule, action, reason, delete);
     };
     let join = input["join"] == true;
-    let msg = &input["message"];
     if (!join || config["checkJoin"] != false)
         && msg["from"].is_object()
         && msg["sender_chat"].is_null()
@@ -604,8 +617,7 @@ pub fn evaluate(input: &Value) -> Value {
     }
     if !join {
         let visible = crate::article::projected(msg);
-        let check_forward = source.is_some() && !crate::settings::forwarding::trusted(config, msg);
-        message_checks(input, &visible, check_forward, &mut hit);
+        message_checks(input, &visible, &mut hit);
         best.content(&visible, config);
         for attachment in items(&visible["article_media"]) {
             best.content(attachment, config);
@@ -622,12 +634,7 @@ pub fn evaluate(input: &Value) -> Value {
         return Value::Null;
     }
     let mut hit = json!({"rule":rule,"action":action,"reason":reason,"delete":delete});
-    let kind = if rule == "forward" {
-        source.unwrap_or_default()
-    } else {
-        best.kind
-    };
-    crate::settings::penalties::apply(config, &mut hit, kind);
+    crate::settings::penalties::apply(config, &mut hit, best.kind);
     hit
 }
 

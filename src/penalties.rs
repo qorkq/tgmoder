@@ -30,8 +30,8 @@ const RULES: &[&str] = &[
 
 fn info(key: &str, lang: Lang) -> Option<(String, String)> {
     if let Some((category, variant)) = key.split_once(':') {
-        if category == "forward" {
-            return super::forwarding::penalty_info(variant, lang);
+        if matches!(category, "forward" | "quote") {
+            return super::forwarding::penalty_info(category, variant, lang);
         }
         return content_panels::penalty_info(category, variant, lang);
     }
@@ -185,7 +185,12 @@ pub(super) fn decorate(mut view: Value, group: i64, cfg: &Value, page: &str) -> 
     let key = match page {
         "words" | "words2" | "length" | "flood" | "porn" | "mentions" | "alphabet" => page,
         "hidden" => "channel",
-        _ if page.starts_with("alphabet:") || page.starts_with("forward:") => page,
+        _ if page.starts_with("alphabet:")
+            || page.starts_with("forward:")
+            || page.starts_with("quote:") =>
+        {
+            page
+        }
         _ => page.strip_prefix("action_").unwrap_or(""),
     };
     if info(key, Lang(false)).is_some()

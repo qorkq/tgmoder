@@ -78,6 +78,7 @@ impl Context<'_> {
             policy["linksDelete"] = json!(false);
             policy["telegramDelete"] = json!(false);
             policy["forwardRules"] = Value::Null;
+            policy["quoteRules"] = Value::Null;
         }
         if exempt(&state, "checks") {
             for rule in [
