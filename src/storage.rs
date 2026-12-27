@@ -10,6 +10,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod admission_state;
 #[path = "history.rs"]
 mod history;
+#[path = "list_storage.rs"]
+mod list_storage;
+pub use list_storage::ListEntry;
 #[path = "named_grants.rs"]
 mod named_grants;
 #[path = "population.rs"]
@@ -154,6 +157,7 @@ impl Store {
         let store = Self(conn);
         store.init_warnings()?;
         store.init_history()?;
+        store.init_lists()?;
         store.clear_departed_roles()?;
         Ok(store)
     }
@@ -527,6 +531,14 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE at<=?1-300", [now])?;
         tx.execute("DELETE FROM deletion_queue WHERE sent<=?1-172800", [now])?;
         tx.execute("DELETE FROM arrivals WHERE at<=?1-60", [now])?;
+        tx.execute(
+            "DELETE FROM deny_entries WHERE expires>0 AND expires<=?1",
+            [now],
+        )?;
+        tx.execute(
+            "UPDATE deny_lists SET code=NULL,valid_until=0 WHERE valid_until>0 AND valid_until<=?1",
+            [now],
+        )?;
         tx.execute(
             "DELETE FROM population WHERE day<=?1-30",
             [now.div_euclid(86400)],

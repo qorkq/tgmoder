@@ -4616,3 +4616,80 @@ async fn log_disconnect_requires_the_same_panel_actor_and_current_connection() -
     assert_ne!(db.config(-1001)?["logLink"], "first");
     Ok(())
 }
+
+#[tokio::test]
+async fn shared_lists_apply_to_guard_queries_ordinary_requests_and_real_joins() -> Result<()> {
+    use tgmoderator::storage::ListEntry;
+    let f = Fixture::new()?;
+    let db = &f.app.store;
+    let key = db.create_list(10, "Пример")?;
+    db.edit_list_entries(
+        &key,
+        10,
+        1,
+        &[ListEntry {
+            member: 42,
+            expires: 130,
+            note: "спам".into(),
+        }],
+        false,
+        95,
+    )?;
+    db.attach_list(-1001, 10, &key, None, 2, 95)?;
+    for chat in [-1001, -1002] {
+        db.save(chat, &json!({"approval":"auto","checkJoin":false}), 95)?;
+    }
+    let req = |g: i64, query: Value| {
+        json!({"chat_join_request":{"chat":chat_info(g),"from":{"id":42},
+        "user_chat_id":42,"query_id":query}})
+    };
+    f.app.update(&req(-1001, json!("first")), 100).await?;
+    f.app.update(&req(-1002, json!("other")), 101).await?;
+    f.app.update(&req(-1001, Value::Null), 102).await?;
+    f.join(-1001, 42, 99).await?;
+    f.app.update(&req(-1001, json!("later")), 131).await?;
+    let calls = f.requests("answerChatJoinRequestQuery");
+    assert_eq!(calls[0]["result"], "decline");
+    assert_eq!(calls[1]["result"], "approve");
+    assert_eq!(calls[2]["result"], "approve");
+    assert_eq!(f.requests("declineChatJoinRequest").len(), 1);
+    assert_eq!(f.requests("banChatMember").len(), 1);
+    assert_eq!(f.requests("banChatMember")[0]["user_id"], 42);
+    assert!(db.config(-1001)?["blacklist"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn sharing_a_new_entry_during_a_guard_check_prevents_acceptance() -> Result<()> {
+    use tgmoderator::storage::ListEntry;
+    let f = Fixture::new()?;
+    let db = &f.app.store;
+    let key = db.create_list(10, "Новые заявки")?;
+    db.attach_list(-1001, 10, &key, None, 1, 92)?;
+    db.save(
+        -1001,
+        &json!({"approval":"auto","botGuard":true,"guardMode":"button","checkJoin":false}),
+        92,
+    )?;
+    f.app.update(&json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"user_chat_id":42}}),100).await?;
+    let prompt = f.requests("sendMessage").pop().unwrap();
+    let data = text(&prompt["reply_markup"]["inline_keyboard"][0][0]["callback_data"]);
+    assert!(data.starts_with("c:"), "{prompt}");
+    db.edit_list_entries(
+        &key,
+        10,
+        1,
+        &[ListEntry {
+            member: 42,
+            expires: 0,
+            note: "".into(),
+        }],
+        false,
+        100,
+    )?;
+    f.click(42, 42, data).await?;
+    assert_eq!(f.requests("declineChatJoinRequest").len(), 1);
+    assert!(f.requests("approveChatJoinRequest").is_empty());
+    assert!(db.get("verified:-1001:42", 102)?.is_null());
+    Ok(())
+}

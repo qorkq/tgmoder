@@ -115,6 +115,19 @@ impl Context<'_> {
         format!("{name}:{}:{}", id(self.chat), id(self.user))
     }
 
+    fn shared_block(&self) -> Result<bool> {
+        self.store
+            .on_shared_list(self.group(), self.actor(), self.now)
+    }
+
+    fn admission_mode(&self) -> Result<Request> {
+        Ok(if self.shared_block()? {
+            Request::Decline
+        } else {
+            request_mode(self.config, self.actor())
+        })
+    }
+
     fn membership_change(&self, kind: &str) -> Result<bool> {
         let key = self.admission_key("membership");
         if self.store.get(&key, self.now)? == kind {
@@ -287,7 +300,7 @@ impl Context<'_> {
 
         let bot = self.user["is_bot"] == true;
         let cfg = self.config;
-        let sanction = if blocked(cfg, uid) {
+        let sanction = if blocked(cfg, uid) || self.shared_block()? {
             Some(("ban", "Чёрный список"))
         } else if cfg["lockJoin"] == true {
             Some(("kick", "Вступление закрыто"))
@@ -453,7 +466,7 @@ impl Context<'_> {
     }
 
     async fn process_request(&self, request: &Value, query: Option<&str>) -> Result<()> {
-        let mode = request_mode(self.config, id(self.user));
+        let mode = self.admission_mode()?;
         if let Some(query) = query {
             match mode {
                 Request::Decline => return self.answer_join_query(query, "decline").await,
@@ -465,7 +478,8 @@ impl Context<'_> {
                     )
                     .await;
                     let decision = match result {
-                        Ok(Ok(true)) => "approve",
+                        Ok(Ok(true)) if !self.shared_block()? => "approve",
+                        Ok(Ok(true)) => "decline",
                         Ok(Ok(false)) => "decline",
                         Ok(Err(e)) => {
                             eprintln!("Не удалось проверить заявку, передаю администраторам: {e}");
@@ -488,7 +502,10 @@ impl Context<'_> {
         match mode {
             Request::Queue => Ok(()),
             Request::Decline => self.resolve_request(false).await,
-            Request::Approve => self.resolve_request(self.request_profile_ok().await?).await,
+            Request::Approve => {
+                self.resolve_request(self.request_profile_ok().await? && !self.shared_block()?)
+                    .await
+            }
             Request::Challenge { math, manual } => {
                 let target = request["user_chat_id"]
                     .as_i64()
@@ -863,7 +880,7 @@ impl Context<'_> {
             return Ok("Неверный ответ. Проверка не пройдена.".into());
         }
         if state["request"] == true {
-            let mode = request_mode(self.config, self.actor());
+            let mode = self.admission_mode()?;
             if mode == Request::Decline {
                 self.resolve_challenge(state, false).await?;
                 return Ok("Вступление закрыто.".into());
@@ -936,6 +953,11 @@ impl Context<'_> {
             if self.store.get(&self.admission_key("captcha"), 0)? != *state {
                 self.store.remove_state(&key, &proof)?;
                 return Ok("Проверка уже завершилась или была заменена.".into());
+            }
+            if self.shared_block()? {
+                self.store.remove_state(&key, &proof)?;
+                self.resolve_challenge(state, false).await?;
+                return Ok("Вступление закрыто.".into());
             }
             if let Err(e) = self.resolve_challenge(state, true).await {
                 self.store.remove_state(&key, &proof)?;
