@@ -374,7 +374,11 @@ impl Context<'_> {
             )
             .await?;
         if self.config["silent"] != true {
-            self.api.send(self.group(), json!({"text":result})).await?;
+            let mut notice = json!({"text":result});
+            if let Some(topic) = self.config["defaultTopic"].as_i64() {
+                notice["message_thread_id"] = topic.into();
+            }
+            self.api.send(self.group(), notice).await?;
         }
         Ok(())
     }
@@ -421,11 +425,16 @@ impl Context<'_> {
         let mid = self.message["message_id"]
             .as_i64()
             .context("Нет ID сообщения")?;
-        if hit["delete"] == true {
+        // Deleting content and restricting its sender require different rights.
+        // Failure of one operation must not suppress the other.
+        let deletion = if hit["delete"] == true {
             self.api
                 .call("deleteMessage", json!({"chat_id":chat,"message_id":mid}))
-                .await?;
-        }
+                .await
+                .map(|_| ())
+        } else {
+            Ok(())
+        };
         if let Some(sender) = channel {
             if matches!(text(&hit["action"]), "ban" | "kick" | "mute") {
                 if hit["action"] == "ban" {
@@ -448,7 +457,7 @@ impl Context<'_> {
             .await;
         } else if hit["action"] != "delete" {
             self.automatic(&hit).await?;
-        } else {
+        } else if deletion.is_ok() {
             self.log(&format!(
                 "Удалено сообщение {mid} · {} · {}",
                 self.actor(),
@@ -456,6 +465,7 @@ impl Context<'_> {
             ))
             .await;
         }
+        deletion?;
         Ok(true)
     }
 }

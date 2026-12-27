@@ -300,11 +300,15 @@ impl Context<'_> {
             self.store.invite(chat, inviter_id)?;
         }
         if self.role == "user" {
-            if cfg["checkJoin"] != false && self.check_profile().await? {
-                return Ok(());
-            }
+            let moderated = cfg["checkJoin"] != false && self.check_profile().await?;
+            // A warning may leave the member in the group or trigger a sanction
+            // at the warning limit. issue_challenge checks the live status before
+            // sending the question and never replaces an existing restriction.
             if !verified && cfg["captcha"] == true {
                 return self.issue_challenge(chat, true, false, false).await;
+            }
+            if moderated && self.admission_member(uid).await?["status"] != "member" {
+                return Ok(());
             }
         }
         self.welcome_member().await
@@ -634,15 +638,31 @@ mod tests {
                     json!({"message_id":50 + rows.len(),"chat":{"id":body["chat_id"]}})
                 }
                 "getChatMember" => {
-                    let until = rows
+                    let last = rows
                         .iter()
                         .rev()
-                        .find(|(method, _)| method == "restrictChatMember")
-                        .and_then(|(_, body)| body["until_date"].as_i64());
-                    match until {
-                        None => json!({"status":"member","user":{"id":body["user_id"]}}),
-                        Some(at) => json!({"status":"restricted","user":{"id":body["user_id"]},
-                            "is_member":true,"can_send_messages":false,"until_date":at}),
+                        .find(|(method, action)| {
+                            matches!(
+                                method.as_str(),
+                                "restrictChatMember" | "banChatMember" | "unbanChatMember"
+                            ) && action["user_id"] == body["user_id"]
+                                && action["chat_id"] == body["chat_id"]
+                        })
+                        .map(|(method, action)| (method.as_str(), action));
+                    match last {
+                        Some(("banChatMember", _)) => {
+                            json!({"status":"kicked","user":{"id":body["user_id"]}})
+                        }
+                        Some(("unbanChatMember", _)) => {
+                            json!({"status":"left","user":{"id":body["user_id"]}})
+                        }
+                        Some(("restrictChatMember", action))
+                            if action["until_date"].is_number() =>
+                        {
+                            json!({"status":"restricted","user":{"id":body["user_id"]},
+                                "is_member":true,"can_send_messages":false,"until_date":action["until_date"]})
+                        }
+                        _ => json!({"status":"member","user":{"id":body["user_id"]}}),
                     }
                 }
                 _ => Value::Bool(true),
@@ -938,13 +958,71 @@ mod tests {
         let new_state = app.store.get(KEY, 100)?;
         let (new_data, new_msg) = answer(&new_state);
         assert!(check_button(&new_state, &msg, &data, -1001, 42, 999).is_none());
-        calls
-            .borrow_mut()
-            .push(("restrictChatMember".into(), json!({"until_date":1000})));
+        calls.borrow_mut().push((
+            "restrictChatMember".into(),
+            json!({"chat_id":-1001,"user_id":42,"until_date":1000}),
+        ));
         let reply = app.context(&chat, &user, &new_msg, &cfg, "user", 120);
         let before = count(&calls, "restrictChatMember");
         reply.captcha_answer(&new_data).await?;
         assert_eq!(count(&calls, "restrictChatMember"), before);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_profile_warning_does_not_skip_the_group_challenge() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001,"title":"Группа"});
+        let user = json!({"id":42,"first_name":"Тест"});
+        let cfg = json!({"checkJoin":true,"checks":"warn","warnLimit":3,
+            "captcha":true,"welcomeOn":true,"welcome":"Привет, {name}!"});
+        let ctx = app.context(&chat, &user, &user, &cfg, "user", 100);
+        ctx.joined(&user).await?;
+        assert_eq!(app.store.member(-1001, 42)?["warns"], 1);
+        let challenge = app.store.get(KEY, 100)?;
+        assert_eq!(challenge["request"], false);
+        assert_eq!(count(&calls, "restrictChatMember"), 1);
+        let greeted = || {
+            calls
+                .borrow()
+                .iter()
+                .any(|(_, v)| v["text"] == "Привет, Тест!")
+        };
+        assert!(!greeted());
+        let (data, msg) = answer(&challenge);
+        app.context(&chat, &user, &msg, &cfg, "user", 110)
+            .captcha_answer(&data)
+            .await?;
+        assert!(greeted());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn warning_limit_sanctions_block_challenge_and_greeting() -> Result<()> {
+        for action in ["mute", "kick", "ban"] {
+            for captcha in [false, true] {
+                let (app, calls) = mock_app()?;
+                let chat = json!({"id":-1001});
+                let user = json!({"id":42,"first_name":"Тест"});
+                let cfg = json!({"checkJoin":true,"checks":"warn","warnLimit":1,
+                    "warnAction":action,"duration":600,"captcha":captcha,
+                    "silent":true,"welcomeOn":true,"welcome":"Привет!"});
+                app.context(&chat, &user, &user, &cfg, "user", 100)
+                    .joined(&user)
+                    .await?;
+                assert!(app.store.get(KEY, 0)?.is_null());
+                assert_eq!(count(&calls, "sendMessage"), 0);
+                assert_eq!(
+                    count(&calls, "restrictChatMember"),
+                    usize::from(action == "mute")
+                );
+                assert_eq!(
+                    count(&calls, "unbanChatMember"),
+                    usize::from(action == "kick")
+                );
+                assert_eq!(count(&calls, "banChatMember"), usize::from(action == "ban"));
+            }
+        }
         Ok(())
     }
 

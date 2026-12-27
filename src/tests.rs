@@ -482,3 +482,47 @@ async fn recurring_post_is_counted_only_in_its_own_chat_and_stops_when_removed()
     assert!(f.app.store.get("repeat:-1001:2", 0)?.is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn failed_deletion_does_not_cancel_an_independent_sanction() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let original = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        if method == "deleteMessage" {
+            anyhow::bail!("no delete permission");
+        }
+        original(method, body)
+    }));
+    f.app.store.save(-1001, &json!({"links":"ban"}), 99)?;
+    assert!(
+        f.message(-1001, 11, 1, "https://example.org")
+            .await
+            .is_err()
+    );
+    assert_eq!(f.requests("banChatMember")[0]["user_id"], 11);
+    Ok(())
+}
+
+#[tokio::test]
+async fn guest_bot_filters_preserve_exempt_roles_and_discussion_threads() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app
+        .store
+        .save(-1001, &json!({"discussionOnly":true,"links":"ban"}), 99)?;
+    f.app.store.set_role(-1001, 11, "free")?;
+    let mut m = json!({"message_id":3,"chat":chat_info(-1001),"from":{"id":100,"is_bot":true},
+        "guest_bot_caller_user":{"id":11},"text":"https://example.org"});
+    f.app.update(&json!({"message":m}), 100).await?;
+    m["guest_bot_caller_user"]["id"] = 12.into();
+    m["text"] = "Обсуждение".into();
+    m["message_id"] = 4.into();
+    m["reply_to_message"] = json!({"is_automatic_forward":true,"message_id":2});
+    f.app.update(&json!({"message":m}), 101).await?;
+    assert!(f.requests("deleteMessage").is_empty());
+    assert!(f.requests("banChatMember").is_empty());
+    m["message_id"] = 5.into();
+    m["text"] = "https://example.org".into();
+    f.app.update(&json!({"message":m}), 102).await?;
+    assert_eq!(f.requests("banChatMember")[0]["user_id"], 12);
+    Ok(())
+}

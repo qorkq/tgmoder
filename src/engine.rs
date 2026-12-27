@@ -695,22 +695,21 @@ impl<'a> Decision<'a> {
             "delete" => 1,
             _ => return,
         };
+        // All matching rules may request deletion. Only the strongest rule
+        // chooses the participant sanction and the reason shown to the group.
+        self.delete |= delete || action == "delete";
         if weight > self.weight {
             self.weight = weight;
             self.rule = rule;
             self.action = action;
             self.reason = reason;
-            self.delete = delete || action == "delete";
         }
     }
 
     fn content(&mut self, msg: &Value, cfg: &'a Value) {
-        // Per-category deletion is independent of the strongest sanction.
-        let mut remove = self.delete;
         if active(cfg, "media") || cfg["mediaRules"].is_object() {
             media_kinds(msg, |kind| {
                 let (action, delete) = content_rule(cfg, "media", kind);
-                remove |= delete;
                 self.add("media", action, "Запрещённый тип медиа", delete);
             });
         }
@@ -727,22 +726,18 @@ impl<'a> Decision<'a> {
                 }
                 scripts.push(name);
                 let (action, delete) = content_rule(cfg, "alphabet", name);
-                remove |= delete;
                 self.add("alphabet", action, "Запрещённый алфавит", delete);
             }
         }
-        self.delete |= remove;
     }
 }
 
 pub fn evaluate(input: &Value) -> Value {
     let config = &input["config"];
     let mut best = Decision::default();
-    let mut remove = false;
     let mut hit = |rule: &'static str, reason: &'static str| {
         if matches!(rule, "length" | "words" | "words2" | "channel") {
             let (action, delete) = filter_action(config, rule);
-            remove |= delete;
             best.add(rule, action, reason, delete);
             return;
         }
@@ -752,7 +747,6 @@ pub fn evaluate(input: &Value) -> Value {
             "topics" | "discussionOnly" => "delete",
             _ => config[rule].as_str().unwrap_or("off"),
         };
-        remove |= rule == "night" && action == "delete";
         let delete = action != "off"
             && if rule == "flood" {
                 config["floodDelete"] != false
@@ -771,7 +765,6 @@ pub fn evaluate(input: &Value) -> Value {
     }
     if !join {
         message_checks(input, &mut hit);
-        best.delete |= remove;
         best.content(msg, config);
     }
     let Decision {
@@ -898,7 +891,49 @@ mod tests {
         assert_eq!(evaluate(&data)["delete"], true);
         data["message"]["text"] = json!("КаЗИ\u{200b}нО");
         assert_eq!(evaluate(&data)["rule"], "words");
+        assert_eq!(evaluate(&data)["delete"], true);
+        data["duplicate"] = json!(false);
         assert_eq!(evaluate(&data)["delete"], false);
+    }
+
+    #[test]
+    fn deletion_survives_stronger_sanctions_in_either_order() {
+        let msg = json!({"forward_origin":{}, "text":"https://example.org"});
+        for (forward, links, winning_rule) in
+            [("warn", "delete", "forward"), ("delete", "warn", "links")]
+        {
+            let cfg = json!({"forward":forward,"links":links,"keepMessages":true});
+            let result = decision(msg.clone(), cfg);
+            assert_eq!(result["rule"], winning_rule);
+            assert_eq!(result["action"], "warn");
+            assert_eq!(result["delete"], true);
+        }
+        let keep = decision(
+            msg,
+            json!({"forward":"warn","links":"mute","keepMessages":true}),
+        );
+        assert_eq!(keep["action"], "mute");
+        assert_eq!(keep["delete"], false);
+    }
+
+    #[test]
+    fn mandatory_deletion_and_independent_flood_toggle_survive_other_matches() {
+        let mut input = json!({
+            "message":{"message_thread_id":9,"text":"https://example.org"},
+            "config":{"topicIds":[9],"links":"ban","keepMessages":true,
+                      "flood":"warn","floodDelete":false},
+            "floodCount":5
+        });
+        for (topic, remove, expected) in [(9, false, true), (10, false, false), (10, true, true)] {
+            input["message"]["message_thread_id"] = topic.into();
+            input["config"]["floodDelete"] = remove.into();
+            let result = evaluate(&input);
+            assert_eq!(result["action"], "ban");
+            assert_eq!(result["rule"], "links");
+            assert_eq!(result["delete"], expected);
+        }
+        input["config"]["flood"] = "off".into();
+        assert_eq!(evaluate(&input)["delete"], false);
     }
 
     #[test]

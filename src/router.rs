@@ -205,6 +205,16 @@ impl App {
         Ok(())
     }
 
+    fn is_discussion(&self, m: &Value, now: i64) -> Result<bool> {
+        let id = num(&m["chat"]["id"]);
+        let thread = m["message_thread_id"]
+            .as_i64()
+            .or_else(|| m["reply_to_message"]["message_id"].as_i64())
+            .unwrap_or(0);
+        Ok(m["reply_to_message"]["is_automatic_forward"] == true
+            || (thread > 0 && self.store.get(&format!("post:{id}:{thread}"), now)? == true))
+    }
+
     async fn message(&self, m: &Value, edited: bool, now: i64) -> Result<()> {
         let chat = &m["chat"];
         let id = num(&chat["id"]);
@@ -223,8 +233,17 @@ impl App {
                 guest["from"] = m["guest_bot_caller_user"].clone();
                 if guest["sender_chat"].is_object() || num(&guest["from"]["id"]) > 0 {
                     let config = self.config(id)?;
-                    self.context(chat, &guest["from"], &guest, &config, "user", now)
-                        .filter(edited, false)
+                    if !edited {
+                        self.track_message(m, &config, now)?;
+                    }
+                    let caller = if guest["sender_chat"].is_object() {
+                        Value::Null
+                    } else {
+                        self.store.member(id, num(&guest["from"]["id"]))?
+                    };
+                    let role = caller["role"].as_str().unwrap_or("user");
+                    self.context(chat, &guest["from"], &guest, &config, role, now)
+                        .filter(edited, self.is_discussion(m, now)?)
                         .await?;
                 }
             }
@@ -316,12 +335,7 @@ impl App {
             }
         };
         let ctx = self.context(chat, user, m, &config, &role, now);
-        let thread = m["message_thread_id"]
-            .as_i64()
-            .or_else(|| m["reply_to_message"]["message_id"].as_i64())
-            .unwrap_or(0);
-        let discussion = m["reply_to_message"]["is_automatic_forward"] == true
-            || (thread > 0 && self.store.get(&format!("post:{id}:{thread}"), now)? == true);
+        let discussion = self.is_discussion(m, now)?;
         if ctx.filter(edited, discussion).await? {
             return Ok(());
         }
