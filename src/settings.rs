@@ -6,7 +6,7 @@ mod content_panels;
 mod extra_panels;
 #[path = "forwarding.rs"]
 pub(crate) mod forwarding;
-pub use forwarding::channel_source;
+pub use forwarding::{channel_source, is_forwarded};
 #[path = "night_panel.rs"]
 mod night_panel;
 #[path = "penalties.rs"]

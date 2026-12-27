@@ -43,6 +43,12 @@ pub(crate) fn origin(msg: &Value) -> Option<&'static str> {
     })
 }
 
+/// Forwarded commands must never inherit the permissions of the person
+/// forwarding them. This includes legacy and anonymous senders.
+pub fn is_forwarded(m: &Value) -> bool {
+    origin(m).is_some()
+}
+
 /// An ID from the original forward, never the current sender, a quoted
 /// message, the channel's mutable username or a link in the text.
 pub fn channel_source(message: &Value) -> Option<&Value> {

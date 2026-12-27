@@ -40,6 +40,9 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
     if let Some(code) = crate::backup::forwarded(m, bot) {
         return json!({"name":"restore","args":code});
     }
+    if settings::is_forwarded(m) {
+        return Value::Null;
+    }
     let file = m["sticker"]["file_unique_id"]
         .as_str()
         .or_else(|| m["animation"]["file_unique_id"].as_str());

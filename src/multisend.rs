@@ -186,7 +186,11 @@ impl App {
         if actor <= 0 || m["chat"]["id"] != actor || m["chat"]["type"] != "private" {
             return Ok(false);
         }
-        let cmd = commands::parse(&json!({"text":m["text"],"username":self.bot["username"]}));
+        let cmd = if tgmoderator::settings::is_forwarded(m) {
+            Value::Null
+        } else {
+            commands::parse(&json!({"text":m["text"],"username":self.bot["username"]}))
+        };
         let name = text(&cmd["name"]);
         let wait = pending(actor);
         let wants = self.store.get(&wait, now)? == true;

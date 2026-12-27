@@ -224,16 +224,7 @@ impl App {
             return Ok(false);
         }
         let group = num(&state["chat"]);
-        let forwarded = [
-            "forward_origin",
-            "forward_from_chat",
-            "forward_from",
-            "forward_sender_name",
-            "forward_date",
-        ]
-        .iter()
-        .any(|f| !m[*f].is_null());
-        if !forwarded {
+        if !tgmoderator::settings::is_forwarded(m) {
             let cmd = commands::parse(&json!({"text":m["text"],"username":self.bot["username"]}));
             if !cmd.is_null() {
                 self.store.remove_state(&key, &state)?;

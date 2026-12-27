@@ -420,7 +420,11 @@ impl App {
             return Ok(false);
         }
         let raw = text(&m["text"]).trim();
-        let cmd = commands::parse(&json!({"text":raw,"username":self.bot["username"]}));
+        let cmd = if tgmoderator::settings::is_forwarded(m) {
+            Value::Null
+        } else {
+            commands::parse(&json!({"text":raw,"username":self.bot["username"]}))
+        };
         let arg = text(&cmd["args"]);
         let key = panel::pending(uid, uid);
         let state = self.store.get(&key, now)?;

@@ -7477,3 +7477,34 @@ fn only_the_forward_filter_honours_a_trusted_numeric_channel_id() {
     }
     assert_eq!(hit(json!({"sender_chat":channel}))["rule"], "channel");
 }
+
+#[tokio::test]
+async fn forwarded_moderation_commands_cannot_use_the_senders_permissions() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"magicOn":true,"magic":{"sticker":"/ban 42"},"forward":"delete",
+        "trustedForwards":{"-100500":{"title":"Канал","revision":"rev"}}}),
+        1,
+    )?;
+    for (pos,mut m) in [
+        json!({"forward_origin":{"type":"channel","chat":{"id":-100500,"type":"channel"}},"text":"/ban 42"}),
+        json!({"forward_origin":{"type":"hidden_user","sender_user_name":"Owner"},"text":"/silence"}),
+        json!({"forward_from_chat":{"id":-100500,"type":"channel"},"sticker":{"file_unique_id":"sticker"}}),
+        json!({"forward_date":1,"text":"/mute 42"}),
+        json!({"forward_from":{"id":22},"text":"/warn 42"}),
+    ].into_iter().enumerate() {
+        m["chat"]=chat_info(-1001);
+        m["from"]=json!({"id":10,"first_name":"Администратор"});
+        m["message_id"]=json!(pos+10);
+        m["date"]=json!(100+pos);
+        f.app.update(&json!({"message":m}),100+pos as i64).await?;
+    }
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert!(f.requests("deleteMessage").is_empty());
+    assert!(!crate::group_modes::quiet(&f.app.config(-1001)?, 110));
+    f.message(-1001, 10, 35, "/ban 42").await?;
+    assert_eq!(f.requests("banChatMember").len(), 1);
+    Ok(())
+}

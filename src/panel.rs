@@ -325,7 +325,11 @@ impl App {
         {
             return Ok(false);
         }
-        let command = commands::parse(&json!({"text":value,"username":self.bot["username"]}));
+        let command = if settings::is_forwarded(m) {
+            Value::Null
+        } else {
+            commands::parse(&json!({"text":value,"username":self.bot["username"]}))
+        };
         let name = text(&command["name"]);
         if matches!(
             name,
