@@ -19,6 +19,14 @@ pub const RULES_TEXT: &str =
 pub const WEB_TEXT: &str =
     "{MENTION}, откройте проверку по кнопке. После неё вернитесь в группу.\nУ вас {TIMER}.";
 
+pub(crate) fn guard_timeout(cfg: &Value) -> i64 {
+    cfg["guardTime"]
+        .as_i64()
+        .or_else(|| cfg["captchaTime"].as_i64())
+        .unwrap_or(180)
+        .clamp(15, 240)
+}
+
 // Keep units independent of the case required by the administrator's template.
 pub fn duration(seconds: i64) -> String {
     let (minutes, rest) = (seconds / 60, seconds % 60);

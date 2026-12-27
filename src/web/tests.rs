@@ -604,3 +604,24 @@ async fn a_failed_request_cannot_ban_an_admitted_user_or_override_an_admin_decis
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn native_guard_uses_its_own_timer_and_queues_manual_failures() -> Result<()> {
+    let g = Guard::new()?;
+    let cfg = json!({"botGuard":true, "guardRules":true,"rules":"Без рекламы",
+        "approval":"manual","guardPenalty":"ban","guardTime":45,"captchaTime":1800});
+    let state = g.challenge(cfg, "timer", 100).await?;
+    assert_eq!(state["expires"], 145);
+    let status = session::inspect(
+        &g.app,
+        text(&state["web"]["id"]),
+        &identity("timer", 103),
+        103,
+    )?;
+    assert_eq!(status["seconds"], 42);
+    let result = session::finish(&g.app, submission(&state, json!({"rules":false})), 104).await?;
+    assert_eq!(result["passed"], false);
+    assert_eq!(g.results(), vec!["queue"]);
+    assert!(!g.calls.borrow().iter().any(|(op, _)| op == "banChatMember"));
+    Ok(())
+}

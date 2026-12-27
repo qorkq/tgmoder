@@ -881,10 +881,14 @@ impl Context<'_> {
         } else {
             1800
         };
-        let timeout = self.config["captchaTime"]
-            .as_i64()
-            .unwrap_or(180)
-            .clamp(15, max_time);
+        let timeout = if guard {
+            challenges::guard_timeout(self.config).min(max_time)
+        } else {
+            self.config["captchaTime"]
+                .as_i64()
+                .unwrap_or(180)
+                .clamp(15, max_time)
+        };
         let timeout = if let Some(until) = after_rules {
             (until - self.now).clamp(1, timeout)
         } else {
@@ -1955,13 +1959,14 @@ mod tests {
         let chat = json!({"id":-1001,"title":"Test"});
         let user = json!({"id":42,"first_name":"Имя"});
         let cfg = json!({"botGuard":true,"guardRules":true,"guardCaptcha":true,"guardMode":"images",
-            "guardWelcomeLocation":"private","welcomeOn":true,"welcome":"Привет, {name}!","rules":"Текст правил","captchaTime":180});
+            "guardWelcomeLocation":"private","welcomeOn":true,"welcome":"Привет, {name}!","rules":"Текст правил","captchaTime":180,"guardTime":60});
         let empty = json!({});
         let ctx = app.context(&chat, &user, &empty, &cfg, "user", 100);
         ctx.request(&json!({"user_chat_id":42000})).await?;
         let rules = app.store.get(KEY, 100)?;
         assert_eq!(rules["mode"], "rules");
         assert_eq!(rules["thenCaptcha"], true);
+        assert_eq!(rules["expires"], 160);
         let (accept, m) = answer(&rules);
         let reply = app.context(&chat, &user, &m, &cfg, "user", 125);
         reply.captcha_answer(&accept).await?;

@@ -56,11 +56,15 @@ const LEVELS: &[(&str, &str, &str)] = &[
         "Викторина",
         "Случайное задание со значками или ваш вопрос с вариантами ответа.",
     ),
-    ("math", "Пример", "Нужно решить пример на сложение."),
+    (
+        "math",
+        "Пример",
+        "Заявитель складывает два числа и выбирает один из четырёх ответов.",
+    ),
     (
         "images",
         "Изображения",
-        "Нужно найти значок, который совпадает с рисунком.",
+        "Заявитель выбирает значок, который изображён на картинке.",
     ),
 ];
 const TIMES: &[(i64, &str)] = &[
@@ -89,9 +93,6 @@ fn option(cfg: &Value, guard: bool) -> (&'static str, &'static str, &'static str
         .unwrap_or(list[0])
 }
 
-fn flag(on: bool) -> &'static str {
-    if on { "да" } else { "нет" }
-}
 fn chosen(label: &str, active: bool) -> String {
     if active {
         format!("{label} ✅")
@@ -170,7 +171,7 @@ impl Menu<'_> {
             .iter()
             .any(|(mode, ..)| crate::web_config::missing(mode).is_some())
         {
-            body.push_str("\n\n🔒 Для отмеченных способов на сервере нужно настроить HTTPS и ключи сервиса. Остальные работают прямо в Telegram.");
+            body.push_str("\n\n🔒 Для вариантов с замком нужны адрес HTTPS и ключи сервиса. Остальные задания можно пройти прямо в Telegram.");
         }
     }
 
@@ -192,7 +193,7 @@ impl Menu<'_> {
         };
         let _ = write!(
             body,
-            "\n\n<b>{title}</b>\n{description}\n\nВремя на ответ  <b>{timer}</b>\nПри ошибке или опоздании  <b>{action}</b>"
+            "\n\n<b>{title}</b>\n{description}\n\nВремя на ответ — <b>{timer}</b>\nЕсли проверка не пройдена — <b>{action}</b>"
         );
         if c["captchaAction"] != "kick" {
             let duration = c["captchaDuration"].as_i64().unwrap_or(num(&c["duration"]));
@@ -327,18 +328,23 @@ impl Menu<'_> {
         let c = self.cfg;
         let private = private_welcome(c);
         let ban = c["guardPenalty"] == "ban";
+        let time = challenges::duration(challenges::guard_timeout(c));
         let mut body = format!(
-            "<b>Бот-страж</b> · {}\n\nЯ проверяю заявку до входа в группу. Можно попросить прочитать правила, пройти капчу или сделать и то и другое.\n\nПринять правила  <b>{}</b>\nПройти капчу  <b>{}</b>\nПриветствие  <b>{}</b>\nПри отказе или ошибке  <b>{}</b>",
+            "<b>Бот-страж</b> · {}\n\nДо вступления в группу я могу показать новичку правила и предложить задание. Выберите один или оба этапа.\n\nСогласие с правилами — <b>{}</b>\nКапча — <b>{}</b>\nВремя на все этапы — <b>{time}</b>\nПриветствие — <b>{}</b>\nЕсли проверка не пройдена — <b>{}</b>",
             if c["botGuard"] == true {
                 "включён"
             } else {
                 "выключен"
             },
-            flag(c["guardRules"] == true),
+            if c["guardRules"] == true {
+                "нужно"
+            } else {
+                "не требуется"
+            },
             if c["guardCaptcha"] == true {
                 option(c, true).1
             } else {
-                "нет"
+                "выключена"
             },
             if c["welcomeOn"] != true {
                 "выключено"
@@ -358,20 +364,40 @@ impl Menu<'_> {
         if c["approval"] == "decline" {
             body.push_str("\n\n⚠️ В разделе «Заявки на вход» включено отклонение всех заявок. Проверки не запускаются.");
         } else if c["botGuard"] != true {
-            body.push_str("\n\nЧтобы включить стража, выберите хотя бы один этап. Для проверки внутри заявки назначьте меня стражем в настройках группы Telegram.");
+            body.push_str("\n\nДля запуска включите правила или капчу. Если хотите проверять заявки через мини-приложение, назначьте меня стражем в настройках группы.");
         } else if crate::web_config::web_url().is_none() {
             body.push_str("\n\nМини-приложение пока не подключено. Если Telegram разрешит написать заявителю, проверка придёт в личный чат.");
         }
-        let mut rows = vec![
-            vec![
-                self.go("guard_rules", "Правила"),
-                self.go("guard_captcha", "🧠 Капча"),
-            ],
-            self.expand("guard_welcome", "guard", "💬 Приветствие"),
-        ];
+        let mut rows = vec![vec![
+            self.go("guard_rules", "Правила"),
+            self.go("guard_captcha", "🧠 Капча"),
+        ]];
+        rows.push(self.expand("guard_time", "guard", "⏱ Время на проверку"));
+        if self.open == "guard_time" {
+            body.push_str("\n\nТаймер общий для правил и задания. На каждый следующий этап останется время от предыдущего. Для заявки в личке срок также зависит от того, когда Telegram разрешил написать заявителю.");
+            let automatic = c["guardTime"].is_null();
+            let buttons = [15, 30, 45, 60, 90, 120, 180, 240]
+                .into_iter()
+                .map(|sec| {
+                    self.set(
+                        &format!("guardTime.{sec}"),
+                        &chosen(
+                            &challenges::duration(sec),
+                            !automatic && c["guardTime"] == sec,
+                        ),
+                    )
+                })
+                .collect::<Vec<_>>();
+            rows.extend(buttons.chunks(4).map(|row| row.to_vec()));
+            rows.push(vec![self.set(
+                "guardTime.default",
+                &chosen("Как у капчи, до 4 минут", automatic),
+            )]);
+        }
+        rows.push(self.expand("guard_welcome", "guard", "💬 Приветствие"));
         if self.open == "guard_welcome" {
             body.push_str(
-                "\n\nЕсли приветствие включено, выберите, куда отправлять его участнику.",
+                "\n\nВыберите, где поприветствовать новичка после проверки. Само сообщение можно изменить в разделе «Приветствие».",
             );
             rows.push(vec![
                 self.set(
@@ -383,7 +409,7 @@ impl Menu<'_> {
         }
         rows.push(self.expand("guard_penalty", "guard", "⚠️ Если проверка не пройдена"));
         if self.open == "guard_penalty" {
-            body.push_str("\n\nЧто делать при отказе, неверном ответе или истечении времени? В ручном режиме решение остаётся за администраторами. Если участник уже принят в группу, бот не заблокирует его по старой заявке.");
+            body.push_str("\n\nВыберите действие на случай отказа, ошибки или опоздания. В ручном режиме решение останется за администраторами. Если новичка уже приняли, старая заявка не приведёт к бану.");
             rows.push(vec![
                 self.set("guardPenalty.decline", &chosen("🙅‍♂️ Отклонить", !ban)),
                 self.set("guardPenalty.ban", &chosen("🚷 Заблокировать", ban)),
@@ -411,8 +437,12 @@ impl Menu<'_> {
         };
         let on = self.cfg[key] == true;
         let mut body = format!(
-            "<b>Бот-страж · {prefix}</b>\nПроверять до входа  <b>{}</b>",
-            flag(on)
+            "<b>Бот-страж · {prefix}</b>\n{}",
+            if on {
+                "Этот этап включён."
+            } else {
+                "Этот этап выключен."
+            }
         );
         if rules {
             body.push_str("\n\nСначала покажу правила. Если включена капча, она откроется после согласия с ними.");
@@ -432,18 +462,10 @@ impl Menu<'_> {
                 let _ = write!(body, "\n\n🔒 {message}");
             }
         }
-        let status = if rules {
-            "guard_rule_status"
-        } else {
-            "guard_status"
-        };
-        let mut rows = vec![self.expand(status, parent, "Включить или выключить")];
-        if self.open == status {
-            rows.push(vec![
-                self.set(&format!("{key}.on"), &chosen("Включить", on)),
-                self.set(&format!("{key}.off"), &chosen("Выключить", !on)),
-            ]);
-        }
+        let mut rows = vec![vec![
+            self.set(&format!("{key}.on"), &chosen("Включить", on)),
+            self.set(&format!("{key}.off"), &chosen("Выключить", !on)),
+        ]];
         if rules {
             rows.push(vec![self.go("rules", "✍🏻 Настроить правила")]);
         } else {
@@ -478,7 +500,7 @@ impl Menu<'_> {
             _ => ("group", "В группу после вступления"),
         };
         let mut body = format!(
-            "<b>Заявки на вход</b>\n\n{status}\nПриветствие  <b>{}</b>\n\nПри автоодобрении я сначала проверю профиль. Если включена капча, отправлю её в личный чат до вступления.",
+            "<b>Заявки на вход</b>\n\n{status}\nПриветствие — <b>{}</b>\n\nПри автоматическом приёме я проверю профиль. Если в группе включена капча, новичок получит задание до вступления.",
             if self.cfg["welcomeOn"] == true {
                 welcome.1
             } else {
@@ -567,7 +589,7 @@ pub fn render(group: i64, cfg: &Value, open: &str) -> Option<Value> {
             vec![m.back("captcha")],
         ),
         "cap_edit" | "guard_edit" => m.edit_message(open == "guard_edit"),
-        "guard" | "guard_penalty" | "guard_welcome" => m.guard(),
+        "guard" | "guard_penalty" | "guard_welcome" | "guard_time" => m.guard(),
         "guard_rules" | "guard_rule_status" => m.guard_check(true),
         "guard_captcha" | "guard_status" | "guard_modes" => m.guard_check(false),
         "approval" | "approval_auto" | "approval_more" | "approval_welcome" => m.approval(),
@@ -578,7 +600,12 @@ pub fn render(group: i64, cfg: &Value, open: &str) -> Option<Value> {
 pub fn preview(group: &Value, user: &Value, cfg: &Value, guard: bool) -> Value {
     let id = num(&group["id"]);
     let mode = option(cfg, guard).0;
-    let q = challenges::question(mode, cfg, user, group, num(&cfg["captchaTime"]), guard);
+    let timeout = if guard {
+        challenges::guard_timeout(cfg)
+    } else {
+        num(&cfg["captchaTime"])
+    };
+    let q = challenges::question(mode, cfg, user, group, timeout, guard);
     let mut body = q.body;
     if mode == "rules" {
         let rules = crate::app::render(
@@ -743,6 +770,23 @@ pub fn change(
             }
             next[field] = json!(choice);
             if guard { "guard_captcha" } else { "captcha" }
+        }
+        "guardTime" => {
+            if choice == "default" {
+                next.as_object_mut()?.remove("guardTime");
+            } else {
+                let Some(seconds) = choice
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|s| [15, 30, 45, 60, 90, 120, 180, 240].contains(s))
+                else {
+                    return Some(Err(
+                        "Выберите время проверки от 15 секунд до 4 минут.".into()
+                    ));
+                };
+                next["guardTime"] = json!(seconds);
+            }
+            "guard_time"
         }
         "captchaTime" if !choice.is_empty() => {
             let n = choice.parse::<i64>().unwrap_or_default();

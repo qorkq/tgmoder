@@ -18,13 +18,13 @@ const OLD: &str = "Пробная проверка завершилась. За�
 const HELP: &str = "Откройте личный чат со мной, нажмите «Старт» и повторите проверку.";
 
 fn summary(state: &Value, passed: bool) -> String {
-    let result = if passed {
+    let result = if state["guard"] == true && state["declineAll"] == true {
+        "В группе включено отклонение всех заявок. При таком режиме задание увидите только вы."
+    } else if state["guard"] == true && state["manual"] == true {
+        "Заявка останется у администраторов. Они решат, кого принять."
+    } else if passed {
         if state["guard"] == true {
-            if state["manual"] == true {
-                "Заявка останется у администраторов."
-            } else {
-                "После проверки профиля бот сможет одобрить заявку."
-            }
+            "После проверки профиля бот сможет одобрить заявку."
         } else {
             "Бот снимет ограничение капчи."
         }
@@ -93,10 +93,11 @@ impl App {
         let web = Provider::parse(mode).is_some() || (guard && web_config::web_url().is_some());
         let next = rules && mode != "rules" && !web;
         let mode = if next { "rules" } else { mode };
-        let timeout = cfg["captchaTime"]
-            .as_i64()
-            .unwrap_or(180)
-            .clamp(15, if guard { 240 } else { 1800 });
+        let timeout = if guard {
+            challenges::guard_timeout(cfg)
+        } else {
+            cfg["captchaTime"].as_i64().unwrap_or(180).clamp(15, 1800)
+        };
         let end = end.unwrap_or(now + timeout);
         ensure!(end > now, OLD);
         let timeout = end - now;
@@ -176,7 +177,7 @@ impl App {
             challenges::value(cfg, "captchaAction", "mute")
         };
         let state = json!({"trial":true,"nonce":nonce,"message_id":mid,"chat":chat,"user":user,
-            "guard":guard,"mode":mode,"manual":cfg["approval"]=="manual","penalty":penalty,
+            "guard":guard,"mode":mode,"manual":cfg["approval"]=="manual","declineAll":cfg["approval"]=="decline","penalty":penalty,
             "correct":correct,"count":count,"web":webdata,"expires":end,"next":next});
         let previous = self.store.get(&slot, 0)?;
         self.store.put(&slot, &state, end)?;

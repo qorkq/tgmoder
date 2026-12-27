@@ -106,6 +106,7 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "captchaWebText"
                 | "captchaWebButton"
                 | "guardMode"
+                | "guardTime"
                 | "guardQuestion"
                 | "guardAnswers"
                 | "guardWelcomeLocation"

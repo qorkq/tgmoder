@@ -8673,3 +8673,50 @@ async fn sender_exceptions_support_replies_private_channels_and_legacy_ids() -> 
     assert!(f.requests("banChatMember").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn guard_timer_is_independent_and_manual_trial_results_do_not_promise_a_ban() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"botGuard":true,"guardCaptcha":true,"guardMode":"math",
+        "captchaTime":1200,"approval":"manual","guardPenalty":"ban"}),
+        90,
+    )?;
+    f.click(10, 10, "s:-1001:guard").await?;
+    let card = f.requests("editMessageText").pop().unwrap();
+    let time = callback_for(&card, "⏱ Время на проверку");
+    f.click(10, 10, &time).await?;
+    let menu = f.requests("editMessageText").pop().unwrap();
+    for invalid in [
+        "guardTime.14",
+        "guardTime.241",
+        "guardTime.1800",
+        "guardTime.xxx",
+    ] {
+        f.click(10, 10, &format!("t:-1001:{invalid}")).await?;
+        assert!(f.app.config(-1001)?["guardTime"].is_null());
+    }
+    f.click(10, 10, &callback_for(&menu, "45 с")).await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["guardTime"], 45);
+    assert_eq!(cfg["captchaTime"], 1200);
+    f.click(10, 10, "try:-1001:guard").await?;
+    let trial = f.app.store.get("trial:10", 100)?;
+    assert_eq!(trial["expires"], 145);
+    if trial["web"].is_null() {
+        let wrong = (app::num(&trial["correct"]) + 1) % app::num(&trial["count"]);
+        f.click(10, 10, &format!("trial:{}:{wrong}", text(&trial["nonce"])))
+            .await?;
+        let feedback = f.events_in("sendMessage", 10).pop().unwrap();
+        assert!(text(&feedback["text"]).contains("останется у администраторов"));
+        assert!(!text(&feedback["text"]).contains("заблокирует"));
+    }
+    f.click(10, 10, "t:-1001:guardTime.default").await?;
+    let reverted = f.app.config(-1001)?;
+    assert!(reverted["guardTime"].is_null());
+    assert_eq!(crate::challenges::guard_timeout(&reverted), 240);
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("declineChatJoinRequest").is_empty());
+    Ok(())
+}

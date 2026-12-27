@@ -293,7 +293,7 @@ impl Context<'_> {
         let session = new_id();
         let mut endpoint = base.unwrap();
         endpoint.query_pairs_mut().append_pair("s", &session);
-        let timeout = cfg["captchaTime"].as_i64().unwrap_or(180).clamp(15, 240);
+        let timeout = challenges::guard_timeout(cfg);
         let expires = self.now + timeout;
         let (web, correct) = self.web_task(mode, rules, &session, timeout);
         let state = json!({"chat":self.chat,"user":self.user,"nonce":session,"request":true,"guard":true,"query":query,
