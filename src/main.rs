@@ -51,6 +51,7 @@ const UPDATES: &[&str] = &[
 
 impl App {
     async fn sweep(&self, now: i64) -> Result<()> {
+        self.store.expire_roles(now)?;
         self.store.expire_warnings(now)?;
         self.sweep_sanctions(now).await?;
         self.sweep_reactions(now).await?;

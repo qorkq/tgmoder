@@ -94,7 +94,7 @@ pub(super) fn roles(l: Lang) -> &'static str {
 <code>free</code> — исключения из отдельных фильтров. Настройте их командой /free в ответ на сообщение участника.
 <code>user</code> — снять роль
 
-Быстрые команды — /mod, /unmod, /free и /unfree.",
+Назначить роль можно на время. Пример — <code>/mod 123456 2ч</code>. Команды /mod, /muter, /cleaner, /helper и /free сохраняют остальные назначения. Снимите одну роль командой с приставкой un, например /unmod. Все назначения видны в /listroles.",
         "<b>🎩 User roles</b>
 
 Reply to a member or include an ID, e.g. <code>/role 123456 moderator</code>. Use <code>/list roles</code> to view assignments.
@@ -107,7 +107,7 @@ Reply to a member or include an ID, e.g. <code>/role 123456 moderator</code>. Us
 <code>free</code> — exemptions from individual filters. Reply with /free to choose them.
 <code>user</code> — remove the role
 
-Shortcuts — /mod, /unmod, /free and /unfree."
+Use <code>/mod 123456 2h</code> for a temporary role. /mod, /muter, /cleaner, /helper and /free preserve other roles. Prefix a command with un to revoke one role, e.g. /unmod. See /listroles."
     )
 }
 

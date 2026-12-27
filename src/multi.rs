@@ -369,6 +369,7 @@ impl App {
     }
 
     pub(crate) async fn multi_step(&self, now: i64) -> Result<()> {
+        self.store.expire_roles(now)?;
         let Some((key, mut state)) = self.store.due(RUN, now)?.into_iter().next() else {
             return Ok(());
         };

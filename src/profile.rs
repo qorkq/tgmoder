@@ -63,6 +63,8 @@ impl Context<'_> {
                 timestamp(joined, num(&self.config["timezone"]))
             );
         }
+        let deadlines = self.store.role_deadlines(self.group(), id)?;
+        self.append_role_terms(&mut body, &deadlines);
         let mut card = Card::new(id, body, json!({"action":"info"}));
         if id != num(&self.bot["id"])
             && id != self.actor()
@@ -80,15 +82,32 @@ impl Context<'_> {
         card.publish(self, edit, dest, false).await
     }
 
+    fn append_role_terms(&self, body: &mut String, deadlines: &Value) {
+        for (role, until) in deadlines.as_object().into_iter().flatten() {
+            let _ = write!(
+                body,
+                "\n🕒 {} до {}",
+                label(role),
+                timestamp(num(until), num(&self.config["timezone"]))
+            );
+        }
+    }
+
     async fn roles_card(&self, user: &Value, dest: i64) -> Result<()> {
         let id = num(&user["id"]);
         let active = self.store.roles(self.group(), id)?;
-        let body = format!(
+        let mut body = format!(
             "<b>➰ Роли</b>\n\n👤 {}\n👥 {}\n\n👷🏻 <b>Модератор</b> ограничивает, исключает и блокирует участников, выдаёт предупреждения.\n🙊 <b>Ограничитель</b> выдаёт и снимает мут.\n🛃 <b>Очиститель</b> удаляет сообщения.\n⛑ <b>Помощник</b> входит в команду группы.\n🔓 <b>Свободный</b> может пропускать выбранные проверки.",
             mention(user),
             escape(text(&self.chat["title"]))
         );
-        let mut card = Card::new(id, body, json!({"action":"roles","roles":active}));
+        let deadlines = self.store.role_deadlines(self.group(), id)?;
+        self.append_role_terms(&mut body, &deadlines);
+        let mut card = Card::new(
+            id,
+            body,
+            json!({"action":"roles","roles":active,"deadlines":deadlines}),
+        );
         for (role, title) in ROLES {
             let flag = if active.iter().any(|r| r == role) {
                 "✅"
@@ -184,7 +203,9 @@ impl Context<'_> {
                 ensure!(ROLES.iter().any(|(name, _)| *name == role), "{STALE}");
                 let mut roles = self.store.roles(self.group(), id)?;
                 ensure!(
-                    state["operation"]["roles"] == json!(roles),
+                    state["operation"]["roles"] == json!(roles)
+                        && state["operation"]["deadlines"]
+                            == self.store.role_deadlines(self.group(), id)?,
                     "Кнопка устарела. Роли уже изменились."
                 );
                 if roles.iter().any(|r| r == role) {

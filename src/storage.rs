@@ -8,6 +8,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[path = "history.rs"]
 mod history;
+#[path = "role_storage.rs"]
+mod role_storage;
 #[path = "warnings.rs"]
 mod warnings;
 
@@ -33,6 +35,12 @@ CREATE TABLE IF NOT EXISTS additional_roles (
     chat INTEGER NOT NULL, member INTEGER NOT NULL, role TEXT NOT NULL,
     PRIMARY KEY(chat,member,role)
 );
+CREATE TABLE IF NOT EXISTS role_expiry (
+    chat INTEGER NOT NULL, member INTEGER NOT NULL, role TEXT NOT NULL,
+    expires INTEGER NOT NULL CHECK(expires > 0),
+    PRIMARY KEY(chat,member,role)
+);
+CREATE INDEX IF NOT EXISTS due_roles ON role_expiry(expires);
 CREATE TABLE IF NOT EXISTS activity (
     chat INTEGER NOT NULL, day TEXT NOT NULL,
     joins INTEGER NOT NULL, leaves INTEGER NOT NULL,
@@ -191,89 +199,6 @@ impl Store {
         Ok(stmt
             .query_map([chat], decode_member)?
             .collect::<rusqlite::Result<_>>()?)
-    }
-
-    pub fn set_role(&self, chat: i64, id: i64, role: &str) -> Result<()> {
-        let roles = if role == "user" {
-            vec![]
-        } else {
-            vec![role.to_string()]
-        };
-        self.set_roles(chat, id, &roles)
-    }
-
-    pub fn roles(&self, chat: i64, id: i64) -> Result<Vec<String>> {
-        let mut stmt = self.0.prepare_cached(
-            "SELECT role FROM members WHERE chat=?1 AND id=?2 AND role!='user'
-            UNION ALL SELECT role FROM additional_roles WHERE chat=?1 AND member=?2 ORDER BY role",
-        )?;
-        Ok(stmt
-            .query_map([chat, id], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
-    pub fn set_roles(&self, chat: i64, id: i64, roles: &[String]) -> Result<()> {
-        // Keep a primary role for legacy lookups, reporting and filter exemptions.
-        const ORDER: &[&str] = &[
-            "cofounder",
-            "moderator",
-            "manager",
-            "muter",
-            "cleaner",
-            "helper",
-            "free",
-        ];
-        let mut selected = ORDER
-            .iter()
-            .copied()
-            .filter(|r| roles.iter().any(|s| s == r))
-            .collect::<Vec<_>>();
-        ensure!(
-            selected.len() == roles.len()
-                && (selected.len() <= 1 || !selected.contains(&"cofounder")),
-            "Неверное сочетание ролей."
-        );
-        let tx = self.write()?;
-        let free_key = format!("free:{chat}:{id}");
-        if selected.contains(&"free") {
-            tx.execute(
-                "INSERT OR IGNORE INTO state(key,value,expires) VALUES (?1,?2,0)",
-                params![
-                    free_key,
-                    json!({"revision":format!("{:032x}",rand::random::<u128>())}).to_string()
-                ],
-            )?;
-        } else {
-            tx.execute("DELETE FROM state WHERE key=?1", [free_key])?;
-        }
-        let primary = if selected.is_empty() {
-            "user"
-        } else {
-            selected.remove(0)
-        };
-        if primary == "cofounder" {
-            tx.execute(
-                "INSERT OR IGNORE INTO management_chats(actor,chat) VALUES (?1,?2)",
-                [id, chat],
-            )?;
-        }
-        tx.execute(
-            "INSERT INTO members(chat,id,role) VALUES (?1,?2,?3)
-            ON CONFLICT(chat,id) DO UPDATE SET role=excluded.role",
-            params![chat, id, primary],
-        )?;
-        tx.execute(
-            "DELETE FROM additional_roles WHERE chat=?1 AND member=?2",
-            [chat, id],
-        )?;
-        for role in selected {
-            tx.execute(
-                "INSERT INTO additional_roles(chat,member,role) VALUES (?1,?2,?3)",
-                params![chat, id, role],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
     }
 
     pub fn observe(&self, chat: i64, user: &Value, now: i64, event: &str) -> Result<Value> {

@@ -1898,3 +1898,59 @@ async fn per_rule_warning_expiry_reason_and_silence_reach_real_updates() -> Resu
     assert_eq!(f.app.store.expire_warnings(7300)?, 2);
     Ok(())
 }
+
+#[tokio::test]
+async fn role_deadlines_and_revoke_only_affect_the_named_role() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/muter 42 1ч 30м смена <А>")
+        .await?;
+    assert_eq!(
+        f.app.store.role_deadlines(-1001, 42)?,
+        json!({"muter":5500})
+    );
+    let sent = f.requests("sendMessage");
+    assert!(text(&sent.last().unwrap()["text"]).contains("&lt;А&gt;"));
+    f.message(-1001, 10, 2, "/helper 42 1д").await?;
+    f.message(-1001, 10, 3, "/cleaner 42").await?;
+    f.message(-1001, 10, 4, "/unhelper 42").await?;
+    assert_eq!(f.app.store.roles(-1001, 42)?, ["cleaner", "muter"]);
+    f.message(-1001, 10, 5, "/muter 42 2ч").await?;
+    assert_eq!(
+        f.app.store.role_deadlines(-1001, 42)?,
+        json!({"muter":7300})
+    );
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"message_id":6,"date":5600,
+        "from":{"id":42,"first_name":"test"},"text":"/mute 74 1ч"}}),
+            5600,
+        )
+        .await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"message_id":7,"date":7300,
+        "from":{"id":42,"first_name":"test"},"text":"/mute 75 1ч"}}),
+            7300,
+        )
+        .await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    assert_eq!(f.app.store.roles(-1001, 42)?, ["cleaner"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn free_is_timed_and_cofounder_is_owner_only() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/cofounder 42").await?;
+    assert!(f.app.store.roles(-1001, 42)?.is_empty());
+    f.message(-1001, 10, 2, "/free 42 30м").await?;
+    assert_eq!(f.app.store.role_deadlines(-1001, 42)?, json!({"free":1900}));
+    assert!(text(&f.requests("sendMessage").last().unwrap()["text"]).contains("unix=\"1900\""));
+    f.message(-1001, 10, 3, "/free 42").await?;
+    assert_eq!(f.app.store.role_deadlines(-1001, 42)?, json!({"free":1900}));
+    f.message(-1001, 10, 4, "/free 42 0").await?;
+    assert_eq!(f.app.store.expire_roles(2000)?, 0);
+    assert_eq!(f.app.store.roles(-1001, 42)?, ["free"]);
+    Ok(())
+}

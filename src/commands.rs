@@ -11,6 +11,15 @@ pub fn canonical(name: &str) -> &str {
         "модер" | "мод" => "mod",
         "снятьмод" => "unmod",
         "роль" => "role",
+        "мутер" | "ограничитель" => "muter",
+        "снятьмутера" => "unmuter",
+        "помощник" => "helper",
+        "снятьпомощника" => "unhelper",
+        "очиститель" => "cleaner",
+        "снятьочистителя" => "uncleaner",
+        "сооснователь" => "cofounder",
+        "снятьсооснователя" => "uncofounder",
+        "роли" => "listroles",
         "настройки" | "параметры" | "config" => "settings",
         "обновить" => "reload",
         "бан" | "забанить" => "ban",
@@ -88,7 +97,7 @@ fn multiplier(unit: &str) -> Option<u32> {
 
 // Time is optional. Reject a malformed duration rather than silently issuing
 // a permanent sanction. Telegram treats very short / very long bans as permanent.
-fn duration(mut tail: &str) -> Option<(u32, &str)> {
+pub fn duration(mut tail: &str) -> Option<(u32, &str)> {
     let mut total = 0u32;
     let mut found = false;
     loop {
@@ -180,7 +189,8 @@ pub fn parse(input: &Value) -> Value {
         "ban" | "mute" | "rmute" | "delban" | "delmute" | "warn" | "delwarn"
     );
     let id = !arg.is_empty() && arg.bytes().all(|c| c.is_ascii_digit());
-    let by_reply = timed && input["hasReply"].as_bool() == Some(true);
+    let by_reply = (timed || role_shortcut(name).is_some() || name == "role")
+        && input["hasReply"].as_bool() == Some(true);
     let (target, tail) = if (id && !by_reply) || arg.strip_prefix('@').is_some_and(is_handle) {
         (arg, rest)
     } else {
@@ -198,6 +208,22 @@ pub fn parse(input: &Value) -> Value {
     })
 }
 
+/// The boolean is true only for commands that remove an existing role.
+pub fn role_shortcut(name: &str) -> Option<(&'static str, bool)> {
+    let (base, remove) = name.strip_prefix("un").map_or((name, false), |s| (s, true));
+    let role = match base {
+        "cofounder" => "cofounder",
+        "mod" => "moderator",
+        "muter" => "muter",
+        "manager" => "manager",
+        "helper" => "helper",
+        "cleaner" => "cleaner",
+        "free" => "free",
+        _ => return None,
+    };
+    Some((role, remove))
+}
+
 pub fn allowed(input: &Value) -> Value {
     let role = input["role"].as_str().unwrap_or("user");
     let name = input["name"].as_str().unwrap_or("");
@@ -212,10 +238,12 @@ pub fn allowed(input: &Value) -> Value {
         }
         "rdel" | "rdelall" => admin || matches!(role, "moderator" | "manager" | "cleaner"),
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
-        "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "delban"
-        | "delmute" | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin"
-        | "delpin" | "repin" | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic"
-        | "topic_default" | "topic_captcha" | "delall" | "delallgo" | "multidel" => admin,
+        "cofounder" | "uncofounder" => role == "owner",
+        _ if role_shortcut(name).is_some() => admin,
+        "role" | "listroles" | "settings" | "delwarn" | "delban" | "delmute" | "delkick"
+        | "send" | "intervention" | "inactives" | "pin" | "editpin" | "delpin" | "repin"
+        | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic" | "topic_default"
+        | "topic_captcha" | "delall" | "delallgo" | "multidel" => admin,
         _ => false,
     };
     Value::Bool(permitted)

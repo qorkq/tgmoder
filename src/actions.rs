@@ -29,8 +29,8 @@ pub(crate) fn label(role: &str) -> &'static str {
         "cofounder" => "Сооснователь",
         "moderator" => "Модератор",
         "manager" => "Менеджер",
-        "cleaner" => "Чистильщик",
-        "muter" => "Мутер",
+        "cleaner" => "Очиститель",
+        "muter" => "Ограничитель",
         "helper" => "Помощник",
         "free" => "Свободный",
         _ => "Участник",
@@ -132,48 +132,8 @@ struct Target {
     status: String,
 }
 
-fn assignable(
-    cmd: &str,
-    role_arg: &str,
-    actor: &str,
-    target: &Target,
-    actor_id: i64,
-) -> std::result::Result<String, &'static str> {
-    let old = target.role.as_str();
-    if matches!(old, "owner" | "admin") || target.id == actor_id || flag(&target.person["is_bot"]) {
-        return Err("Нельзя изменить роль себе, боту или администратору Telegram.");
-    }
-    let next = match cmd {
-        "mod" => "moderator".into(),
-        "free" => "free".into(),
-        "unmod" | "unfree" => "user".into(),
-        _ => role_arg.trim().to_ascii_lowercase(),
-    };
-    if !matches!(
-        next.as_str(),
-        "cofounder" | "moderator" | "manager" | "cleaner" | "muter" | "helper" | "free" | "user"
-    ) {
-        return Err(
-            "Укажите роль после /role ID или в ответ на сообщение.\nДоступны cofounder, moderator, manager, cleaner, muter, helper, free, user.",
-        );
-    }
-    if (old == "cofounder" || next == "cofounder") && actor != "owner" {
-        return Err("Только владелец может назначать и снимать сооснователей.");
-    }
-    if (cmd == "unfree" && old != "free")
-        || (cmd == "unmod" && old != "moderator")
-        || (matches!(cmd, "mod" | "free") && on_staff(old) && old != next)
-    {
-        return Err("Команда не соответствует текущей роли. Для её смены используйте /role.");
-    }
-    if !target.present && next != "user" {
-        return Err("Пользователь не состоит в группе.");
-    }
-    if old == next {
-        return Err("У участника уже есть эта роль.");
-    }
-    Ok(next)
-}
+#[path = "role_commands.rs"]
+mod role_commands;
 
 fn last_seen(member: &Value) -> i64 {
     num(&member["last"]).max(num(&member["joined"]))
@@ -431,49 +391,6 @@ impl Context<'_> {
         }))
     }
 
-    async fn change_member_role(&self, cmd: &Value, target: &Target) -> Result<()> {
-        if cmd["name"] == "free"
-            && target.role == "free"
-            && target.present
-            && target.id != self.actor()
-            && target.person["is_bot"] != true
-        {
-            return self.free_card(&target.person, self.group(), false).await;
-        }
-        let new_role = match assignable(
-            text(&cmd["name"]),
-            text(&cmd["reason"]),
-            self.role,
-            target,
-            num(&self.user["id"]),
-        ) {
-            Ok(role) => role,
-            Err(reason) => return self.action_reply(reason).await,
-        };
-        let group = num(&self.chat["id"]);
-        if target.member.is_null() {
-            self.store
-                .observe(group, &target.person, self.now, "seen")?;
-        }
-        self.store.set_role(group, target.id, &new_role)?;
-        let result = format!(
-            "👤 {} ({}) — {}",
-            display_name(&target.person),
-            target.id,
-            label(&new_role)
-        );
-        self.log(&format!(
-            "{result}\nНазначил {} ({})",
-            display_name(self.user),
-            self.user["id"]
-        ))
-        .await;
-        if new_role == "free" {
-            return self.free_card(&target.person, group, false).await;
-        }
-        self.action_reply(&result).await
-    }
-
     async fn moderate_member(&self, cmd: &Value, target: &Target) -> Result<()> {
         let id = target.id;
         let name = text(&cmd["name"]);
@@ -689,7 +606,7 @@ impl Context<'_> {
         let mut output = format!("👥 {}\n{title}\n", text(&self.chat["title"]));
         for (i, p) in people.iter().enumerate() {
             let field = if roles {
-                label(text(&p["role"])).to_owned()
+                self.roster_roles(p)?
             } else {
                 num(&p["count"]).to_string()
             };
@@ -791,50 +708,49 @@ impl Context<'_> {
         let reply = &self.message["reply_to_message"];
         let title = text(&self.chat["title"]);
         let limit = self.config["warnLimit"].as_i64().unwrap_or(3);
-        if !matches!(
-            name,
-            "ban"
-                | "kick"
-                | "mute"
-                | "unban"
-                | "unmute"
-                | "warn"
-                | "unwarn"
-                | "delwarn"
-                | "delmute"
-                | "delban"
-                | "delkick"
-                | "rmute"
-                | "runmute"
-                | "rdel"
-                | "rdelall"
-                | "role"
-                | "mod"
-                | "unmod"
-                | "free"
-                | "unfree"
-                | "pin"
-                | "editpin"
-                | "delpin"
-                | "repin"
-                | "pinned"
-                | "unpin"
-                | "reload"
-                | "info"
-                | "infopvt"
-                | "me"
-                | "warns"
-                | "del"
-                | "logdel"
-                | "staff"
-                | "send"
-                | "intervention"
-                | "geturl"
-                | "inactives"
-                | "list"
-                | "graphic"
-                | "trend"
-        ) {
+        if tgmoderator::commands::role_shortcut(name).is_none()
+            && !matches!(
+                name,
+                "ban"
+                    | "kick"
+                    | "mute"
+                    | "unban"
+                    | "unmute"
+                    | "warn"
+                    | "unwarn"
+                    | "delwarn"
+                    | "delmute"
+                    | "delban"
+                    | "delkick"
+                    | "rmute"
+                    | "runmute"
+                    | "rdel"
+                    | "rdelall"
+                    | "role"
+                    | "listroles"
+                    | "pin"
+                    | "editpin"
+                    | "delpin"
+                    | "repin"
+                    | "pinned"
+                    | "unpin"
+                    | "reload"
+                    | "info"
+                    | "infopvt"
+                    | "me"
+                    | "warns"
+                    | "del"
+                    | "logdel"
+                    | "staff"
+                    | "send"
+                    | "intervention"
+                    | "geturl"
+                    | "inactives"
+                    | "list"
+                    | "graphic"
+                    | "trend"
+            )
+        {
             return Ok(false);
         }
         if !self.allowed(name) {
@@ -846,6 +762,7 @@ impl Context<'_> {
             "pin" | "editpin" | "delpin" | "repin" | "pinned" | "unpin" => {
                 self.pinned_command(name, args).await?
             }
+            "listroles" => self.roster_command("list", "roles").await?,
             "reload" | "staff" | "list" => self.roster_command(name, args).await?,
             "me" => {
                 let member = self.store.member(group, num(&self.user["id"]))?;
@@ -954,7 +871,9 @@ impl Context<'_> {
                     return Ok(true);
                 };
                 match name {
-                    "role" | "mod" | "unmod" | "free" | "unfree" => {
+                    name if name == "role"
+                        || tgmoderator::commands::role_shortcut(name).is_some() =>
+                    {
                         self.change_member_role(cmd, &target).await?
                     }
                     "warns" => {
@@ -1040,51 +959,6 @@ fn merge_admins(members: &mut Vec<Value>, admins: &[Value]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn target(role: &str) -> Target {
-        Target {
-            id: 7,
-            person: json!({"id":7}),
-            member: Value::Null,
-            role: role.to_owned(),
-            present: true,
-            status: "member".to_string(),
-        }
-    }
-
-    #[test]
-    fn role_updates_cannot_replace_real_admins_or_grant_telegram_rights() {
-        for name in ["owner", "admin", "constructor", "", "root"] {
-            assert!(assignable("role", name, "owner", &target("user"), 8).is_err());
-        }
-        for old in ["admin", "owner"] {
-            assert!(assignable("role", "user", "owner", &target(old), 8).is_err());
-        }
-        assert!(assignable("mod", "", "owner", &target("user"), 7).is_err());
-        assert!(assignable("role", "cofounder", "admin", &target("user"), 8).is_err());
-        assert!(assignable("role", "user", "admin", &target("cofounder"), 8).is_err());
-        assert_eq!(
-            assignable("role", "cofounder", "owner", &target("user"), 8),
-            Ok("cofounder".into())
-        );
-        assert!(assignable("unfree", "", "admin", &target("moderator"), 8).is_err());
-        assert_eq!(
-            assignable("mod", "", "admin", &target("user"), 8),
-            Ok("moderator".into())
-        );
-        assert_eq!(
-            assignable("unmod", "", "admin", &target("moderator"), 8),
-            Ok("user".into())
-        );
-        assert_eq!(
-            assignable("free", "", "admin", &target("user"), 8),
-            Ok("free".into())
-        );
-        assert_eq!(
-            assignable("unfree", "", "admin", &target("free"), 8),
-            Ok("user".into())
-        );
-    }
 
     #[test]
     fn utf16_limits_preserve_multibyte_names_and_unbroken_lines() {

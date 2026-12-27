@@ -2,7 +2,7 @@
 use super::{Card, STALE};
 use crate::{
     app::{Context, num, present},
-    moderation::mention,
+    moderation::{mention, timestamp},
 };
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -95,10 +95,16 @@ impl Context<'_> {
     pub(crate) async fn free_card(&self, user: &Value, dest: i64, edit: bool) -> Result<()> {
         let id = num(&user["id"]);
         let selected = self.store.get(&key(self.group(), id), 0)?;
-        let body = format!(
+        let mut body = format!(
             "🔓 <b>Свободный</b>\n\n👤 {}\n\nОтметьте проверки, от которых освобождён участник. Остальные правила группы продолжают действовать.\n\n✅ — пропускать проверку\n❌ — проверять как обычно",
             mention(user)
         );
+        if let Some(until) = self.store.role_deadlines(self.group(), id)?["free"].as_i64() {
+            body.push_str(&format!(
+                "\n\n🕒 <b>До:</b> {}",
+                timestamp(until, num(&self.config["timezone"]))
+            ));
+        }
         let mut card = Card::new(id, body, json!({"action":"free","selected":selected}));
         for (name, label) in OPTIONS {
             let flag = if exempt(&selected, name) {

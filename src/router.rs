@@ -52,28 +52,30 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
     let mut cmd = commands::parse(
         &json!({"text":content,"username":bot["username"],"hasReply":m["reply_to_message"].is_object()}),
     );
-    if matches!(
-        text(&cmd["name"]),
-        "mute"
-            | "rmute"
-            | "runmute"
-            | "rdel"
-            | "rdelall"
-            | "unmute"
-            | "ban"
-            | "unban"
-            | "kick"
-            | "warn"
-            | "unwarn"
-            | "warns"
-            | "role"
-            | "mod"
-            | "unmod"
-            | "free"
-            | "unfree"
-            | "info"
-            | "infopvt"
-    ) && magic.is_none()
+    if (commands::role_shortcut(text(&cmd["name"])).is_some()
+        || matches!(
+            text(&cmd["name"]),
+            "mute"
+                | "rmute"
+                | "runmute"
+                | "rdel"
+                | "rdelall"
+                | "unmute"
+                | "ban"
+                | "unban"
+                | "kick"
+                | "warn"
+                | "unwarn"
+                | "warns"
+                | "role"
+                | "mod"
+                | "unmod"
+                | "free"
+                | "unfree"
+                | "info"
+                | "infopvt"
+        ))
+        && magic.is_none()
         && (m["reply_to_message"].is_null() || cmd["name"] == "rdel")
         && let Some(substituted) = mention_target(m)
     {
@@ -105,6 +107,7 @@ impl App {
     }
 
     pub async fn update(&self, u: &Value, now: i64) -> Result<()> {
+        self.store.expire_roles(now)?;
         self.store.expire_warnings(now)?;
         if let Some(q) = u.get("callback_query") {
             let response = self.callback(q, now).await;
@@ -279,7 +282,9 @@ impl App {
             "del" | "logdel" | "rdel" | "rdelall" => config["anonDelete"] == true,
             "pin" | "editpin" | "unpin" | "repin" => config["anonPin"] == true,
             "delpin" => config["anonPin"] == true && config["anonDelete"] == true,
-            "mod" | "unmod" | "free" | "unfree" | "role" => config["anonPromote"] == true,
+            name if name == "role" || commands::role_shortcut(name).is_some() => {
+                config["anonPromote"] == true
+            }
             _ => false,
         };
         if authorized {
