@@ -376,9 +376,19 @@ impl Store {
         )?;
         if config["deleteAfter"].as_i64().unwrap_or_default() == 0 {
             tx.execute(
-                "UPDATE deletion_queue SET due=0 WHERE chat=?1 AND due>0",
+                "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0",
                 [chat],
             )?;
+        } else {
+            let ignore = config["timerIgnore"].as_array().filter(|v| !v.is_empty());
+            let channels = config["timerIgnoreChannels"] == true;
+            if ignore.is_some() || channels {
+                tx.execute(
+                    "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0
+                     AND (kind IS NULL OR (?2 AND author<0) OR kind IN (SELECT value FROM json_each(?3)))",
+                    params![chat,channels,serde_json::to_string(&ignore)?],
+                )?;
+            }
         }
         Ok(())
     }
@@ -497,12 +507,25 @@ impl Store {
         due: i64,
         topic: i64,
     ) -> Result<()> {
+        self.track_retention(chat, id, sent, due, topic, None)
+    }
+
+    pub fn track_retention(
+        &self,
+        chat: i64,
+        id: i64,
+        sent: i64,
+        due: i64,
+        topic: i64,
+        source: Option<(i64, &str)>,
+    ) -> Result<()> {
+        let (author, kind) = source.unzip();
         self.0
             .prepare_cached(
-                "INSERT INTO deletion_queue(chat, message_id, sent, due, topic) VALUES (?1,?2,?3,?4,?5)
-             ON CONFLICT(chat,message_id) DO NOTHING",
+                "INSERT INTO deletion_queue(chat,message_id,sent,due,topic,author,kind)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(chat,message_id) DO NOTHING",
             )?
-            .execute([chat, id, sent, due,topic])?;
+            .execute(params![chat, id, sent, due, topic, author, kind])?;
         Ok(())
     }
 
@@ -577,7 +600,8 @@ impl Store {
         let tx = self.write()?;
         if let Some(at) = retry {
             let mut stmt = tx.prepare_cached(
-                "UPDATE deletion_queue SET due=?3 WHERE chat=?1 AND message_id=?2",
+                "UPDATE deletion_queue SET due=?3, author=CASE WHEN ?3>0 THEN author END,
+                 kind=CASE WHEN ?3>0 THEN kind END WHERE chat=?1 AND message_id=?2 AND due>0",
             )?;
             for &id in ids {
                 stmt.execute([chat, id, at])?;

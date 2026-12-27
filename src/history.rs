@@ -13,6 +13,22 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
+        for (column, sql) in [
+            (
+                "author",
+                "ALTER TABLE deletion_queue ADD COLUMN author INTEGER",
+            ),
+            ("kind", "ALTER TABLE deletion_queue ADD COLUMN kind TEXT"),
+        ] {
+            let present: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('deletion_queue') WHERE name=?1)",
+                [column],
+                |r| r.get(0),
+            )?;
+            if !present {
+                tx.execute_batch(sql)?;
+            }
+        }
         if !has_topic {
             // NULL keeps old entries available to the global cleanup screen,
             // but avoids guessing their topic when selecting a range.
@@ -23,6 +39,29 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(())
+    }
+
+    // Recheck the queue after the Telegram request and before each deletion
+    // batch. A cancelled timer must never come back via a network retry.
+    pub fn pending_timers(
+        &self,
+        chat: i64,
+        ids: &[i64],
+        now: i64,
+    ) -> Result<Vec<(i64, i64, bool)>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT d.message_id, coalesce(d.author,0),
+                (coalesce(m.role,'user')!='user' OR EXISTS (
+                 SELECT 1 FROM named_grants AS g WHERE g.chat=d.chat AND g.member=d.author
+                 AND (g.expires=0 OR g.expires>?3)))
+             FROM deletion_queue AS d LEFT JOIN members AS m ON m.chat=d.chat AND m.id=d.author
+             WHERE d.chat=?1 AND d.message_id IN (SELECT value FROM json_each(?2))
+               AND d.due>0 AND d.due<=?3 AND d.sent>?3-172800 ORDER BY d.due,d.seq",
+        )?;
+        let rows = stmt.query_map(params![chat, serde_json::to_string(ids)?, now], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn scoped_preview(

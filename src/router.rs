@@ -6,9 +6,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 use tgmoderator::{bindings, commands, settings};
 
-fn is_service(m: &Value) -> bool {
-    crate::cleanup::remove_service(m, &json!({"deleteService":true}))
-}
+use crate::cleanup::is_service;
 // Telegram entity offsets count UTF-16 code units. Only replace a complete
 // first argument. A mention inside a reason must never change the target.
 fn mention_target(m: &Value) -> Option<String> {
@@ -338,7 +336,7 @@ impl App {
                 if guest["sender_chat"].is_object() || num(&guest["from"]["id"]) > 0 {
                     let config = self.config(id)?;
                     if !edited {
-                        self.track_message(m, &config, now)?;
+                        self.track_message(&guest, &config, now)?;
                     }
                     let caller = if guest["sender_chat"].is_object() {
                         Value::Null

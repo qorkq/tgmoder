@@ -320,6 +320,9 @@ impl App {
                 "Добавьте бота в указанный чат как администратора и проверьте его права."
             );
         }
+        if field == "deleteAfter" && num(&config[field]) > 0 {
+            self.cleanup_rights(group, uid).await?;
+        }
         if field == "requiredChannel" {
             crate::subscriptions::single_target(&mut config);
         }
@@ -513,6 +516,14 @@ impl App {
             }
             "t" => {
                 let (next, page) = change(&config, key, None).map_err(anyhow::Error::msg)?;
+                let timer_key = key.split('.').next().unwrap_or_default();
+                if matches!(
+                    timer_key,
+                    "timerIgnore" | "timerIgnoreChannels" | "timerProtectStaff" | "deleteAfter"
+                ) && num(&next["deleteAfter"]) > 0
+                {
+                    self.cleanup_rights(group, uid).await?;
+                }
                 if next["scanMedia"] == true && config["scanMedia"] != true {
                     let Some(path) = crate::local_models::configured() else {
                         anyhow::bail!(

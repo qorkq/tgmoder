@@ -133,6 +133,20 @@ const MEDIA: &[Item] = &[
     ("venue", "Места", "Venues"),
     ("game", "Игры", "Games"),
 ];
+pub const TIMER_KINDS: &[(&str, &str, &str)] = &[
+    ("text", "Текст", "Text"),
+    ("photo", "Фото", "Photos"),
+    ("video", "Видео", "Videos"),
+    ("video_note", "Кружки", "Video notes"),
+    ("animation", "GIF", "GIFs"),
+    ("sticker", "Стикеры", "Stickers"),
+    ("voice", "Голосовые", "Voice notes"),
+    ("audio", "Музыка", "Audio"),
+    ("document", "Файлы", "Files"),
+    ("poll", "Опросы", "Polls"),
+    ("dice", "Игры", "Games"),
+    ("other", "Остальные", "Other"),
+];
 const LANGUAGES: &[Item] = &[
     ("ru", "🇷🇺 Русский", "🇷🇺 Русский"),
     ("en", "🇬🇧 English", "🇬🇧 English"),
@@ -832,6 +846,62 @@ const FIELDS: &[Field] = &[
         Toggle(false),
     ),
     field(
+        "delete_service",
+        "deleteProfileEvents",
+        "Название и фото",
+        "Title and photo",
+        Toggle(false),
+    ),
+    field(
+        "delete_service",
+        "deleteVoiceEvents",
+        "Видеочаты",
+        "Video chats",
+        Toggle(false),
+    ),
+    field(
+        "delete_service",
+        "deleteTopicEvents",
+        "Изменения тем",
+        "Topic updates",
+        Toggle(false),
+    ),
+    field(
+        "delete_service",
+        "deleteBoostEvents",
+        "Бусты",
+        "Boosts",
+        Toggle(false),
+    ),
+    field(
+        "delete_service",
+        "deleteTimerEvents",
+        "Изменения автоудаления",
+        "Auto-delete settings",
+        Toggle(false),
+    ),
+    field(
+        "delete_types",
+        "timerIgnore",
+        "Исключения из таймера",
+        "Timer exceptions",
+        Multi(TIMER_KINDS),
+    ),
+    field(
+        "delete_timer",
+        "timerProtectStaff",
+        "Не трогать персонал и исключения",
+        "Protect staff and exempt members",
+        Toggle(true),
+    ),
+    field(
+        "delete_timer",
+        "timerIgnoreChannels",
+        "Оставлять сообщения от каналов",
+        "Keep posts sent as channels",
+        Toggle(false),
+    ),
+    field(
         "delete_timer",
         "deleteAfter",
         "Таймер в секундах, 0 для отключения",
@@ -1244,6 +1314,18 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     let f = find(id).ok_or(BAD)?;
     let current = config.get(id).cloned().unwrap_or_else(|| f.kind.initial());
     let next = match (value, item, f.kind) {
+        (None, Some(n), Number { .. })
+            if id == "deleteAfter" && matches!(n, "0" | "10" | "60" | "600" | "3600" | "86400") =>
+        {
+            json!(n.parse::<i64>().unwrap())
+        }
+        (Some(raw), None, Number { .. }) if id == "deleteAfter" => {
+            let seconds = raw.trim().parse::<i64>().ok()
+                .or_else(|| crate::commands::duration_seconds(raw))
+                .filter(|n| (0..=172800).contains(n))
+                .ok_or("Укажите время от 1 секунды до 48 часов, например 45, 5м или 1ч. Для отключения введите 0.")?;
+            json!(seconds)
+        }
         (None, Some(n), Number { .. })
             if id == "warnLimit" && matches!(n, "2" | "3" | "4" | "5" | "6") =>
         {

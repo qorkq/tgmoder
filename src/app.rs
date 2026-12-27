@@ -86,6 +86,10 @@ impl App {
         let mut config = settings::defaults();
         if let (Some(base), Some(other)) = (config.as_object_mut(), saved.as_object()) {
             base.extend(other.clone());
+            // Existing active timers used to cover all members, including staff.
+            if !other.contains_key("timerProtectStaff") && num(&saved["deleteAfter"]) > 0 {
+                base.insert("timerProtectStaff".into(), json!(false));
+            }
             if !other.contains_key("guardWelcomeLocation") && !other.contains_key("guardWelcome") {
                 base.insert("guardWelcomeLocation".into(), json!("private"));
             }

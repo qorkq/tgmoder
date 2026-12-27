@@ -2,7 +2,8 @@
 use crate::app::{App, num, text};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use tgmoderator::settings::TIMER_KINDS;
 
 #[path = "range_cleanup.rs"]
 mod range_cleanup;
@@ -128,9 +129,51 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                     "deleteLeaves",
                 ),
                 toggle(tr(en, "📌 Закрепление сообщения", "📌 Pins"), "deletePins"),
+                toggle(
+                    tr(en, "🖼 Название и фото", "🖼 Title and photo"),
+                    "deleteProfileEvents",
+                ),
+                toggle(
+                    tr(en, "📞 Видеочаты", "📞 Video chats"),
+                    "deleteVoiceEvents",
+                ),
+                toggle(
+                    tr(en, "💬 Изменения тем", "💬 Topic updates"),
+                    "deleteTopicEvents",
+                ),
+                toggle(tr(en, "⚡ Бусты", "⚡ Boosts"), "deleteBoostEvents"),
+                toggle(
+                    tr(en, "⏳ Изменения автоудаления", "⏳ Auto-delete settings"),
+                    "deleteTimerEvents",
+                ),
                 back("delete"),
             ],
         ),
+        "delete_types" => {
+            let mut rows = Vec::new();
+            for pair in TIMER_KINDS.chunks(2) {
+                rows.push(
+                    pair.iter()
+                        .map(|&(key, ru, english)| {
+                            let mark = if ignored(config, key) { "❌" } else { "✅" };
+                            button(
+                                &format!("{mark} {}", tr(en, ru, english)),
+                                format!("t:{chat}:timerIgnore.{key}"),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            rows.push(back("delete_timer"));
+            screen(
+                tr(
+                    en,
+                    "🕗 <b>Типы сообщений</b>\n\n✅ Удалять по таймеру\n❌ Оставлять в группе\n\nПри отключении типа бот отменит и уже запущенные таймеры для него.",
+                    "🕗 <b>Message types</b>\n\n✅ Delete on timer\n❌ Keep in the group\n\nDisabling a type cancels its pending timers.",
+                ),
+                rows,
+            )
+        }
         "delete_timer" => {
             let delay = num(&config["deleteAfter"]);
             let status = match (delay, en) {
@@ -143,10 +186,41 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                 "🕗 <b>Удаление по таймеру</b>\n\nТаймер действует на новые сообщения. Чтобы отменить все таймеры в группе, задайте 0. Удаление у границы 48 часов может начаться на несколько секунд раньше.",
                 "🕗 <b>Timed deletion</b>\n\nThe timer applies to new messages. Enter 0 to cancel all timers in the group. At the 48-hour limit deletion may start a few seconds early.",
             );
+            let preset = |label: &str, n: i64| button(label, format!("t:{chat}:deleteAfter.{n}"));
             screen(
                 &format!("{body}\n\n🕗 <b>{status}</b>"),
                 vec![
+                    vec![
+                        preset(tr(en, "10 с", "10 s"), 10),
+                        preset(tr(en, "1 мин", "1 min"), 60),
+                        preset(tr(en, "10 мин", "10 min"), 600),
+                    ],
+                    vec![
+                        preset(tr(en, "1 ч", "1 h"), 3600),
+                        preset(tr(en, "1 день", "1 day"), 86400),
+                        preset(tr(en, "Выкл", "Off"), 0),
+                    ],
                     edit(tr(en, "✍️ Установить время", "✍️ Set delay"), "deleteAfter"),
+                    go(
+                        tr(en, "💬 Типы сообщений", "💬 Message types"),
+                        "delete_types",
+                    ),
+                    toggle(
+                        tr(
+                            en,
+                            "🛡 Защитить персонал и исключения",
+                            "🛡 Protect staff and exempt users",
+                        ),
+                        "timerProtectStaff",
+                    ),
+                    toggle(
+                        tr(
+                            en,
+                            "📢 Оставлять сообщения от каналов",
+                            "📢 Keep messages sent as channels",
+                        ),
+                        "timerIgnoreChannels",
+                    ),
                     back("delete"),
                 ],
             )
@@ -196,41 +270,93 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
     Some(result)
 }
 
-pub fn remove_service(m: &Value, config: &Value) -> bool {
-    let all = config["deleteService"] == true;
+fn service_kind(m: &Value) -> Option<&'static str> {
+    let has = |keys: &[&str]| keys.iter().any(|key| !m[*key].is_null());
+    if has(&[
+        "supergroup_chat_created",
+        "channel_chat_created",
+        "forum_topic_created",
+    ]) {
+        return Some("protected");
+    }
     [
-        ("new_chat_members", "deleteJoins"),
-        ("left_chat_member", "deleteLeaves"),
-        ("pinned_message", "deletePins"),
-    ]
-    .iter()
-    .any(|&(event, key)| !m[event].is_null() && (all || config[key] == true))
-        || all
-            && [
-                "group_chat_created",
-                "supergroup_chat_created",
-                "new_chat_title",
-                "new_chat_photo",
-                "delete_chat_photo",
+        ("deleteJoins", &["new_chat_members"][..]),
+        ("deleteLeaves", &["left_chat_member"]),
+        ("deletePins", &["pinned_message"]),
+        (
+            "deleteProfileEvents",
+            &["new_chat_title", "new_chat_photo", "delete_chat_photo"],
+        ),
+        (
+            "deleteVoiceEvents",
+            &[
                 "video_chat_started",
                 "video_chat_ended",
                 "video_chat_scheduled",
                 "video_chat_participants_invited",
-                "forum_topic_created",
+            ],
+        ),
+        (
+            "deleteTopicEvents",
+            &[
                 "forum_topic_edited",
                 "forum_topic_closed",
                 "forum_topic_reopened",
                 "general_forum_topic_hidden",
                 "general_forum_topic_unhidden",
-                "message_auto_delete_timer_changed",
+            ],
+        ),
+        ("deleteTimerEvents", &["message_auto_delete_timer_changed"]),
+        ("deleteBoostEvents", &["boost_added"]),
+        (
+            "deleteService",
+            &[
+                "group_chat_created",
                 "migrate_from_chat_id",
                 "migrate_to_chat_id",
-                "boost_added",
                 "chat_background_set",
                 "proximity_alert_triggered",
-            ]
-            .iter()
-            .any(|key| !m[*key].is_null())
+                "giveaway_created",
+                "giveaway_completed",
+                "users_shared",
+                "chat_shared",
+                "write_access_allowed",
+                "connected_website",
+            ],
+        ),
+    ]
+    .into_iter()
+    .find(|(_, keys)| has(keys))
+    .map(|(key, _)| key)
+}
+
+pub fn is_service(m: &Value) -> bool {
+    service_kind(m).is_some()
+}
+
+pub fn remove_service(m: &Value, config: &Value) -> bool {
+    service_kind(m).is_some_and(|key| {
+        key != "protected" && (config["deleteService"] == true || config[key] == true)
+    })
+}
+
+fn ignored(config: &Value, kind: &str) -> bool {
+    config["timerIgnore"]
+        .as_array()
+        .is_some_and(|kinds| kinds.iter().any(|k| k == kind))
+}
+
+fn message_kind(m: &Value) -> &'static str {
+    if m["live_photo"].is_object() {
+        return "photo";
+    }
+    if m["game"].is_object() {
+        return "dice";
+    }
+    TIMER_KINDS
+        .iter()
+        .find(|&&(k, _, _)| !m[k].is_null())
+        .map_or("other", |t| t.0)
 }
 
 fn can_delete(member: &Value) -> bool {
@@ -256,9 +382,22 @@ impl App {
         // The Bot API requires age strictly below 48h. Allow the polling
         // interval and a few seconds for the last possible network request.
         let delay = num(&config["deleteAfter"]).clamp(0, TTL - 10);
-        let due = if delay > 0 { sent + delay } else { 0 };
-        self.store
-            .track_deletion(chat, id, sent, due, range_cleanup::topic(m))
+        let author = m["sender_chat"]["id"]
+            .as_i64()
+            .unwrap_or_else(|| num(&m["from"]["id"]));
+        let kind = message_kind(m);
+        let timer = delay > 0
+            && !ignored(config, kind)
+            && !(author < 0 && config["timerIgnoreChannels"] == true);
+        let due = if timer { sent + delay } else { 0 };
+        self.store.track_retention(
+            chat,
+            id,
+            sent,
+            due,
+            range_cleanup::topic(m),
+            timer.then_some((author, kind)),
+        )
     }
 
     pub(crate) async fn delete_batch(&self, chat: i64, ids: &[i64]) -> Result<()> {
@@ -276,17 +415,72 @@ impl App {
             groups.entry(chat).or_default().push(message_id);
         }
         for (chat, ids) in groups {
+            let mut admins = None;
             for batch in ids.chunks(100) {
-                if let Err(err) = self.delete_batch(chat, batch).await {
+                if self.config(chat)?["timerProtectStaff"] == true && admins.is_none() {
+                    match self.timer_admins(chat).await {
+                        Ok(list) => admins = Some(list),
+                        Err(error) => {
+                            eprintln!("Не удалось проверить персонал перед удалением: {error}");
+                            self.store.finish_deletions(chat, batch, Some(now + 60))?;
+                            continue;
+                        }
+                    }
+                }
+                // A user could have disabled the timer or changed the filter
+                // while Telegram was returning the administrator list.
+                let protect = self.config(chat)?["timerProtectStaff"] == true;
+                let mut skip = vec![];
+                let mut remove = vec![];
+                for (id, author, staff) in self.store.pending_timers(chat, batch, now)? {
+                    if protect
+                        && (author == 0
+                            || staff
+                            || admins.as_ref().is_none_or(|a| a.contains(&author)))
+                    {
+                        skip.push(id);
+                    } else {
+                        remove.push(id);
+                    }
+                }
+                if !skip.is_empty() {
+                    self.store.finish_deletions(chat, &skip, Some(0))?;
+                }
+                if !remove.is_empty()
+                    && let Err(err) = self.delete_batch(chat, &remove).await
+                {
                     eprintln!("Удаление по таймеру: {err}");
-                    self.store.finish_deletions(chat, batch, Some(now + 60))?;
+                    self.store.finish_deletions(chat, &remove, Some(now + 60))?;
                 }
             }
         }
         Ok(())
     }
 
-    async fn cleanup_rights(&self, chat: i64, user: i64) -> Result<()> {
+    async fn timer_admins(&self, chat: i64) -> Result<HashSet<i64>> {
+        let response = self
+            .api
+            .call(
+                "getChatAdministrators",
+                json!({"chat_id":chat,"return_bots":true}),
+            )
+            .await?;
+        let mut admins = HashSet::new();
+        if let Some(list) = response.as_array() {
+            for member in list {
+                let uid = num(&member["user"]["id"]);
+                ensure!(
+                    uid > 0 && matches!(text(&member["status"]), "creator" | "administrator"),
+                    "Некорректный список администраторов."
+                );
+                admins.insert(uid);
+            }
+        }
+        ensure!(!admins.is_empty(), "Список администраторов недоступен.");
+        Ok(admins)
+    }
+
+    pub(crate) async fn cleanup_rights(&self, chat: i64, user: i64) -> Result<()> {
         let admin = self
             .api
             .call("getChatMember", json!({"chat_id":chat,"user_id":user}))
@@ -504,6 +698,8 @@ mod tests {
 
     #[derive(Default)]
     struct Requests {
+        roster_failed: Cell<bool>,
+        roster_calls: Cell<u32>,
         revoke: Cell<i64>,
         fail: Cell<bool>,
         last_edit: RefCell<Value>,
@@ -517,6 +713,14 @@ mod tests {
         api.mock = Some(Box::new(move |method, body| match method {
             "getChat" => {
                 Ok(json!({"id":body["chat_id"],"title":"A&B <group>","type":"supergroup"}))
+            }
+            "getChatAdministrators" => {
+                calls.roster_calls.set(calls.roster_calls.get() + 1);
+                assert_eq!(body["return_bots"], true);
+                ensure!(!calls.roster_failed.get(), "Список недоступен");
+                Ok(
+                    json!([{"status":"creator","user":{"id":ACTOR}},{"status":"administrator","user":{"id":21}}]),
+                )
             }
             "getChatMember" => Ok(json!({
                 "status":"administrator",
@@ -706,6 +910,7 @@ mod tests {
     async fn timer_retries_then_expires_and_disabling_it_cancels_pending_deletions() -> Result<()> {
         let (app, req) = fixture()?;
         let config = json!({"deleteAfter":10});
+        app.store.save(GROUP, &config, NOW)?;
         for id in [1, 2] {
             app.track_message(&message(GROUP, id, NOW), &config, NOW)?;
             app.track_message(&message(GROUP, id, NOW + 1), &config, NOW + 1)?;
@@ -730,6 +935,135 @@ mod tests {
         assert_eq!(app.store.deletion_preview(-42, NOW + 70, None)?["count"], 1);
         app.sweep_deletions(NOW + TTL).await?;
         assert!(app.store.deletion_preview(-42, NOW, None)?.is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn protected_service_messages_bypass_both_filters_and_deletion() {
+        for event in [
+            "supergroup_chat_created",
+            "forum_topic_created",
+            "channel_chat_created",
+        ] {
+            let msg = json!({event:true});
+            assert!(is_service(&msg));
+            assert!(!remove_service(
+                &msg,
+                &json!({"deleteService":true,"deleteTopicEvents":true})
+            ));
+        }
+        for (event, key) in [
+            ("new_chat_title", "deleteProfileEvents"),
+            ("video_chat_ended", "deleteVoiceEvents"),
+            ("forum_topic_closed", "deleteTopicEvents"),
+            ("boost_added", "deleteBoostEvents"),
+            ("message_auto_delete_timer_changed", "deleteTimerEvents"),
+        ] {
+            let msg = json!({event:{}});
+            assert!(is_service(&msg) && remove_service(&msg, &json!({key:true})));
+            assert!(!remove_service(&msg, &json!({"deletePins":true})));
+        }
+    }
+
+    #[tokio::test]
+    async fn staff_and_exempt_users_are_checked_at_deletion_time() -> Result<()> {
+        let (app, req) = fixture()?;
+        let cfg = json!({"deleteAfter":10,"timerProtectStaff":true,"namedRoles":{"edit":{}}});
+        app.store.save(GROUP, &cfg, NOW)?;
+        for (i, uid) in [ACTOR, 21, 22, 23, 24, 25, 26].into_iter().enumerate() {
+            let mut m = message(GROUP, i as i64 + 1, NOW);
+            m["from"] = json!({"id":uid});
+            app.store.observe(GROUP, &m["from"], NOW, "message")?;
+            app.track_message(&m, &cfg, NOW)?;
+        }
+        app.store.set_role(GROUP, 22, "free")?;
+        app.store.set_role(GROUP, 23, "helper")?;
+        app.store
+            .set_named_grant(GROUP, 24, "edit", Some(NOW + 11))?;
+        app.store
+            .set_named_grant(GROUP, 25, "edit", Some(NOW + 10))?;
+        app.track_message(&message(GROUP, 8, NOW), &cfg, NOW)?;
+        app.sweep_deletions(NOW + 10).await?;
+        assert_eq!(req.roster_calls.get(), 1);
+        assert_eq!(req.deleted.borrow()[0]["message_ids"], json!([6, 7]));
+        assert_eq!(
+            app.store.deletion_preview(GROUP, NOW + 10, None)?["count"],
+            6
+        );
+        assert!(app.store.due_deletions(NOW + 20)?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn disabling_a_type_cancels_pending_timers_including_failed_requests() -> Result<()> {
+        let (app, req) = fixture()?;
+        let mut cfg = json!({"deleteAfter":10,"timerProtectStaff":true});
+        app.store.save(GROUP, &cfg, NOW)?;
+        for (index, kind) in ["photo", "voice", "video", "animation", "video"]
+            .into_iter()
+            .enumerate()
+        {
+            let mut m = json!({"chat":{"type":"supergroup","id":GROUP},"message_id":index+1,"date":NOW,"from":{"id":42},kind:{}, "caption":"x"});
+            if index == 2 {
+                m["sender_chat"] = json!({"id":-9999});
+            }
+            if kind == "animation" {
+                m["document"] = json!({});
+            }
+            app.track_message(&m, &cfg, NOW)?;
+        }
+        req.roster_failed.set(true);
+        app.sweep_deletions(NOW + 10).await?;
+        assert!(req.deleted.borrow().is_empty());
+        cfg["timerIgnore"] = json!(["photo", "voice", "animation"]);
+        cfg["timerIgnoreChannels"] = json!(true);
+        app.store.save(GROUP, &cfg, NOW + 11)?;
+        app.store
+            .finish_deletions(GROUP, &[1, 2, 3, 4], Some(NOW + 14))?;
+        assert!(app.store.due_deletions(NOW + 15)?.is_empty());
+        let next = json!({"deleteAfter":10,"timerProtectStaff":true});
+        app.store.save(GROUP, &next, NOW + 17)?;
+        req.roster_failed.set(false);
+        app.sweep_deletions(NOW + 70).await?;
+        assert_eq!(req.deleted.borrow()[0]["message_ids"], json!([5]));
+        assert_eq!(
+            app.store.deletion_preview(GROUP, NOW + 70, None)?["count"],
+            4
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn timer_controls_preserve_existing_groups_and_limit_the_delay() -> Result<()> {
+        use tgmoderator::settings::change;
+        let (app, _) = fixture()?;
+        let cfg = app.config(GROUP)?;
+        assert_eq!(cfg["timerProtectStaff"], true);
+        app.store.save(GROUP, &json!({"deleteAfter":10}), NOW)?;
+        assert_eq!(app.config(GROUP)?["timerProtectStaff"], false);
+        for (raw, n) in [
+            ("3", 3),
+            ("45", 45),
+            ("2м", 120),
+            ("1h 5m", 3900),
+            ("2д", 172800),
+            ("0", 0),
+        ] {
+            assert_eq!(
+                change(&cfg, "deleteAfter", Some(raw)).unwrap().0["deleteAfter"],
+                n
+            );
+        }
+        for raw in ["-3", "172801", "3д", "1h reason"] {
+            assert!(change(&cfg, "deleteAfter", Some(raw)).is_err());
+        }
+        assert!(change(&cfg, "deleteAfter.80000", None).is_err());
+        for (key, _, _) in TIMER_KINDS {
+            let (new, page) = change(&cfg, &format!("timerIgnore.{key}"), None).unwrap();
+            assert!(ignored(&new, key));
+            assert_eq!(page, "delete_types");
+            assert!(render(GROUP, &cfg, &page).is_some());
+        }
         Ok(())
     }
 }
