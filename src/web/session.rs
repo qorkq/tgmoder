@@ -39,7 +39,7 @@ pub fn register(ctx: &Context<'_>, state: &Value) -> Result<()> {
     if let Some(session) = state["web"]["id"].as_str() {
         ctx.store.put(
             &pointer(session),
-            &json!({"group":ctx.group(),"actor":ctx.actor()}),
+            &json!({"group":ctx.group(),"actor":ctx.actor(),"trial":state["trial"]==true}),
             num(&state["expires"]),
         )?;
     }
@@ -63,11 +63,16 @@ fn session_for(app: &App, token: &str, uid: i64, now: i64) -> Result<Value> {
         link["actor"] == uid && uid > 0,
         "Эта проверка завершилась или предназначена другому участнику."
     );
-    let state = app
-        .store
-        .get(&challenge_key(num(&link["group"]), uid), now)?;
+    let trial = link["trial"] == true;
+    let key = if trial {
+        crate::trial::key(uid)
+    } else {
+        challenge_key(num(&link["group"]), uid)
+    };
+    let state = app.store.get(&key, now)?;
     ensure!(
-        !state["answering"].is_boolean()
+        (state["trial"] == true) == trial
+            && !state["answering"].is_boolean()
             && state["web"]["id"] == token
             && state["chat"]["id"] == link["group"]
             && state["user"]["id"] == uid
@@ -81,7 +86,7 @@ fn public_view(state: &Value, now: i64) -> Value {
     let web = &state["web"];
     let mode = text(&state["mode"]);
     let key = Provider::parse(mode).and_then(|p| p.site_key());
-    json!({"mode":mode,"siteKey":key,"group":state["chat"]["title"],
+    json!({"mode":mode,"siteKey":key,"group":state["chat"]["title"],"trial":state["trial"]==true,
         "seconds":(num(&state["expires"])-now).max(0),"rules":web["rules"],
         "question":web["question"],"choices":web["choices"],"image":web["image"]})
 }
@@ -151,6 +156,10 @@ pub(super) async fn finish(app: &App, submission: Submission, now: i64) -> Resul
         );
         app.store.put(&key, &json!(true), now + 600)?;
     }
+    if state["trial"] == true {
+        let message = app.complete_trial(&state, correct, now).await?;
+        return Ok(json!({"done":true,"passed":correct,"message":message}));
+    }
     let group = &state["chat"];
     let cfg = app.admission_config(num(&group["id"]), now)?;
     let ctx = app.context(group, &state["user"], &Value::Null, &cfg, "user", now);
@@ -166,6 +175,7 @@ impl App {
         let state = session_for(self, token, actor, now)?;
         ensure!(
             state["request"] == false
+                && state["trial"] != true
                 && state["query"].is_null()
                 && Provider::parse(text(&state["mode"])).is_some(),
             "Эта проверка открывается из исходного сообщения."
@@ -180,6 +190,53 @@ impl App {
 }
 
 impl Context<'_> {
+    pub(crate) fn web_task(
+        &self,
+        mode: &str,
+        rules: bool,
+        session: &str,
+        timeout: i64,
+    ) -> (Value, usize) {
+        let cfg = self.config;
+        let rules = rules.then(|| {
+            render(
+                challenges::value(cfg, "rules", "Правила группы пока не опубликованы."),
+                self.user,
+                self.chat,
+            )
+        });
+        let (question, choices, correct, image) = match mode {
+            "math" => {
+                let (q, c, i) = challenges::arithmetic();
+                (q, c, i, None)
+            }
+            "quiz" => {
+                let (c, i) = challenges::shuffled(challenges::quiz_options(cfg, true));
+                let q = challenges::plain_template(
+                    challenges::value(cfg, "guardQuestion", challenges::QUIZ_TEXT),
+                    self.user,
+                    self.chat,
+                    timeout,
+                );
+                (q, c, i, None)
+            }
+            "images" => {
+                let (bytes, c, i) = crate::image_challenge::generate();
+                (
+                    "Выберите эмодзи, который соответствует картинке".to_owned(),
+                    c,
+                    i,
+                    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes))),
+                )
+            }
+            _ => (String::new(), vec![], 0, None),
+        };
+        (
+            json!({"id":session,"created":self.now,"rules":rules,"question":question,"choices":choices,"image":image}),
+            correct,
+        )
+    }
+
     pub(crate) async fn answer_join_query(&self, query: &str, result: &str) -> Result<()> {
         self.api
             .call(
@@ -222,43 +279,11 @@ impl Context<'_> {
         endpoint.query_pairs_mut().append_pair("s", &session);
         let timeout = cfg["captchaTime"].as_i64().unwrap_or(180).clamp(15, 240);
         let expires = self.now + timeout;
-        let rules = rules.then(|| {
-            render(
-                challenges::value(cfg, "rules", "Правила группы пока не опубликованы."),
-                self.user,
-                self.chat,
-            )
-        });
-        let (question, choices, correct, image) = match mode {
-            "math" => {
-                let (q, c, i) = challenges::arithmetic();
-                (q, c, i, None)
-            }
-            "quiz" => {
-                let (c, i) = challenges::shuffled(challenges::quiz_options(cfg, true));
-                let q = challenges::plain_template(
-                    challenges::value(cfg, "guardQuestion", challenges::QUIZ_TEXT),
-                    self.user,
-                    self.chat,
-                    timeout,
-                );
-                (q, c, i, None)
-            }
-            "images" => {
-                let (bytes, c, i) = crate::image_challenge::generate();
-                (
-                    "Выберите эмодзи, который соответствует картинке".to_owned(),
-                    c,
-                    i,
-                    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes))),
-                )
-            }
-            _ => (String::new(), vec![], 0, None),
-        };
+        let (web, correct) = self.web_task(mode, rules, &session, timeout);
         let state = json!({"chat":self.chat,"user":self.user,"nonce":session,"request":true,"guard":true,"query":query,
             "target":request["user_chat_id"],"manual":cfg["approval"]=="manual","guardPenalty":cfg["guardPenalty"],
             "expires":expires,"mode":mode,"correct":correct,
-            "web":{"id":session,"created":self.now,"rules":rules,"question":question,"choices":choices,"image":image}});
+            "web":web});
         self.store.put(&key, &state, expires)?;
         if let Err(e) = register(self, &state) {
             self.store.remove_state(&key, &state)?;

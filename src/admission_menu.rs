@@ -175,6 +175,7 @@ impl Menu<'_> {
                 &body,
                 vec![
                     vec![self.set("captcha.on", "✅ Активировать")],
+                    vec![self.button("try", "captcha", "🧪 Проверить на себе")],
                     self.back("main"),
                 ],
             );
@@ -256,6 +257,7 @@ impl Menu<'_> {
                 },
             )]);
         }
+        rows.push(vec![self.button("try", "captcha", "🧪 Проверить на себе")]);
         rows.push(vec![self.go("cap_topic", "🗂 Выбрать Тему 🆕")]);
         rows.push(vec![self.set(
             "captchaDeleteService",
@@ -370,6 +372,7 @@ impl Menu<'_> {
                 self.set("botGuard.off", "Отключить подтверждение заявки"),
             ]);
         }
+        rows.push(vec![self.button("try", "guard", "🧪 Проверить на себе")]);
         rows.push(vec![
             self.go("guard_diagnostics", "🛠 Проверить подключение"),
         ]);
@@ -416,6 +419,9 @@ impl Menu<'_> {
             if option(self.cfg, true).0 == "quiz" {
                 rows.push(vec![self.go("guard_edit", "✍🏻 Изменить вопрос")]);
             }
+        }
+        if !rules {
+            rows.push(vec![self.button("try", "level", "🧪 Проверить на себе")]);
         }
         rows.push(self.back("guard"));
         page(&body, rows)

@@ -43,6 +43,7 @@ mod templates;
 #[cfg(test)]
 mod tests;
 mod translation;
+mod trial;
 mod users;
 mod warning_panel;
 mod web;
@@ -93,6 +94,7 @@ impl App {
                 }
             }
         }
+        self.expire_trials(now).await?;
         self.sweep_repeats(now).await?;
         self.sample_groups(now).await?;
         Ok(())

@@ -358,6 +358,9 @@ impl App {
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
         );
+        if data.starts_with("trial:") {
+            return self.trial_button(q, now).await;
+        }
         if data.starts_with("invite:") {
             return self.invite_callback(q, now).await;
         }
@@ -470,6 +473,10 @@ impl App {
             self.require_founder(group, uid).await?;
         }
         match op {
+            "try" => {
+                self.store.remove(&state)?;
+                return self.start_trial(&chat, user, &config, key, now, None).await;
+            }
             "sub" => return self.subscription_action(q, &chat, key, now).await,
             "audit" => return self.audit_callback(q, &chat, key, now).await,
             "mode" => return self.mode_callback(q, &chat, key, now).await,

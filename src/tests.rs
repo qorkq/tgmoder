@@ -3999,3 +3999,127 @@ async fn reload_replaces_only_current_admins_and_preserves_local_cofounders() ->
     assert_eq!(db.management_groups(11, 10, 0)?, [-1001]);
     Ok(())
 }
+
+#[tokio::test]
+async fn private_trial_uses_the_real_quiz_but_cannot_moderate_or_resolve_an_application()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let cfg = json!({"captcha":true,"captchaMode":"quiz","captchaQuestion":"Три плюс один?","captchaAnswers":["4","314"],"captchaAction":"ban"});
+    f.app.store.save(-1001, &cfg, 100)?;
+    let ticket = json!({"nonce":"member-check","user":{"id":10},"expires":250});
+    f.app.store.put("captcha:-1001:10", &ticket, 250)?;
+    f.click(-1001, 10, "try:-1001:captcha").await?;
+    let sample = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(sample["chat_id"], 10);
+    assert!(text(&sample["text"]).contains("Три плюс один?"));
+    let bad = callback_for(&sample, "314");
+    let good = callback_for(&sample, "4");
+    assert_ne!(bad, good);
+    assert!(good.len() <= 64);
+    f.click(-1001, 10, &good).await?;
+    f.click(11, 11, &good).await?;
+    f.click(10, 10, &format!("{good}:0")).await?;
+    let check = f.app.store.get("trial:10", 100)?;
+    assert_eq!(check["trial"], true);
+    f.click(10, 10, &bad).await?;
+    assert!(text(&f.requests("sendMessage").pop().unwrap()["text"]).contains("Бот заблокирует"));
+    f.click(10, 10, &good).await?;
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    f.click(10, 10, "try:-1001:captcha").await?;
+    f.click(10, 10, &good).await?;
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    let next = callback_for(&f.requests("sendMessage").pop().unwrap(), "4");
+    f.click(10, 10, &next).await?;
+    assert!(
+        text(&f.requests("sendMessage").pop().unwrap()["text"]).contains("✅ Проверка пройдена")
+    );
+    assert_eq!(f.app.store.get("captcha:-1001:10", 100)?, ticket);
+    assert!(f.app.store.get("trial:10", 100)?.is_null());
+    for name in [
+        "restrictChatMember",
+        "banChatMember",
+        "unbanChatMember",
+        "approveChatJoinRequest",
+        "declineChatJoinRequest",
+        "answerChatJoinRequestQuery",
+    ] {
+        assert!(f.requests(name).is_empty(), "{name}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn guard_trial_shows_rules_then_image_with_a_shared_deadline() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        Ok(if method == "sendPhoto" {
+            json!({"message_id":88,"chat":{"id":10}})
+        } else {
+            v
+        })
+    }));
+    f.app.store.save(-1001,&json!({"guardRules":true,"rules":"Без рекламы.","guardCaptcha":true,"guardMode":"images","captchaTime":1800,"approval":"manual"}),100)?;
+    f.click(10, 10, "try:-1001:guard").await?;
+    let messages = f.requests("sendMessage");
+    let rules = messages.last().unwrap();
+    let state = f.app.store.get("trial:10", 100)?;
+    if state["web"].is_object() {
+        assert_eq!(state["web"]["rules"], "Без рекламы.");
+        assert!(text(&state["web"]["image"]).starts_with("data:image/png;base64,"));
+        return Ok(());
+    }
+    assert!(messages.iter().any(|m| m["text"] == "Без рекламы."));
+    assert_eq!(state["mode"], "rules");
+    assert_eq!(state["expires"], 340);
+    let data = callback_for(rules, "✅ Принимаю правила");
+    f.app.update(&json!({"callback_query":{"from":{"id":10},"data":data,"id":"second","message":{"from":{"id":999},"chat":chat_info(10),"message_id":88}}}),125).await?;
+    let s = f.app.store.get("trial:10", 125)?;
+    assert_eq!(s["mode"], "images");
+    assert_eq!(s["expires"], 340);
+    assert_ne!(s["nonce"], state["nonce"]);
+    assert_eq!(f.requests("sendPhoto").len(), 1);
+    f.app.expire_trials(339).await?;
+    assert_eq!(f.app.store.get("trial:10", 339)?, s);
+    f.app.expire_trials(340).await?;
+    f.app.expire_trials(341).await?;
+    assert!(f.app.store.get("trial:10", 0)?.is_null());
+    assert_eq!(
+        f.requests("sendMessage")
+            .iter()
+            .filter(|m| text(&m["text"]).contains("Время пробной проверки"))
+            .count(),
+        1
+    );
+    assert!(f.requests("declineChatJoinRequest").is_empty());
+    assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn presentation_rehearsal_only_consumes_a_reply_to_its_own_private_prompt() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app
+        .store
+        .save(-1001, &json!({"captchaMode":"presentation"}), 100)?;
+    f.click(10, 10, "try:-1001:captcha").await?;
+    let mut m = json!({"chat":chat_info(10),"from":{"id":10},"reply_to_message":{"message_id":99,"from":{"id":999}},"text":"Меня зовут Андрей"});
+    assert!(!f.app.trial_introduction(&m, 101).await?);
+    m["reply_to_message"]["message_id"] = json!(88);
+    m["text"] = json!("/mute");
+    assert!(f.app.trial_introduction(&m, 102).await?);
+    assert_eq!(f.app.store.get("trial:10", 102)?["mode"], "presentation");
+    m["text"] = json!("Меня зовут Андрей");
+    f.app.update(&json!({"message":m}), 103).await?;
+    assert!(f.app.store.get("trial:10", 103)?.is_null());
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert!(f.requests("deleteMessage").is_empty());
+    Ok(())
+}

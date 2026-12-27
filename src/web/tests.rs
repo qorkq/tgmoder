@@ -392,3 +392,58 @@ async fn a_new_declined_request_cancels_the_old_approval_and_its_timer() -> Resu
     assert_eq!(guard.results(), vec!["decline"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn administrator_web_trial_and_native_join_never_share_authority() -> Result<()> {
+    let g = Guard::new()?;
+    let live = g
+        .challenge(
+            json!({"botGuard":true,"guardCaptcha":true,"guardMode":"quiz"}),
+            "live",
+            100,
+        )
+        .await?;
+    let chat = &live["chat"];
+    let user = &live["user"];
+    let cfg = json!({"rules":"Правила для {NAME}","guardMode":"images"});
+    let ctx = g.app.context(chat, user, &Value::Null, &cfg, "user", 100);
+    let token = session::new_id();
+    let (task, correct) = ctx.web_task("images", true, &token, 180);
+    let trial = json!({"chat":chat,"user":user,"trial":true,"guard":true,"mode":"images","message_id":77,"correct":correct,"web":task,"expires":280});
+    g.app.store.put("trial:42", &trial, 280)?;
+    session::register(&ctx, &trial)?;
+    let identify = || auth::Identity {
+        actor: MEMBER,
+        group: None,
+        issued: 100,
+        query: None,
+    };
+    assert!(session::inspect(&g.app, &token, &identity("live", 100), 100).is_err());
+    let view = session::inspect(&g.app, &token, &identify(), 105)?;
+    assert_eq!(view["trial"], true);
+    assert_eq!(view["mode"], "images");
+    assert!(view.get("correct").is_none());
+    let submit = || session::Submission {
+        identity: identify(),
+        token: token.clone(),
+        answer: json!({"choice":correct,"rules":true}),
+        provider: None,
+        proof_fingerprint: None,
+    };
+    assert_eq!(
+        session::finish(&g.app, submit(), 115).await?["passed"],
+        true
+    );
+    assert!(session::finish(&g.app, submit(), 116).await.is_err());
+    assert!(g.app.store.get("trial:42", 0)?.is_null());
+    assert_eq!(g.app.store.get("captcha:-1001:42", 115)?, live);
+    assert!(g.results().is_empty());
+    assert!(!g.calls.borrow().iter().any(|(m, _)| matches!(
+        m.as_str(),
+        "banChatMember"
+            | "approveChatJoinRequest"
+            | "declineChatJoinRequest"
+            | "restrictChatMember"
+    )));
+    Ok(())
+}

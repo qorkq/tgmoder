@@ -391,7 +391,10 @@ impl App {
         }
         if id > 0 && id == uid && chat["type"] == "private" && !by_channel {
             self.store.put(&format!("private:{uid}"), &json!(true), 0)?;
-            if self.selected_group(m, now).await? || self.private_post(m, now).await? {
+            if self.trial_introduction(m, now).await?
+                || self.selected_group(m, now).await?
+                || self.private_post(m, now).await?
+            {
                 return Ok(());
             }
         }
@@ -639,6 +642,9 @@ fn public_error(error: &anyhow::Error) -> String {
         "Пользователь ",
         "Эта кнопка ",
         "Эта проверка ",
+        "Пробная проверка ",
+        "Список администраторов недоступен.",
+        "Получен неполный список администраторов.",
         "Проверка уже ",
         "Откройте ",
         "Переводчик занят",

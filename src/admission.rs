@@ -126,7 +126,12 @@ impl Context<'_> {
         Ok(true)
     }
 
-    async fn admission_template(&self, target: i64, key: &str, fallback: &str) -> Result<Vec<i64>> {
+    pub(crate) async fn admission_template(
+        &self,
+        target: i64,
+        key: &str,
+        fallback: &str,
+    ) -> Result<Vec<i64>> {
         let fallback = if self.config["attachments"][key]["file_id"]
             .as_str()
             .is_some_and(|s| !s.is_empty())
@@ -968,7 +973,12 @@ impl Context<'_> {
                 &format!("✅ Капча пройдена · {}", self.actor()),
             )
             .await;
-            Ok("Проверка пройдена! Теперь можно писать.".into())
+            Ok(if crate::group_modes::quiet(self.config, self.now) {
+                "Проверка пройдена. В группе пока действует режим полной тишины."
+            } else {
+                "Проверка пройдена! Теперь можно писать."
+            }
+            .into())
         }
     }
 }

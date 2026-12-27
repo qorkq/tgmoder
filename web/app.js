@@ -208,6 +208,7 @@
     try {
       view = await request('check');
       byId('group').textContent = view.group || 'Telegram';
+      if (view.trial) byId('context').textContent = 'Пробная проверка';
       deadline = Date.now() + view.seconds * 1000;
       byId('clock').hidden = false;
       timer = setInterval(tick, 500);
