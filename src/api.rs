@@ -1,8 +1,45 @@
 //! Minimal Bot API client. Never propagate reqwest's URL: it contains the token.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use reqwest::{Client, redirect::Policy};
 use serde_json::{Value, json};
 use std::time::Duration;
+
+/// Only keep metadata that is safe to show in a chat or in the journal.
+/// Telegram's free-form description may echo message text and private links.
+#[derive(Debug)]
+struct Rejection {
+    method: String,
+    code: i64,
+    wait: Option<u32>,
+}
+
+impl std::fmt::Display for Rejection {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = match self.code {
+            401 => "Telegram отклонил токен бота.",
+            403 => "Нет доступа к чату. Проверьте права бота или откройте с ним личный диалог.",
+            409 => "Для этого бота уже работает другой получатель обновлений.",
+            429 => "Telegram временно ограничил запросы.",
+            _ => "Telegram отклонил действие. Проверьте параметры команды и права бота.",
+        };
+        write!(out, "{message}")?;
+        if let Some(wait) = self.wait {
+            write!(out, " Повторите через {wait} с.")?;
+        }
+        write!(out, " ({}, {})", self.method, self.code)
+    }
+}
+impl std::error::Error for Rejection {}
+
+pub(crate) fn rejected(err: &anyhow::Error, method: &str, code: i64) -> bool {
+    err.downcast_ref::<Rejection>()
+        .is_some_and(|e| e.method == method && e.code == code)
+}
+
+pub(crate) fn retry_after(err: &anyhow::Error) -> Option<i64> {
+    let e = err.downcast_ref::<Rejection>()?;
+    (e.code == 429).then(|| i64::from(e.wait.unwrap_or(60)))
+}
 
 pub struct Api {
     client: Client,
@@ -66,7 +103,7 @@ impl Api {
         );
         #[cfg(test)]
         if self.mock.is_some() {
-            bail!("Загрузка отключена в тестах");
+            anyhow::bail!("Загрузка отключена в тестах");
         }
         let url = format!(
             "https://api.telegram.org/file/{}/{path}",
@@ -126,24 +163,34 @@ impl Api {
     }
 
     async fn result(method: &str, response: reqwest::Response) -> Result<Value> {
-        let mut v: Value = response.json().await.map_err(|e| e.without_url())?;
+        Self::decode(method, response.json().await.map_err(|e| e.without_url())?)
+    }
+
+    pub(crate) fn decode(method: &str, mut v: Value) -> Result<Value> {
         if v["ok"] != true {
             let code = v["error_code"].as_i64().unwrap_or_default();
-            if method == "editMessageText"
+            if code == 400
+                && method == "editMessageText"
                 && v["description"]
                     .as_str()
                     .is_some_and(|s| s.contains("message is not modified"))
             {
                 return Ok(json!(true));
             }
-            let message = match code {
-                401 => "Telegram отклонил токен бота.",
-                403 => "Нет доступа к чату. Проверьте права бота или откройте с ним личный диалог.",
-                409 => "Для этого бота уже работает другой получатель обновлений.",
-                429 => "Telegram временно ограничил запросы. Повторите позже.",
-                _ => "Telegram отклонил действие. Проверьте параметры команды и права бота.",
+            let wait = if code == 429 {
+                v["parameters"]["retry_after"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0)
+            } else {
+                None
             };
-            bail!("{message} ({method}, {code})");
+            return Err(Rejection {
+                method: method.to_owned(),
+                code,
+                wait,
+            }
+            .into());
         }
         Ok(v["result"].take())
     }
@@ -158,7 +205,7 @@ impl Api {
             return self.call(method, payload).await;
         };
         match self.call(method, payload.clone()).await {
-            Err(e) if e.to_string().ends_with(&format!("({method}, 400)")) => {
+            Err(e) if rejected(&e, method, 400) => {
                 if let Some(entities) = payload[field].as_array_mut() {
                     entities.retain(|e| e["type"] != "custom_emoji");
                 }

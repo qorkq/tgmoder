@@ -367,15 +367,26 @@ impl App {
             return Ok(());
         }
         let group = num(&targets[cursor]["id"]);
-        let eligible = self.publish_candidate(actor, group).await.is_ok()
-            && self
-                .api
+        let access = async {
+            self.publish_candidate(actor, group).await?;
+            self.api
                 .call(
                     "getChatMember",
                     json!({"chat_id":group,"user_id":self.bot["id"]}),
                 )
                 .await
-                .is_ok_and(|r| r["user"]["id"] == self.bot["id"] && r["status"] == "administrator");
+        }
+        .await;
+        let deadline = num(&d["deadline"]);
+        if let Err(e) = &access
+            && let Some(delay) = crate::api::retry_after(e)
+        {
+            self.store
+                .replace_state(&key, &d, &d, (now + delay).min(deadline))?;
+            return Ok(());
+        }
+        let eligible = access
+            .is_ok_and(|r| r["user"]["id"] == self.bot["id"] && r["status"] == "administrator");
         let mut reserved = d.clone();
         reserved["results"]
             .as_array_mut()
@@ -393,6 +404,14 @@ impl App {
             }
             match self.api.call("copyMessage", body).await {
                 Ok(sent) if num(&sent["message_id"]) > 0 => "✅",
+                Err(e) if crate::api::retry_after(&e).is_some() => {
+                    // Telegram rejected this attempt. Only an explicit rejection
+                    // lets us put the cursor back without risking duplicate posts.
+                    let retry = now + crate::api::retry_after(&e).unwrap_or(60);
+                    self.store
+                        .replace_state(&key, &reserved, &d, retry.min(deadline))?;
+                    return Ok(());
+                }
                 Err(e) if e.downcast_ref::<reqwest::Error>().is_none() => "⚠️ ошибка",
                 _ => "❔",
             }

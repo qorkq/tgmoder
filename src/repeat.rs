@@ -523,7 +523,12 @@ impl App {
             let next = match outcome {
                 Err(err) => {
                     eprintln!("Не удалось отправить повторяющееся сообщение: {err}");
-                    now + 60
+                    if let Some(wait) = crate::api::retry_after(&err) {
+                        self.store.put(&cooldown, &json!(true), now + wait.max(4))?;
+                        now + wait
+                    } else {
+                        now + 60
+                    }
                 }
                 Ok(_) if mode(&cfg, n) == "messages" => {
                     let step = interval(&cfg, n);

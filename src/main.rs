@@ -170,12 +170,14 @@ impl App {
                 Err(e) => {
                     failures = (failures + 1).min(5);
                     eprintln!("Опрос Telegram: {e}");
-                    if e.to_string().contains("409") || e.to_string().contains("401") {
+                    if api::rejected(&e, "getUpdates", 409) || api::rejected(&e, "getUpdates", 401)
+                    {
                         return Err(e);
                     }
+                    let wait = api::retry_after(&e).unwrap_or(1 << failures);
                     tokio::select! {
                         _=stop.wait()=>return Ok(()),
-                        _=time::sleep(Duration::from_secs(1 << failures))=>{}
+                        _=time::sleep(Duration::from_secs(wait as u64))=>{}
                     }
                     continue;
                 }

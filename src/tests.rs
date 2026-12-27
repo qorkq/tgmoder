@@ -2117,7 +2117,7 @@ async fn emoji_fallback_is_only_used_after_an_explicit_bad_request() -> Result<(
         let result = base(method, body)?;
         if body["entities"][0]["type"] == "custom_emoji" {
             if body["text"] == "🚀" {
-                anyhow::bail!("Telegram отклонил действие. (sendMessage, 400)");
+                return Api::decode(method, json!({"ok":false,"error_code":400}));
             }
             anyhow::bail!("timeout");
         }
@@ -4960,5 +4960,73 @@ async fn shutdown_wakes_idle_workers_and_ends_the_model_queue_without_dropping_t
     .await??;
     assert!(tx.is_closed());
     assert!(f.requests("getUpdates").is_empty());
+    Ok(())
+}
+
+#[test]
+fn telegram_rejections_keep_only_the_retry_delay_and_method() {
+    for (code, raw, expected) in [(429, 17, Some(17)), (429, -9, Some(60)), (400, 55, None)] {
+        let err = Api::decode(
+            "sendMessage",
+            json!({
+                "ok":false, "error_code":code, "parameters":{"retry_after":raw},
+                "description":"Bot API returned private text https://example.org/private"
+            }),
+        )
+        .unwrap_err()
+        .context("message");
+        assert_eq!(api::retry_after(&err), expected);
+        assert!(api::rejected(&err, "sendMessage", code));
+        assert!(!api::rejected(&err, "sendPhoto", code));
+        assert!(!format!("{err:?}").contains("private"));
+    }
+    let fake = anyhow::anyhow!("timeout (sendMessage, 400)");
+    assert!(!api::rejected(&fake, "sendMessage", 400));
+    assert!(api::retry_after(&fake).is_none());
+}
+
+#[tokio::test]
+async fn multisend_waits_on_an_explicit_rate_limit_then_checks_access_again() -> Result<()> {
+    for (method, revoke) in [
+        ("copyMessage", false),
+        ("getChat", false),
+        ("copyMessage", true),
+    ] {
+        let mut f = Fixture::new()?;
+        f.publication_groups(&[-1001])?;
+        let key = "multisend-job:10";
+        let job = json!({"actor":10,"source":77,"panel":88,"stage":"run","deadline":600,"nonce":"example",
+            "results":[],"selected":[{"id":-1001,"title":"первая"}]});
+        f.app.store.put(key, &job, 100)?;
+        let base = f.app.api.mock.take().unwrap();
+        let initial = Cell::new(true);
+        f.app.api.mock = Some(Box::new(move |name, body| {
+            let v = base(name, body)?;
+            if method == name && initial.replace(false) {
+                return Api::decode(
+                    name,
+                    json!({"ok":false,"error_code":429,"parameters":{"retry_after":75}}),
+                );
+            }
+            Ok(v)
+        }));
+        f.app.post_step(100).await?;
+        assert_eq!(f.app.store.get(key, 0)?, job);
+        f.app.post_step(174).await?;
+        assert_eq!(f.requests(method).len(), 1);
+        if revoke {
+            f.admin.set(false);
+        }
+        f.app.post_step(175).await?;
+        assert!(f.app.store.get(key, 0)?.is_null());
+        assert_eq!(
+            f.requests("copyMessage").len(),
+            usize::from(method == "copyMessage") + usize::from(!revoke)
+        );
+        assert_eq!(
+            text(&f.requests("editMessageText").last().unwrap()["text"]).contains("нет доступа"),
+            revoke
+        );
+    }
     Ok(())
 }

@@ -224,7 +224,7 @@ pub async fn send(
             // A 400 is an explicit rejection, so fallback cannot duplicate
             // an article whose delivery status is unknown.
             Err(e)
-                if e.to_string().ends_with("(sendRichMessage, 400)")
+                if crate::api::rejected(&e, "sendRichMessage", 400)
                     && !content.is_empty()
                     && content != "📰 Статья" =>
             {

@@ -670,6 +670,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Postpone the entire chat, including batches beyond the current fetch.
+    /// The zero deadline is a cancelled timer and must remain cancelled.
+    pub fn defer_deletions(&self, chat: i64, until: i64) -> Result<()> {
+        self.0.execute(
+            "UPDATE deletion_queue SET due=?2 WHERE chat=?1 AND due>0 AND due<?2",
+            params![chat, until],
+        )?;
+        Ok(())
+    }
+
     pub fn finish_deletions(&self, chat: i64, ids: &[i64], retry: Option<i64>) -> Result<()> {
         let tx = self.write()?;
         if let Some(at) = retry {

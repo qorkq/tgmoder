@@ -422,6 +422,10 @@ impl App {
                         Ok(list) => admins = Some(list),
                         Err(error) => {
                             eprintln!("Не удалось проверить персонал перед удалением: {error}");
+                            if let Some(delay) = crate::api::retry_after(&error) {
+                                self.store.defer_deletions(chat, now + delay)?;
+                                break;
+                            }
                             self.store.finish_deletions(chat, batch, Some(now + 60))?;
                             continue;
                         }
@@ -450,6 +454,10 @@ impl App {
                     && let Err(err) = self.delete_batch(chat, &remove).await
                 {
                     eprintln!("Удаление по таймеру: {err}");
+                    if let Some(delay) = crate::api::retry_after(&err) {
+                        self.store.defer_deletions(chat, now + delay)?;
+                        break;
+                    }
                     self.store.finish_deletions(chat, &remove, Some(now + 60))?;
                 }
             }
@@ -903,6 +911,46 @@ mod tests {
         assert_eq!(batches[1]["message_ids"].as_array().unwrap().len(), 100);
         assert_eq!(batches[2]["message_ids"], json!([201, 202, 203, 204]));
         assert!(batches.iter().all(|b| b["chat_id"] == GROUP));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rate_limit_defers_only_this_group_even_beyond_the_first_500_timers() -> Result<()> {
+        let (mut app, req) = fixture()?;
+        let cfg = json!({"deleteAfter":10});
+        app.store.save(GROUP, &cfg, NOW)?;
+        for id in (1..=513).rev() {
+            app.track_message(&message(GROUP, id, NOW), &cfg, NOW)?;
+        }
+        app.store.finish_deletions(GROUP, &[10], Some(0))?;
+        let base = app.api.mock.take().unwrap();
+        let first = std::cell::Cell::new(true);
+        app.api.mock = Some(Box::new(move |method, body| {
+            if method == "deleteMessages" && body["chat_id"] == GROUP && first.replace(false) {
+                return crate::api::Api::decode(
+                    method,
+                    json!({"ok":false,"error_code":429,"parameters":{"retry_after":120}}),
+                );
+            }
+            base(method, body)
+        }));
+        app.sweep_deletions(NOW + 10).await?;
+        assert!(app.store.due_deletions(NOW + 129)?.is_empty());
+        assert!(req.deleted.borrow().is_empty());
+        app.store.save(-42, &cfg, NOW + 10)?;
+        app.track_message(&message(-42, 1, NOW + 10), &cfg, NOW + 10)?;
+        app.sweep_deletions(NOW + 20).await?;
+        assert_eq!(req.deleted.borrow()[0]["chat_id"], -42);
+        app.sweep_deletions(NOW + 130).await?;
+        app.sweep_deletions(NOW + 131).await?;
+        let batches = req.deleted.borrow();
+        let sent = batches
+            .iter()
+            .filter(|b| b["chat_id"] == GROUP)
+            .flat_map(|b| b["message_ids"].as_array().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(sent.len(), 512);
+        assert!(sent.iter().all(|id| **id != 10));
         Ok(())
     }
 
