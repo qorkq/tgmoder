@@ -32,18 +32,13 @@ impl App {
                 title.chars().take(55).collect()
             };
             rows.push(vec![
-                json!({"text":format!("👥 {title}"),"callback_data":format!("s:{chat}:main")}),
+                json!({"text":title,"callback_data":format!("s:{chat}:main")}),
             ]);
         }
-        let body = match (en, rows.is_empty()) {
-            (false, false) => "⚙️ <b>Мои группы</b>\n\nВыберите группу для настройки.",
-            (false, true) => {
-                "⚙️ <b>Мои группы</b>\n\nВыберите группу кнопкой ниже. Если меня там ещё нет, добавьте меня в администраторы и отправьте /settings в группе."
-            }
-            (true, false) => "⚙️ <b>My groups</b>\n\nChoose a group to manage.",
-            (true, true) => {
-                "⚙️ <b>My groups</b>\n\nChoose a group below. If I haven’t joined it yet, add me as an administrator and send /settings in the group."
-            }
+        let body = if en {
+            "<b>Group settings</b>\n👉🏻 Choose a group to manage.\n\nIf a group is missing, send /reload in the group and try again. Alternatively, send /settings there and select “Open in private chat”."
+        } else {
+            "<b>Настройки Группы</b>\n👉🏻 Выберите группу, настройки которой вы хотите изменить.\n\nЕсли группа, в которой вы <b>являетесь администратором</b>, не отображается здесь, выполните одно из двух действий.\n • Отправьте /reload в группу и повторите попытку.\n • Отправьте /settings в группе, а затем нажмите «Открыть в личке бота»."
         };
         let mut nav = Vec::new();
         if page > 0 {

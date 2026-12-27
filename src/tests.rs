@@ -1390,7 +1390,7 @@ async fn private_settings_lists_only_groups_the_user_can_still_manage() -> Resul
     f.message(-1001, 10, 1, "/config").await?;
     f.message(10, 10, 2, "/settings").await?;
     let my_groups = f.requests("sendMessage").pop().unwrap();
-    assert_eq!(callback_for(&my_groups, "👥 Группа"), "s:-1001:main");
+    assert_eq!(callback_for(&my_groups, "Группа"), "s:-1001:main");
     assert_eq!(
         callback_for(&my_groups, "🔎 Выбрать группу"),
         "h:pick_group"
@@ -2020,7 +2020,7 @@ async fn activity_reports_do_not_expose_a_hidden_roster_and_stop_after_demotion(
         text(&f.requests("editMessageText")[0]["text"])
             .matches("tg://user")
             .count(),
-        6
+        5 // Fifteen speakers. The person requesting the report has only issued commands.
     );
     f.admin.set(false);
     f.click(10, 10, &next).await?;
@@ -2070,7 +2070,11 @@ async fn rich_rules_keep_telegram_entities_in_text_captions_and_previews() -> Re
     f.app.update(&json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":1,
         "text":value,"entities":[{"type":"bold","offset":5,"length":9},{"type":"italic","offset":16,"length":7}]}}),100).await?;
     f.message(-1001, 11, 2, "/rules").await?;
-    let sent = f.requests("sendMessage").pop().unwrap();
+    let mut messages = f.requests("sendMessage");
+    let notice = messages.pop().unwrap();
+    assert_eq!(notice["chat_id"], -1001);
+    assert!(text(&notice["text"]).contains("Отправлено в личные сообщения"));
+    let sent = messages.pop().unwrap();
     assert_eq!(sent["chat_id"], 11);
     assert_eq!(sent["text"], "👋 Test, привет!");
     assert_eq!(
@@ -3835,5 +3839,87 @@ async fn group_help_opens_the_bots_own_private_command_reference() -> Result<()>
     assert!(text(&sent[0]["text"]).contains("https://t.me/ExampleBot?start=help"));
     assert!(text(&sent[0]["text"]).contains("Объяснение команд"));
     assert_eq!(sent[1], sent[2]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn me_sends_only_personal_details_privately_and_commands_are_not_message_counts() -> Result<()>
+{
+    let f = Fixture::new()?;
+    f.app.store.save(-1001,&json!({"rules":"Только для администраторов","bannedWords":["секретное слово"],"warnLimit":5}),80)?;
+    f.message(-1001, 22, 10, "/help").await?;
+    f.message(-1001, 22, 11, "Обычное сообщение").await?;
+    f.app.update(&json!({"message":{"message_id":12,"from":{"id":22,"first_name":"Тест <&>","last_name":"Бот","username":"example"},
+        "text":"/me","chat":{"id":-1001,"title":"Группа <вторая>","type":"supergroup"}}}),105).await?;
+    let messages = f.requests("sendMessage");
+    let body = text(&messages[1]["text"]);
+    assert_eq!(messages[1]["chat_id"], 22);
+    assert!(body.contains("Ваши данные") && body.contains("Информация о группе"));
+    assert!(
+        body.contains("0/5")
+            && body.contains("Группа &lt;вторая&gt;")
+            && body.contains("Тест &lt;&amp;&gt; Бот")
+    );
+    assert!(body.contains("Сообщений:</b> 1") && body.contains("@example"));
+    assert!(!body.contains("секретное слово") && !body.contains("Только для администраторов"));
+    let notice = &messages[2];
+    assert_eq!(notice["chat_id"], -1001);
+    assert!(text(&notice["text"]).contains("https://t.me/ExampleBot"));
+    assert!(!text(&notice["text"]).contains("0/5"));
+    assert_eq!(f.app.store.member(-1001, 22)?["last"], 105);
+    assert_eq!(f.app.store.member(-1001, 22)?["count"], 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn staff_groups_clickable_names_and_keeps_private_admins_hidden() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let result = base(method, body)?;
+        Ok(if method == "getChatAdministrators" {
+            json!([
+                {"user":{"id":10,"first_name":"Владелец <чата>","username":"handle"},"status":"creator"},
+                {"user":{"id":11,"first_name":"Не показывать"},"is_anonymous":true,"status":"administrator"},
+                {"user":{"id":999,"is_bot":true,"first_name":"Бот"},"status":"administrator"}
+            ])
+        } else {
+            result
+        })
+    }));
+    f.app
+        .store
+        .observe(-1001, &json!({"id":33,"first_name":"Никита"}), 10, "seen")?;
+    f.app.store.set_role(-1001, 33, "moderator")?;
+    f.message(-1001, 42, 1, "/staff").await?;
+    let first = f.requests("sendMessage").pop().unwrap();
+    let staff = text(&first["text"]);
+    assert!(staff.starts_with("<b>ПЕРСОНАЛ ГРУППЫ</b>"));
+    assert!(staff.contains("👑 Владелец") && staff.contains("Владелец &lt;чата&gt;</a>"));
+    assert!(staff.contains("tg://user?id=33") && staff.contains("Никита"));
+    assert!(!staff.contains("Не показывать") && !staff.contains("Бот"));
+    f.app.store.save(
+        -1001,
+        &json!({"hideUsers":true,"accessStaff":"private"}),
+        100,
+    )?;
+    f.message(-1001, 42, 2, "/staff").await?;
+    let messages = f.requests("sendMessage");
+    assert_eq!(messages[1]["chat_id"], 42);
+    assert!(
+        !messages[1].to_string().contains("Никита") && !messages[1].to_string().contains("user?id")
+    );
+    assert_eq!(messages[2]["chat_id"], -1001);
+    Ok(())
+}
+
+#[tokio::test]
+async fn unconfigured_rules_use_the_reference_heading_and_no_extra_markup() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/rules").await?;
+    let rules = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(rules["text"], "Правила группы:");
+    assert_eq!(rules["entities"][0]["type"], "bold");
+    assert!(rules["reply_markup"].is_null());
     Ok(())
 }

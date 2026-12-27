@@ -474,7 +474,16 @@ impl App {
             "user".to_owned()
         } else {
             if !edited {
-                self.store.observe(id, user, now, "message")?;
+                self.store.observe(
+                    id,
+                    user,
+                    now,
+                    if name.is_empty() {
+                        "message"
+                    } else {
+                        "command"
+                    },
+                )?;
             }
             if name.is_empty() {
                 self.store.member(id, uid)?["role"]
@@ -768,16 +777,37 @@ impl Context<'_> {
                 } else {
                     None
                 };
-                crate::templates::send(
+                let mut rules =
+                    crate::rich_text::configured(self.config, "rules", self.user, self.chat);
+                if rules.body.trim().is_empty() && !self.config["attachments"]["rules"].is_object()
+                {
+                    let label = if en {
+                        "Group rules:"
+                    } else {
+                        "Правила группы:"
+                    };
+                    rules = crate::rich_text::RichText::stored(
+                        label,
+                        &json!([{"type":"bold","offset":0,"length":label.encode_utf16().count()}]),
+                    );
+                }
+                let result = crate::templates::send(
                     self.api,
                     if private { self.actor() } else { chat },
                     self.config,
                     "rules",
-                    crate::rich_text::configured(self.config, "rules", self.user, self.chat),
+                    rules,
                     "all",
                     topic,
                 )
-                .await?;
+                .await;
+                if !private {
+                    result?;
+                } else if result.is_err() {
+                    self.ask_to_start().await?;
+                } else {
+                    self.sent_privately().await?;
+                }
             }
             "link" => self.link_command(text(&cmd["args"])).await?,
             "magic" | "unmagic" => {

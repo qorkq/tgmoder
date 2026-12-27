@@ -229,7 +229,7 @@ impl Store {
 
     pub fn observe(&self, chat: i64, user: &Value, now: i64, event: &str) -> Result<Value> {
         ensure!(
-            matches!(event, "join" | "leave" | "message" | "seen"),
+            matches!(event, "join" | "leave" | "message" | "seen" | "command"),
             "Неизвестное событие"
         );
         let id = user["id"].as_i64().context("У участника нет ID")?;
@@ -239,6 +239,7 @@ impl Store {
         let username = user["username"].as_str().unwrap_or("");
         let is_bot = user["is_bot"].as_bool().unwrap_or(false);
         let sent = event == "message";
+        let talking = sent || event == "command";
         let join = event == "join";
         let leave = event == "leave";
         let tx = self.write()?;
@@ -275,15 +276,15 @@ impl Store {
                 username=CASE WHEN ?11 THEN excluded.username ELSE members.username END,
                 name=CASE WHEN ?11 THEN excluded.name ELSE members.name END,
                 is_bot=CASE WHEN ?11 THEN excluded.is_bot ELSE members.is_bot END,
-                active=CASE WHEN ?13=0 AND ?7=0 AND members.membership=-1 THEN 0 ELSE excluded.active END,
-                membership=CASE WHEN ?13!=0 THEN ?13 WHEN ?7 AND members.membership=-1 THEN 0 ELSE members.membership END,
+                active=CASE WHEN ?13=0 AND ?8=0 AND members.membership=-1 THEN 0 ELSE excluded.active END,
+                membership=CASE WHEN ?13!=0 THEN ?13 WHEN ?8>0 AND members.membership=-1 THEN 0 ELSE members.membership END,
                 messages=members.messages+excluded.messages,
                 last_sent=CASE WHEN ?12 AND members.active=0 THEN 0
                     ELSE MAX(members.last_sent,excluded.last_sent) END,
                 joined=CASE WHEN ?12 OR members.joined=0 THEN excluded.joined ELSE members.joined END,
                 changed=MAX(members.changed,excluded.changed)
             RETURNING *")?
-            .query_row(params![chat,id,username,name.trim(),is_bot,!leave,sent,if sent {now} else {0},
+            .query_row(params![chat,id,username,name.trim(),is_bot,!leave,sent,if talking {now} else {0},
                 if leave {0} else {now},now,user["first_name"].is_string(),entering,membership],decode_member)?;
         if sent && id > 0 && !is_bot {
             tx.execute(

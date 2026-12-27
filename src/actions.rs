@@ -3,7 +3,7 @@ use crate::app::Context;
 use anyhow::Result;
 use chrono::DateTime;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fmt::Write;
 
 const DAY: i64 = 86_400;
@@ -132,6 +132,8 @@ struct Target {
     status: String,
 }
 
+#[path = "directory.rs"]
+mod directory;
 #[path = "pins.rs"]
 mod pins;
 #[path = "role_commands.rs"]
@@ -304,17 +306,10 @@ impl Context<'_> {
                 payload["reply_markup"] = buttons.clone();
             }
             if self.api.call("sendMessage", payload).await.is_err() {
-                let url = format!("https://t.me/{}?start=private", text(&self.bot["username"]));
-                self.send("Не удалось отправить отчёт. Откройте личный чат со мной, нажмите «Старт» и повторите команду.",
-                    json!({"reply_markup":{"inline_keyboard":[[{"text":"Открыть бота", "url":url}]]}})).await?;
-                return Ok(());
+                return self.ask_to_start().await;
             }
         }
-        if self.message["chat"]["id"] != self.user["id"] {
-            self.action_reply("📩 Отправлено в личные сообщения.")
-                .await?;
-        }
-        Ok(())
+        self.sent_privately().await
     }
 
     async fn action_target(&self, cmd: &Value) -> Result<Option<Target>> {
@@ -490,36 +485,7 @@ impl Context<'_> {
         merge_admins(&mut people, &admins);
         people.retain(|p| flag(&p["active"]) && !flag(&p["is_bot"]));
         if name == "staff" {
-            people.retain(|p| on_staff(text(&p["role"])));
-            let mut output = "👮 Команда группы".to_owned();
-            if self.hide_identities() {
-                let mut counts = BTreeMap::new();
-                for person in &people {
-                    *counts.entry(label(text(&person["role"]))).or_insert(0) += 1;
-                }
-                for (title, count) in counts {
-                    let _ = write!(output, "\n{title} — {count}");
-                }
-            } else {
-                for p in &people {
-                    let _ = write!(
-                        output,
-                        "\n{} — {}",
-                        label(text(&p["role"])),
-                        display_name(p)
-                    );
-                }
-            }
-            if people.is_empty() {
-                output.push_str("\nВ списке команды пока никого нет.")
-            }
-            if self.config["accessStaff"] == "private" {
-                return self.private_report(&output, None).await;
-            }
-            for part in chunks(&output) {
-                self.action_reply(part).await?;
-            }
-            return Ok(());
+            return self.send_staff(&people).await;
         }
         if roles {
             let named = self.store.named_members(self.group(), self.now)?;
@@ -704,29 +670,7 @@ impl Context<'_> {
             | "unpinall" => self.pinned_command(name, args).await?,
             "listroles" => self.roster_command("list", "roles").await?,
             "reload" | "staff" | "list" => self.roster_command(name, args).await?,
-            "me" => {
-                let member = self.store.member(group, num(&self.user["id"]))?;
-                let mine = profile(self.user, self.role, &member, limit, false);
-                let rules = self.config["rules"]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Не заданы.");
-                let words = self.config["bannedWords"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let words = if words.is_empty() { "Нет." } else { &words };
-                self.private_report(
-                    &format!(
-                        "👥 {title}\n{mine}\n\n📜 Правила\n{rules}\n\n🚫 Запрещённые слова\n{words}"
-                    ),
-                    None,
-                )
-                .await?;
-            }
+            "me" => self.my_profile().await?,
             "send" => self.send_as_bot(args).await?,
             "log" => {
                 let dest = &self.config["logChat"];
@@ -867,8 +811,7 @@ impl Context<'_> {
                                 );
                                 self.send("Откройте личный чат со мной и повторите команду.",json!({"reply_markup":{"inline_keyboard":[[{"text":"Открыть бота","url":url}]]}})).await?;
                             } else if dest == self.actor() {
-                                self.action_reply("📩 Отправлено в личные сообщения.")
-                                    .await?;
+                                self.sent_privately().await?;
                             }
                         }
                     }
@@ -910,6 +853,9 @@ fn merge_admins(members: &mut Vec<Value>, admins: &[Value]) {
         member["active"] = json!(true);
         member["is_bot"] = user["is_bot"].clone();
         member["name"] = json!(display_name(user));
+        member["anonymous"] = entry["is_anonymous"].clone();
+        member["first_name"] = user["first_name"].clone();
+        member["last_name"] = user["last_name"].clone();
         member["username"] = user["username"].clone();
     }
 }
