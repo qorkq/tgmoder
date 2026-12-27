@@ -376,7 +376,17 @@ fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
             button("➖ Удалить", format!("d:{chat}:{field}")),
         ]);
         rows.push(vec![button("🔤 Список", format!("s:{chat}:{page}:list:0"))]);
-        if !second {
+        if second {
+            let mark = if config["words2Profile"] == true {
+                "✅"
+            } else {
+                "✖️"
+            };
+            rows.push(vec![button(
+                &format!("Проверять имя и @username {mark}"),
+                format!("t:{chat}:words2Profile"),
+            )]);
+        } else {
             rows.push(vec![button(
                 "2️⃣ Запрещенные слова 🆕",
                 format!("s:{chat}:words2"),

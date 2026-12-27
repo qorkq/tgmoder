@@ -334,7 +334,10 @@ fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
     {
         hit("checkInvite", "Приглашено недостаточно участников");
     }
-    if active(config, "nameFilter") || active(config, "spamName") {
+    let profile_words = config["words2Profile"] == true
+        && !items(&config["bannedWords2"]).is_empty()
+        && (active(config, "words2") || filter_action(config, "words2").1);
+    if active(config, "nameFilter") || active(config, "spamName") || profile_words {
         let name = visible(&format!(
             "{} {}",
             user["first_name"].as_str().unwrap_or(""),
@@ -342,6 +345,19 @@ fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
         ));
         if active(config, "nameFilter") && blocked_script(&name, &config["nameAlphabets"]) {
             hit("nameFilter", "Запрещённый алфавит в имени");
+        }
+        if profile_words {
+            let handle = user["username"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .trim_start_matches('@');
+            if blocked_word(&name, &config["bannedWords2"])
+                || (!handle.is_empty()
+                    && blocked_word(&visible(&format!("@{handle}")), &config["bannedWords2"]))
+            {
+                hit("words2", "Запрещённое слово в профиле");
+            }
         }
         if active(config, "spamName")
             && (blocked_word(&name, &config["bannedWords"])
@@ -1024,6 +1040,34 @@ mod tests {
         assert_eq!(evaluate(&input)["rule"], "checks");
         input["nsfw"] = json!(true);
         assert_eq!(evaluate(&input)["rule"], "porn");
+    }
+
+    #[test]
+    fn second_list_profile_check_is_opt_in_and_respects_its_own_sanction() {
+        let mut input = json!({"config":{"bannedWords":["слово"],"bannedWords2":["@casino","покупка фото"],"words2":"mute","words2Delete":false,
+          "penalties":{"words2":{"mute":120,"reason":"Проверьте имя"}}},"join":true,
+          "message":{"from":{"first_name":"Имя","username":"Casino01"},"text":"привет"}});
+        assert!(evaluate(&input).is_null());
+        input["config"]["words2Profile"] = json!(true);
+        let hit = evaluate(&input);
+        assert_eq!(hit["rule"], "words2");
+        assert_eq!(hit["action"], "mute");
+        assert_eq!(hit["seconds"], 120);
+        assert_eq!(hit["delete"], false);
+        assert_eq!(hit["reason"], "Проверьте имя");
+        input["message"]["from"] = json!({"first_name":"Поку\u{200b}пка","last_name":"ФОТО"});
+        assert_eq!(evaluate(&input)["rule"], "words2");
+        input["config"]["checkJoin"] = json!(false);
+        assert!(evaluate(&input).is_null());
+        input["join"] = json!(false);
+        input["config"]["words2"] = json!("off");
+        assert!(evaluate(&input).is_null());
+        input["config"]["words2Delete"] = json!(true);
+        assert_eq!(evaluate(&input)["action"], "delete");
+        input["message"]["sender_chat"] = json!({"id":-1111});
+        assert!(evaluate(&input).is_null());
+        input["message"] = json!({"from":{"first_name":"слово","username":"clean"}});
+        assert!(evaluate(&input).is_null());
     }
 
     #[test]

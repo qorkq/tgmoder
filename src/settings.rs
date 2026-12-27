@@ -312,6 +312,13 @@ const FIELDS: &[Field] = &[
     ),
     field(
         "words2",
+        "words2Profile",
+        "Проверять имя и @username",
+        "Check names and usernames",
+        Toggle(false),
+    ),
+    field(
+        "words2",
         "bannedWords2",
         "Второй список",
         "Second list",
