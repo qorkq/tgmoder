@@ -183,6 +183,7 @@ fn edit_page<'a>(field: &str, page: &'a str) -> &'a str {
         "mentions" | "maxMentions" => "mention_filter",
         "deleteCommands" => "delete_commands",
         "silent" if page == "warnings" => "delete_automatic",
+        "duration" | "autoWarnDuration" if page == "warnings" => "warnings_more",
         "deleteService" => "delete_service",
         "keepMessages" => "delete_auto",
         _ => page,
@@ -269,6 +270,10 @@ impl App {
     }
 
     pub(crate) async fn panel_chat(&self, group: i64, user: i64) -> Result<Value> {
+        self.panel_access(group, user).await.map(|(chat, _)| chat)
+    }
+
+    async fn panel_access(&self, group: i64, user: i64) -> Result<(Value, Value)> {
         ensure!(
             group < 0 && user > 0,
             "Настройки доступны только администраторам этой группы."
@@ -288,7 +293,7 @@ impl App {
             "Выберите группу для управления."
         );
         self.store.remember_group(group, user)?;
-        Ok(chat)
+        Ok((chat, live))
     }
 
     pub async fn private_panel(&self, user: i64, group: i64, now: i64) -> Result<()> {
@@ -602,7 +607,16 @@ impl App {
         if op == "demo" {
             return Ok("Это предпросмотр. Проверка не запущена.".into());
         }
-        let chat = self.panel_chat(group, uid).await?;
+        let (chat, live) = self.panel_access(group, uid).await?;
+        if matches!(op, "warnall" | "warnone")
+            && !key.starts_with("back.")
+            && live["status"] == "administrator"
+        {
+            ensure!(
+                live["can_restrict_members"] == true,
+                "Для снятия предупреждений нужно право ограничивать участников."
+            );
+        }
         let config = self.config(group)?;
         let state = pending(id, uid);
         if id == group
@@ -686,6 +700,7 @@ impl App {
             }
             "warnview" => return self.public_warnings(q, group, key, now).await,
             "warnall" => return self.clear_group_warnings(q, group, key, now).await,
+            "warnone" => return self.remove_selected_warning(q, group, key, now).await,
             "x" => {
                 self.store.remove(&state)?;
                 self.api

@@ -146,12 +146,32 @@ impl Store {
     }
 
     pub fn warning_list(&self, chat: i64, id: i64) -> Result<Vec<serde_json::Value>> {
-        let mut stmt = self.0.prepare(
+        self.warning_page(chat, id, 0, 100)
+    }
+
+    pub fn warning_target(&self, chat: i64, seq: i64, now: i64) -> Result<Option<i64>> {
+        use rusqlite::OptionalExtension;
+        Ok(self.0.query_row("SELECT member FROM warnings WHERE chat=?1 AND seq=?2 AND (expires=0 OR expires>?3)",
+            [chat,seq,now], |row|row.get(0)).optional()?)
+    }
+
+    pub fn warning_page(
+        &self,
+        chat: i64,
+        id: i64,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<serde_json::Value>> {
+        ensure!(
+            offset >= 0 && (1..=100).contains(&limit),
+            "Укажите страницу списка."
+        );
+        let mut stmt = self.0.prepare_cached(
             "SELECT seq,issued,expires,moderator,reason FROM warnings
-            WHERE chat=?1 AND member=?2 ORDER BY seq DESC LIMIT 100",
+            WHERE chat=?1 AND member=?2 ORDER BY seq DESC LIMIT ?3 OFFSET ?4",
         )?;
         Ok(stmt
-            .query_map([chat, id], |r| {
+            .query_map([chat, id, limit, offset], |r| {
                 Ok(serde_json::json!({
                     "seq":r.get::<_,i64>(0)?, "issued":r.get::<_,i64>(1)?,
                     "expires":r.get::<_,i64>(2)?, "moderator":r.get::<_,i64>(3)?,

@@ -820,23 +820,23 @@ const FIELDS: &[Field] = &[
     field(
         "warnings",
         "warnDuration",
-        "Срок наказания за предупреждения, сек.",
-        "Penalty duration, sec",
+        "Срок наказания за предупреждения",
+        "Penalty duration at the warning limit",
         number(0, 0, 31_536_000),
     ),
     field(
         "warnings",
         "autoWarnDuration",
-        "Срок автоматического предупреждения, сек.",
-        "Auto-warning expiry, sec",
+        "Срок автоматического предупреждения",
+        "Automatic warning expiry",
         number(0, 0, 31_536_000),
     ),
     field(
         "warnings",
         "duration",
-        "Срок наказания, сек.",
-        "Duration, sec",
-        number(3600, 60, 31_536_000),
+        "Срок автоматических наказаний",
+        "Default duration of automatic penalties",
+        number(3600, 0, 31_536_000),
     ),
     field(
         "warnings",
@@ -1220,7 +1220,7 @@ impl Field {
         let s = match self.kind {
             Toggle(_) | Choice(..) | Multi(_) => return None,
             Number {..} if self.key=="reactionDelay"=>l.pick("Сколько времени после вступления нельзя оставлять реакции? От 30 секунд до 365 дней, например 15м. Для отключения укажите 0.", "Block reactions after joining for 30 seconds to 365 days, e.g. 15m. Enter 0 to turn it off."),
-            Number {..} if matches!(self.key,"warnDuration"|"autoWarnDuration") => l.pick("Укажите срок от 30 секунд до 365 дней, например 2ч 30м. Для бессрочного действия отправьте 0.", "Send a duration between 30 seconds and 365 days, such as 2h 30m. Send 0 for no expiry."),
+            Number {..} if matches!(self.key,"warnDuration"|"autoWarnDuration"|"duration") => l.pick("Укажите срок от 30 секунд до 365 дней, например 2ч 30м. Для бессрочного действия отправьте 0.", "Send a duration between 30 seconds and 365 days, such as 2h 30m. Send 0 for no expiry."),
             Number {min,max,..} => return Some(if l.0 { format!("Enter an integer from {min} to {max}.") } else { format!("Введите целое число от {min} до {max}.") }),
             Time(_) => l.pick("Введите время в формате ЧЧ:ММ, например 22:30.", "Enter a time in HH:MM format, e.g. 22:30."),
             Chat if self.key == "requiredChannel" => l.pick("Пришлите ID канала, например -1001234567890. Для проверки подписки назначьте бота администратором канала.", "Send the channel ID, e.g. -1001234567890. Make the bot a channel administrator to check subscriptions."),
@@ -1387,6 +1387,30 @@ fn parse_bindings(text: &str, magic: bool) -> Option<Value> {
     (!result.is_empty()).then_some(Value::Object(result))
 }
 
+pub fn human_duration(mut value: i64, en: bool) -> String {
+    if value == 0 {
+        return if en {
+            "Permanent"
+        } else {
+            "Бессрочно"
+        }
+        .to_owned();
+    }
+    let mut parts = Vec::new();
+    for (unit, ru, eng) in [
+        (86400, "д", "d"),
+        (3600, "ч", "h"),
+        (60, "мин", "min"),
+        (1, "с", "s"),
+    ] {
+        if value >= unit {
+            parts.push(format!("{} {}", value / unit, if en { eng } else { ru }));
+            value %= unit
+        }
+    }
+    parts.join(" ")
+}
+
 pub fn prompt(key: &str, config: &Value) -> Option<String> {
     if let Some(prompt) = link_panels::prompt(key, config) {
         return Some(prompt);
@@ -1418,11 +1442,16 @@ pub fn prompt(key: &str, config: &Value) -> Option<String> {
         ""
     };
     let current = config.get(key).cloned().unwrap_or_else(|| f.kind.initial());
+    let displayed = if matches!(key, "warnDuration" | "autoWarnDuration" | "duration") {
+        human_duration(current.as_i64().unwrap_or_default(), l.0)
+    } else {
+        short(&display(&current, l), 1500)
+    };
     Some(format!(
         "{}\n\n{hint}{clear}\n\n{} — {}\n\n{}",
         l.pick(f.ru, f.en),
         l.pick("Сейчас", "Current value"),
-        short(&display(&current, l), 1500),
+        displayed,
         l.pick("/cancel для отмены.", "/cancel to go back.")
     ))
 }
@@ -1517,7 +1546,10 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
             json!(n.parse::<i64>().unwrap())
         }
         (Some(raw), None, Number { .. })
-            if matches!(id, "warnDuration" | "autoWarnDuration" | "reactionDelay") =>
+            if matches!(
+                id,
+                "warnDuration" | "autoWarnDuration" | "duration" | "reactionDelay"
+            ) =>
         {
             json!(
                 crate::commands::duration_seconds(raw)
@@ -1560,11 +1592,6 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         }
         _ => return Err(BAD.into()),
     };
-    if matches!(id, "warnDuration" | "autoWarnDuration")
-        && next.as_i64().is_some_and(|v| (1..30).contains(&v))
-    {
-        return Err("Укажите 0 для бессрочного действия или срок от 30 секунд до 365 дней.".into());
-    }
     let mut result = config.as_object().cloned().ok_or(BAD)?;
     result.insert(id.into(), next.clone());
     if matches!(id, "manualNoticeAfter" | "autoNoticeAfter") {

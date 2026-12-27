@@ -58,29 +58,7 @@ pub(crate) fn denied(cfg: &Value) -> Vec<&'static str> {
         .collect()
 }
 
-pub(crate) fn duration(mut value: i64, en: bool) -> String {
-    if value == 0 {
-        return if en {
-            "Permanent"
-        } else {
-            "Бессрочно"
-        }
-        .to_owned();
-    }
-    let mut parts = Vec::new();
-    for (unit, ru, eng) in [
-        (86400, "д", "d"),
-        (3600, "ч", "h"),
-        (60, "мин", "min"),
-        (1, "с", "s"),
-    ] {
-        if value >= unit {
-            parts.push(format!("{} {}", value / unit, if en { eng } else { ru }));
-            value %= unit
-        }
-    }
-    parts.join(" ")
-}
+pub(crate) use tgmoderator::settings::human_duration as duration;
 
 fn title(cfg: &Value, part: &str) -> String {
     let en = cfg["lang"] == "en";
