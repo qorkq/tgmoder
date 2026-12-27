@@ -946,6 +946,27 @@ const FIELDS: &[Field] = &[
         Toggle(false),
     ),
     field(
+        "delete_edited",
+        "deleteLateEdits",
+        "Поздние правки",
+        "Late edits",
+        Toggle(false),
+    ),
+    field(
+        "delete_edited",
+        "editHints",
+        "Подсказки к правкам",
+        "Editing tips",
+        Toggle(false),
+    ),
+    field(
+        "delete_edited",
+        "editDelay",
+        "Срок исправления, сек.",
+        "Editing window, seconds",
+        number(60, 1, 172800),
+    ),
+    field(
         "delete_service",
         "deleteJoins",
         "Вход в группу",
@@ -1479,6 +1500,9 @@ pub fn prompt(key: &str, config: &Value) -> Option<String> {
     }
     let f = find(key)?;
     let l = Lang(config["lang"] == "en");
+    if key == "editDelay" {
+        return Some(l.pick("Сколько времени дать на правку? Введите от 1 секунды до 48 часов, например 45с или 10м. Отмена — /cancel.", "How long can members edit a post? Send 1 second to 48 hours, e.g. 45s or 10m. Cancel with /cancel.").into());
+    }
     if REPLY_TIMERS.contains(&key) {
         return Some(l.pick("Через какое время удалить ответ бота? Укажите от 1 секунды до 48 часов, например 10, 5м или 2ч. Введите 0, чтобы оставлять ответы в чате. Для отмены — /cancel.","When should the bot delete the notice? Choose between 1 second and 48 hours, e.g. 10, 5m or 2h. Send 0 to keep notices or /cancel to go back.").into());
     }
@@ -1514,6 +1538,15 @@ fn removes_flood(config: &Value) -> bool {
 }
 
 pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    if let Some(mode) = key.strip_prefix("editMode.") {
+        if value.is_some() || !matches!(mode, "off" | "late" | "all") {
+            return Err("Выберите режим проверки правок заново.".into());
+        }
+        let mut next = config.clone();
+        next["deleteEdited"] = json!(mode == "all");
+        next["deleteLateEdits"] = json!(mode == "late");
+        return Ok((next, "delete_edited".into()));
+    }
     if key == "timezone"
         && let Some(s) = value
     {
@@ -1607,6 +1640,16 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
                 .ok_or("Укажите время от 1 секунды до 48 часов, например 45, 5м или 1ч. Для отключения введите 0.")?;
             json!(seconds)
         }
+        (None, Some(n), Number { .. })
+            if id == "editDelay" && matches!(n, "60" | "300" | "900" | "3600") =>
+        {
+            json!(n.parse::<i64>().unwrap())
+        }
+        (Some(raw), None, Number { .. }) if id == "editDelay" => json!(
+            crate::commands::timer_seconds(raw)
+                .filter(|n| (1..=172800).contains(n))
+                .ok_or("Укажите время от 1 секунды до 48 часов.")?
+        ),
         (None, Some(n), Number { .. })
             if id == "warnLimit" && matches!(n, "2" | "3" | "4" | "5" | "6") =>
         {

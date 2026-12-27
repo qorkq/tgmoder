@@ -442,8 +442,6 @@ impl Context<'_> {
                 == "presentation";
         let hit = if quiet && !presentation {
             json!({"delete":true,"action":"delete","rule":"silence","reason":"Полная тишина"})
-        } else if edited && self.config["deleteEdited"] == true {
-            json!({"delete":true,"action":"delete","reason":"Редактирование сообщения"})
         } else {
             self.decision(Check::Message, edited, count, duplicate, discussion)
                 .await?

@@ -7,6 +7,8 @@ use tgmoderator::settings::TIMER_KINDS;
 
 #[path = "command_cleanup.rs"]
 pub(crate) mod command_cleanup;
+#[path = "edit_policy.rs"]
+mod edit_policy;
 #[path = "notice_timers.rs"]
 mod notice_timers;
 #[path = "range_cleanup.rs"]
@@ -93,15 +95,7 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             ],
         ),
         "delete_commands" => command_cleanup::panel(chat, config),
-        "delete_edited" => simple(
-            tr(
-                en,
-                "✍️ <b>Проверка редактирования</b>\n\nУдалять сообщения обычных участников после любого изменения текста или подписи.",
-                "✍️ <b>Edited messages</b>\n\nDelete regular members’ messages after any edit to the text or caption.",
-            ),
-            tr(en, "🗑 Удалять после изменения", "🗑 Delete after editing"),
-            "deleteEdited",
-        ),
+        "delete_edited" => edit_policy::panel(chat, config),
         "delete_service" => screen(
             tr(
                 en,

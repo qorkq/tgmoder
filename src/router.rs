@@ -611,6 +611,9 @@ impl App {
             if !edited && !by_channel {
                 self.repeat_message(id, &config, now)?;
                 checked.notify_mentions().await;
+                if let Err(e) = ctx.editing_tip().await {
+                    eprintln!("Не удалось проверить подсказку к правке: {e}");
+                }
             }
             if !edited
                 && !by_channel

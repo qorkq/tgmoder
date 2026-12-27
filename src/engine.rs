@@ -224,6 +224,21 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
     };
 
     let media = || std::iter::once(msg).chain(items(&msg["article_media"]));
+    let late_edit = input["edited"] == true
+        && config["deleteLateEdits"] == true
+        && msg["date"]
+            .as_i64()
+            .zip(msg["edit_date"].as_i64())
+            .is_some_and(|(sent, edited)| {
+                sent > 0
+                    && edited.saturating_sub(sent)
+                        >= config["editDelay"].as_i64().unwrap_or(60).clamp(1, 172800)
+            });
+    if input["edited"] == true && config["deleteEdited"] == true {
+        hit("edited", "Изменение сообщения");
+    } else if late_edit && media().any(night_media) {
+        hit("edited", "Поздняя правка сообщения с вложением");
+    }
     if media().any(|m| blocked_attachment(m, config)) {
         hit("blockedMedia", "Заблокированный стикер, набор или GIF");
     }
@@ -329,8 +344,12 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
         .any(|r| active(r))
         || config["linksDelete"] == true
         || config["telegramDelete"] == true
+        || late_edit
     {
         let flags = crate::link_policy::scan(input, msg);
+        if late_edit && (flags.external || flags.telegram_url) {
+            hit("edited", "Поздняя правка сообщения со ссылкой");
+        }
         if flags.telegram {
             hit("telegram", "Ссылка Telegram");
         }
@@ -655,7 +674,7 @@ pub fn evaluate(input: &Value) -> Value {
             }
             "flood" => config[rule].as_str().unwrap_or("delete"),
             "night" if config["night"] == "media" => "delete",
-            "topics" | "discussionOnly" | "blockedMedia" => "delete",
+            "topics" | "discussionOnly" | "blockedMedia" | "edited" => "delete",
             _ => config[rule].as_str().unwrap_or("off"),
         };
         let delete = action != "off"

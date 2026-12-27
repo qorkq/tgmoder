@@ -83,6 +83,7 @@ impl Context<'_> {
         if exempt(&state, "checks") {
             for rule in [
                 "deleteEdited",
+                "deleteLateEdits",
                 "discussionOnly",
                 "lengthDelete",
                 "wordsDelete",

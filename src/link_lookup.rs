@@ -62,7 +62,8 @@ impl Context<'_> {
             !matches!(text(&cfg["telegram"]), "" | "off") || cfg["telegramDelete"] == true;
         let all = cfg["linksAll"] == true
             && (!matches!(text(&cfg["links"]), "" | "off") || cfg["linksDelete"] == true);
-        if !telegram && !all {
+        let late = input["edited"] == true && cfg["deleteLateEdits"] == true;
+        if !telegram && !all && !late {
             return Ok(());
         }
         input["group"] = self.chat.clone();

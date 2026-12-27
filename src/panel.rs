@@ -816,7 +816,9 @@ impl App {
                     )
                     .await?;
                 }
-                if crate::cleanup::command_cleanup::handles(key) && !key.ends_with(".off") {
+                if matches!(key, "editMode.late" | "editMode.all")
+                    || (crate::cleanup::command_cleanup::handles(key) && !key.ends_with(".off"))
+                {
                     self.cleanup_rights(group, uid).await?;
                 }
                 if key == "checkInvite.gate" {

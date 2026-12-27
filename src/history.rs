@@ -13,6 +13,25 @@ pub struct DeletionTimer {
 }
 
 impl Store {
+    /// Only message IDs, timestamps and existing duplicate fingerprints are
+    /// consulted. No transcript is retained for editing tips.
+    pub fn recent_text(
+        &self,
+        chat: i64,
+        user: i64,
+        mid: i64,
+        sent: i64,
+        topic: i64,
+        reply: Option<i64>,
+    ) -> Result<bool> {
+        Ok(self.0.prepare_cached("SELECT EXISTS (
+            SELECT 1 FROM messages m JOIN deletion_queue d ON d.chat=m.chat AND d.message_id=m.message_id
+            WHERE m.chat=?1 AND m.sender=?2 AND m.message_id<?3 AND m.body_key IS NOT NULL
+            AND m.at BETWEEN ?4-120 AND ?4 AND d.topic=?5
+            AND (?6 IS NULL OR m.message_id=?6))")?
+            .query_row(params![chat,user,mid,sent,topic,reply],|r|r.get(0))?)
+    }
+
     pub fn track_notice(
         &self,
         chat: i64,
