@@ -12,8 +12,11 @@ use tgmoderator::{
     settings,
 };
 
+#[path = "personal_index.rs"]
+mod personal_index;
 #[path = "response_action.rs"]
 mod response_action;
+pub(crate) use personal_index::index as command_index;
 
 const STALE: &str = "Откройте список персональных команд заново.";
 
@@ -118,18 +121,10 @@ impl Context<'_> {
 
     pub(crate) async fn respond(&self, id: &str, name: &str) -> Result<()> {
         let plan = bindings::chain(self.config, id, name).map_err(anyhow::Error::msg)?;
-        let restricted = plan
-            .iter()
-            .any(|(kind, key)| self.config["responseOptions"][*kind][*key]["staff"] == true);
-        let admin_only = plan.iter().any(|(kind, key)| {
-            *kind == "custom"
-                && self.config["adminOnly"]
-                    .as_array()
-                    .is_some_and(|list| list.iter().any(|n| n == *key))
-        });
-        if (admin_only || restricted)
+        let access = personal_index::access(self.config, &plan);
+        if access != personal_index::Access::All
             && !admin(self.role)
-            && (admin_only || self.role != "moderator")
+            && (access == personal_index::Access::Admin || self.role != "moderator")
         {
             // Plain messages may arrive before the first live administrator lookup.
             let live = self
@@ -251,9 +246,11 @@ impl App {
         }
         let chat = self.panel_chat(ctx.group(), ctx.actor()).await?;
         let cfg = self.config(ctx.group())?;
-        if matches!(name, "commands" | "antiflood") || args.is_empty() {
+        if name == "commands" {
+            return ctx.personal_index(&cfg).await;
+        }
+        if name == "antiflood" || args.is_empty() {
             let page = match name {
-                "commands" => "bind_custom_list_0",
                 "antiflood" => "flood",
                 "alias" | "unalias" => "bind_aliases",
                 "personal" | "unpersonal" => "bind_custom",

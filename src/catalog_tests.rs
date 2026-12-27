@@ -1,0 +1,97 @@
+use super::*;
+
+const G: i64 = -1001;
+
+#[tokio::test]
+async fn command_index_includes_both_types_and_aliases_without_exposing_their_responses()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let cfg = json!({"custom":{"a":"важная информация","b":"Только персоналу"},"replies":{"где <адрес>?":"Секретный адрес"},"aliases":{"test":"a"},
+        "responseOptions":{"custom":{"a":{"then":"b"},"b":{"staff":true,"private":true}},"replies":{"где <адрес>?":{"private":true}}}});
+    f.app.store.save(G, &cfg, 100)?;
+    f.app.update(&json!({"message":{"chat":chat_info(G),"from":{"id":10},"message_id":1,"text":"/commands",
+        "is_topic_message":true,"message_thread_id":17}}),100).await?;
+    let private = f.events_in("sendMessage", 10).pop().unwrap();
+    let body = text(&private["text"]);
+    assert!(
+        body.contains("👷🏻 👥 → 👤 <code>/a</code>") && body.contains("👷🏻 👤 <code>/b</code>"),
+        "{body}"
+    );
+    assert!(body.contains("👱🏻 👤 <code>где &lt;адрес&gt;?</code>"));
+    assert!(body.contains("👣 <code>/test</code> → <code>/a</code>"));
+    assert!(!body.contains("Секретный") && !body.contains("информация"));
+    assert_eq!(private["protect_content"], true);
+    assert!(private["message_thread_id"].is_null());
+    let public = f.events_in("sendMessage", G);
+    assert_eq!(public.len(), 1);
+    assert_eq!(public[0]["text"], "<i>Отправлено в личные сообщения.</i>");
+    assert_eq!(public[0]["message_thread_id"], 17);
+    let edit = callback_for(&private, "⚙️ /a");
+    f.click(10, 10, &edit).await?;
+    assert!(text(&f.events_in("editMessageText", 10)[0]["text"]).contains("/a"));
+    f.message(G, 10, 2, "/unpersonal a").await?;
+    f.click(10, 10, &edit).await?;
+    assert_eq!(f.events_in("editMessageText", 10).len(), 1);
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn command_index_paginates_in_private_and_stops_when_the_administrator_loses_access()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let mut cfg = json!({"custom":{},"adminOnly":["cmd0"]});
+    for n in 0..9 {
+        cfg["custom"][format!("cmd{n}")] = json!("body");
+    }
+    f.app.store.save(G, &cfg, 100)?;
+    f.message(G, 10, 1, "/commands").await?;
+    let private = f.events_in("sendMessage", 10).pop().unwrap();
+    assert!(text(&private["text"]).contains("👮🏼 👥 <code>/cmd0</code>"));
+    let next = callback_for(&private, "➡️");
+    f.click(G, 10, &next).await?;
+    f.click(11, 11, &next).await?;
+    assert!(f.requests("editMessageText").is_empty());
+    f.click(10, 10, &next).await?;
+    let second = f.events_in("editMessageText", 10).pop().unwrap();
+    assert!(text(&second["text"]).contains("/cmd8"));
+    f.admin.set(false);
+    f.click(10, 10, &callback_for(&second, "⬅️")).await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_index_has_no_paid_restrictions_and_blocked_private_delivery_posts_only_a_start_link()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    f.message(G, 10, 1, "/commands").await?;
+    let dm = f.events_in("sendMessage", 10).pop().unwrap();
+    let body = text(&dm["text"]);
+    assert!(
+        body.starts_with("<b>Список личных команд</b>")
+            && body.contains("<b>Список личных ответов</b>")
+    );
+    assert!(!body.contains("PRO") && dm["reply_markup"].is_null());
+    f.app
+        .store
+        .save(G, &json!({"custom":{"internal":"текст"}}), 100)?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        if method == "sendMessage" && body["chat_id"] == 10 {
+            return Api::decode(method, json!({"ok":false,"error_code":403}));
+        }
+        base(method, body)
+    }));
+    f.message(G, 10, 2, "/commands").await?;
+    let notice = f.events_in("sendMessage", G).pop().unwrap();
+    assert!(!notice.to_string().contains("internal"));
+    assert_eq!(
+        notice["reply_markup"]["inline_keyboard"][0][0]["url"],
+        "https://t.me/ExampleBot?start=private"
+    );
+    Ok(())
+}

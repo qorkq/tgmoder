@@ -593,6 +593,20 @@ impl App {
                 self.store.remove(&state)?;
                 return self.start_trial(&chat, user, &config, key, now, None).await;
             }
+            "catalog" => {
+                ensure!(
+                    id == uid && m["chat"]["type"] == "private",
+                    "Откройте /commands в группе."
+                );
+                let page = key
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|v| *v < 100)
+                    .ok_or_else(|| anyhow::anyhow!("Откройте /commands в группе."))?;
+                self.edit(m, crate::personal::command_index(group, &config, page))
+                    .await?;
+                return Ok(String::new());
+            }
             "sub" => return self.subscription_action(q, &chat, key, now).await,
             "audit" => return self.audit_callback(q, &chat, key, now).await,
             "mode" => return self.mode_callback(q, &chat, key, now).await,
