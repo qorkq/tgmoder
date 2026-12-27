@@ -62,6 +62,12 @@ pub fn restriction_key(group: i64, uid: i64) -> String {
     format!("sanction:{group}:{uid}")
 }
 
+enum Condition<'a> {
+    Any,
+    Undo(&'a Value),
+    Captcha(&'a Value),
+}
+
 pub struct Notice {
     pub body: String,
     pub target: i64,
@@ -93,7 +99,17 @@ impl Context<'_> {
         let mut state = json!({"action":action,"until":until,"group":self.group(),"id":id,"stamp":format!("{:032x}",rand::random::<u128>())});
         match action {
             "mute" => {
-                let plan = crate::mute::plan(live, &current, until);
+                // A temporary captcha lock is never a user preference. This
+                // also covers a moderator muting a user during the challenge.
+                let pending = self
+                    .store
+                    .get(&format!("captcha:{}:{id}", self.group()), 0)?;
+                let prior = if crate::admission::owns_challenge(live, &pending, self.group(), id) {
+                    &Value::Null
+                } else {
+                    live
+                };
+                let plan = crate::mute::plan(prior, &current, until);
                 state["previous"] = plan["previous"].clone();
                 state["telegramUntil"] = plan["telegramUntil"].clone();
                 body["permissions"] = permissions(false);
@@ -156,13 +172,45 @@ impl Context<'_> {
         reason: &str,
         expected: Option<&Value>,
     ) -> Result<Notice> {
+        let condition = expected.map_or(Condition::Any, Condition::Undo);
+        self.apply_punishment(id, action, seconds, reason, condition)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Права участника уже изменились."))
+    }
+
+    pub(crate) async fn punish_challenge(
+        &self,
+        state: &Value,
+        action: &str,
+        seconds: i64,
+    ) -> Result<bool> {
+        Ok(self
+            .apply_punishment(
+                self.actor(),
+                action,
+                seconds,
+                "Не пройдена капча",
+                Condition::Captcha(state),
+            )
+            .await?
+            .is_some())
+    }
+
+    async fn apply_punishment(
+        &self,
+        id: i64,
+        action: &str,
+        seconds: i64,
+        reason: &str,
+        condition: Condition<'_>,
+    ) -> Result<Option<Notice>> {
         let chat = self.group();
         ensure!(id > 0 && self.bot["id"] != id, "Недопустимый получатель.");
         let live = self
             .api
             .call("getChatMember", json!({"chat_id":chat,"user_id":id}))
             .await?;
-        if let Some(ticket) = expected {
+        if let Condition::Undo(ticket) = condition {
             ensure!(
                 self.store.get(&restriction_key(chat, id), self.now)? == *ticket
                     && crate::mute::matches_live(&live, ticket)
@@ -174,6 +222,13 @@ impl Context<'_> {
             );
         }
         let local = self.store.member(chat, id)?;
+        if let Condition::Captcha(state) = condition
+            && (!crate::admission::owns_challenge(&live, state, chat, id)
+                || self.store.get(&format!("captcha:{chat}:{id}"), 0)? != *state
+                || !matches!(text(&local["role"]), "" | "user" | "free"))
+        {
+            return Ok(None);
+        }
         ensure!(
             live["user"]["id"] == id
                 && !matches!(text(&live["status"]), "creator" | "administrator")
@@ -269,11 +324,11 @@ impl Context<'_> {
             name(&live["user"])
         ))
         .await;
-        Ok(Notice {
+        Ok(Some(Notice {
             body,
             target: id,
             state,
-        })
+        }))
     }
 }
 

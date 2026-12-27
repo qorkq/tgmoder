@@ -67,13 +67,16 @@ impl App {
             let config = self.config(num(&chat["id"]))?;
             let ctx = self.context(chat, &challenge["user"], &Value::Null, &config, "user", now);
             match ctx.expire(&challenge).await {
-                Ok(()) => self.store.remove(&key)?,
+                Ok(()) => {
+                    self.store.remove_state(&key, &challenge)?;
+                }
                 Err(e) => {
                     eprintln!("Не удалось завершить проверку: {e}");
                     if now - num(&challenge["expires"]) >= 240 {
-                        self.store.remove(&key)?
+                        self.store.remove_state(&key, &challenge)?;
                     } else {
-                        self.store.put(&key, &challenge, now + 15)?;
+                        self.store
+                            .replace_state(&key, &challenge, &challenge, now + 15)?;
                     }
                 }
             }

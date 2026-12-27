@@ -67,7 +67,8 @@ fn session_for(app: &App, token: &str, uid: i64, now: i64) -> Result<Value> {
         .store
         .get(&challenge_key(num(&link["group"]), uid), now)?;
     ensure!(
-        state["web"]["id"] == token
+        !state["answering"].is_boolean()
+            && state["web"]["id"] == token
             && state["chat"]["id"] == link["group"]
             && state["user"]["id"] == uid
             && num(&state["expires"]) > now,
@@ -259,7 +260,11 @@ impl Context<'_> {
             "expires":expires,"mode":mode,"correct":correct,
             "web":{"id":session,"created":self.now,"rules":rules,"question":question,"choices":choices,"image":image}});
         self.store.put(&key, &state, expires)?;
-        register(self, &state)?;
+        if let Err(e) = register(self, &state) {
+            self.store.remove_state(&key, &state)?;
+            self.answer_join_query(query, "queue").await?;
+            return Err(e);
+        }
         let sent = tokio::time::timeout(
             Duration::from_secs(6),
             self.api.call(
@@ -271,7 +276,7 @@ impl Context<'_> {
         )
         .await;
         if !matches!(sent, Ok(Ok(_))) {
-            self.store.remove(&key)?;
+            self.store.remove_state(&key, &state)?;
             forget(self, &state)?;
             self.answer_join_query(query, "queue").await?;
             return Ok(true);

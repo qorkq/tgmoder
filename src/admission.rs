@@ -98,6 +98,18 @@ fn own_restriction(member: &Value, until: i64, presentation: bool) -> bool {
         && member["until_date"] == until
 }
 
+pub(crate) fn owns_challenge(live: &Value, state: &Value, group: i64, user: i64) -> bool {
+    state["request"] == false
+        && live["user"]["id"] == user
+        && state["chat"]["id"] == group
+        && state["user"]["id"] == user
+        && own_restriction(
+            live,
+            state["until"].as_i64().unwrap_or_default(),
+            state["mode"] == "presentation",
+        )
+}
+
 impl Context<'_> {
     fn admission_key(&self, name: &str) -> String {
         format!("{name}:{}:{}", id(self.chat), id(self.user))
@@ -248,7 +260,8 @@ impl Context<'_> {
             self.now + 60,
         )?;
         let verified_key = self.admission_key("verified");
-        let verified = self.store.get(&verified_key, self.now)? == true;
+        let confirmation = self.store.get(&verified_key, self.now)?;
+        let verified = confirmation == true || confirmation["nonce"].is_string();
         self.store.remove(&verified_key)?;
         let inviter_id = id(inviter);
         let invited = inviter_id > 0
@@ -437,7 +450,7 @@ impl Context<'_> {
         math: bool,
         request: bool,
         manual: bool,
-        after_rules: Option<i64>,
+        previous: Option<&Value>,
     ) -> Result<()> {
         let chat = id(self.chat);
         let uid = id(self.user);
@@ -445,6 +458,7 @@ impl Context<'_> {
         if !request && self.admission_member(uid).await?["status"] != "member" {
             return Ok(());
         }
+        let after_rules = previous.and_then(|s| s["expires"].as_i64());
         let guard = request && self.config["botGuard"] == true;
         let rules_first = guard && self.config["guardRules"] == true && after_rules.is_none();
         let mode = if rules_first {
@@ -562,12 +576,22 @@ impl Context<'_> {
             "seconds":self.config["captchaDuration"].as_i64().or_else(||self.config["duration"].as_i64()).unwrap_or(3600)
         });
         let key = self.admission_key("captcha");
-        if let Err(e) = self.store.put(&key, &state, deadline) {
+        let saved = match previous {
+            Some(prev) => self.store.replace_state(&key, prev, &state, deadline),
+            None => self.store.put(&key, &state, deadline).map(|_| true),
+        };
+        if !matches!(saved, Ok(true)) {
             self.remove_prompt(&state).await;
-            return Err(e);
+            saved?;
+            anyhow::bail!("Проверка уже завершилась или была заменена.");
         }
         if let Err(e) = crate::web::session::register(self, &state) {
-            self.cancel_challenge().await?;
+            if let Some(old) = previous {
+                self.store.replace_state(&key, &state, old, deadline)?;
+            } else {
+                self.store.remove_state(&key, &state)?;
+            }
+            self.remove_prompt(&state).await;
             return Err(e);
         }
         if !request {
@@ -583,7 +607,8 @@ impl Context<'_> {
                 )
                 .await;
             if let Err(e) = result {
-                self.cancel_challenge().await?;
+                self.store.remove_state(&key, &state)?;
+                self.remove_prompt(&state).await;
                 return Err(e);
             }
         }
@@ -624,33 +649,26 @@ impl Context<'_> {
         } else {
             // If another moderator changed the restriction or approved a
             // different user state in the meantime, that decision takes priority.
-            let live = self.admission_member(self.actor()).await?;
-            if own_restriction(
-                &live,
-                challenge["until"].as_i64().unwrap_or(0),
-                challenge["mode"] == "presentation",
-            ) {
-                let action = label(challenge, "action", "kick");
-                let seconds = if action == "kick" {
-                    0
-                } else {
-                    challenge["seconds"].as_i64().unwrap_or(3600)
-                };
-                self.punish(self.actor(), action, seconds, "Не пройдена капча")
-                    .await?;
-                if challenge["deleteService"] == true {
-                    let key = self.admission_key("joinmsg");
-                    if let Some(mid) = self.store.get(&key, self.now)?.as_i64().filter(|m| *m > 0) {
-                        let _ = self
-                            .api
-                            .call(
-                                "deleteMessage",
-                                json!({"chat_id":self.group(),"message_id":mid}),
-                            )
-                            .await;
-                    }
-                    self.store.remove(&key)?;
+            let action = label(challenge, "action", "kick");
+            let seconds = if action == "kick" {
+                0
+            } else {
+                challenge["seconds"].as_i64().unwrap_or(3600)
+            };
+            if self.punish_challenge(challenge, action, seconds).await?
+                && challenge["deleteService"] == true
+            {
+                let key = self.admission_key("joinmsg");
+                if let Some(mid) = self.store.get(&key, self.now)?.as_i64().filter(|m| *m > 0) {
+                    let _ = self
+                        .api
+                        .call(
+                            "deleteMessage",
+                            json!({"chat_id":self.group(),"message_id":mid}),
+                        )
+                        .await;
                 }
+                self.store.remove(&key)?;
             }
         }
         Ok(())
@@ -659,14 +677,22 @@ impl Context<'_> {
     pub async fn expire(&self, challenge: &Value) -> Result<()> {
         let saved = self.store.get(&self.admission_key("captcha"), 0)?;
         if !challenge["nonce"].is_string()
-            || saved["nonce"] != challenge["nonce"]
+            || saved != *challenge
             || challenge["expires"]
                 .as_i64()
                 .is_none_or(|expires| expires > self.now)
         {
             return Ok(());
         }
-        self.challenge_failure(challenge).await?;
+        // The process may have restarted while submitting a correct answer.
+        // An unknown delivery outcome must never become an automatic penalty.
+        if challenge["answering"] == true {
+            if let Some(q) = challenge["query"].as_str() {
+                let _ = self.answer_join_query(q, "queue").await;
+            }
+        } else {
+            self.challenge_failure(challenge).await?;
+        }
         self.remove_prompt(challenge).await;
         Ok(())
     }
@@ -714,19 +740,32 @@ impl Context<'_> {
 
     pub(crate) async fn finish_challenge(&self, state: &Value, correct: bool) -> Result<String> {
         let key = self.admission_key("captcha");
-        if self.store.get(&key, self.now)? != *state
-            || state["expires"].as_i64().is_none_or(|t| t <= self.now)
+        let until = state["expires"].as_i64().unwrap_or_default();
+        let mut claimed = state.clone();
+        if until <= self.now || state["answering"].is_boolean() || !state["nonce"].is_string() {
+            return Ok("Это чужая или устаревшая проверка.".into());
+        }
+        claimed["answering"] = json!(correct);
+        if !self
+            .store
+            .replace_state(&key, state, &claimed, until.max(self.now + 90))?
         {
             return Ok("Это чужая или устаревшая проверка.".into());
         }
-        // Consume the keyboard before any await. The local process serializes
-        // updates and deadlines. On a transient API failure the same user may retry.
-        self.store.remove(&key)?;
-        let outcome = self.complete_challenge(state, correct).await;
+        let outcome = self.complete_challenge(&claimed, correct).await;
         if outcome.is_err() {
-            self.store
-                .put(&key, state, state["expires"].as_i64().unwrap_or(self.now))?;
+            if correct {
+                self.store.replace_state(&key, &claimed, state, until)?;
+            } else {
+                // Refusing a challenge is final even when the network is down.
+                // Keep the rejection pending and let the expiry job retry it.
+                let mut failed = claimed.clone();
+                failed["expires"] = json!(self.now);
+                self.store
+                    .replace_state(&key, &claimed, &failed, self.now + 5)?;
+            }
         } else {
+            self.store.remove_state(&key, &claimed)?;
             self.remove_prompt(state).await;
         }
         outcome
@@ -757,7 +796,7 @@ impl Context<'_> {
                     true,
                     true,
                     state["manual"] == true,
-                    state["expires"].as_i64(),
+                    Some(state),
                 )
                 .await?;
                 return Ok("Правила приняты. Осталось пройти капчу.".into());
@@ -772,16 +811,17 @@ impl Context<'_> {
                 return Ok("Заявка отклонена по правилам группы.".into());
             }
             let key = self.admission_key("verified");
-            self.store.put(
-                &key,
-                &Value::Bool(true),
-                self.now + if manual { 86400 } else { 300 },
-            )?;
+            let proof = json!({"nonce":state["nonce"]});
+            if self.store.get(&self.admission_key("captcha"), 0)? != *state {
+                return Ok("Проверка уже завершилась или была заменена.".into());
+            }
+            self.store
+                .put(&key, &proof, self.now + if manual { 86400 } else { 300 })?;
             if manual {
                 if let Some(query) = state["query"].as_str()
                     && let Err(e) = self.answer_join_query(query, "queue").await
                 {
-                    self.store.remove(&key)?;
+                    self.store.remove_state(&key, &proof)?;
                     return Err(e);
                 }
                 self.log(&format!(
@@ -804,15 +844,20 @@ impl Context<'_> {
                     eprintln!("Не удалось отправить приветствие в личный чат: {e}");
                 }
             }
+            if self.store.get(&self.admission_key("captcha"), 0)? != *state {
+                self.store.remove_state(&key, &proof)?;
+                return Ok("Проверка уже завершилась или была заменена.".into());
+            }
             if let Err(e) = self.resolve_challenge(state, true).await {
-                self.store.remove(&key)?;
+                self.store.remove_state(&key, &proof)?;
                 return Err(e);
             }
             Ok("Заявка одобрена! Добро пожаловать!".into())
         } else {
             let live = self.admission_member(self.actor()).await?;
-            let until = state["until"].as_i64().unwrap_or(0);
-            if !own_restriction(&live, until, state["mode"] == "presentation") {
+            if self.store.get(&self.admission_key("captcha"), 0)? != *state
+                || !owns_challenge(&live, state, self.group(), self.actor())
+            {
                 return Ok("Права уже изменены администратором.".into());
             }
             self.api.call("restrictChatMember",json!({
@@ -1189,6 +1234,35 @@ mod tests {
         let before = count(&calls, "restrictChatMember");
         reply.captcha_answer(&new_data).await?;
         assert_eq!(count(&calls, "restrictChatMember"), before);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_challenge_never_restores_the_captcha_after_unmute() -> Result<()> {
+        let (app, calls) = mock_app()?;
+        let chat = json!({"id":-1001});
+        let user = json!({"id":42});
+        let cfg = json!({"captcha":true, "captchaTime":30, "checkJoin":false,
+          "captchaAction":"mute", "captchaDuration":300});
+        let ctx = app.context(&chat, &user, &Value::Null, &cfg, "user", 100);
+        ctx.joined(&user).await?;
+        let old = app.store.get(KEY, 100)?;
+        ctx.finish_challenge(&old, false).await?;
+        let ban = app.store.get("sanction:-1001:42", 100)?;
+        assert_eq!(ban["action"], "mute");
+        assert!(ban["previous"].is_null());
+        assert_eq!(count(&calls, "restrictChatMember"), 2);
+        ctx.finish_challenge(&old, false).await?;
+        assert_eq!(count(&calls, "restrictChatMember"), 2);
+        ctx.punish(42, "unmute", 0, "").await?;
+        let calls = calls.borrow();
+        let (_, unlock) = calls
+            .iter()
+            .rev()
+            .find(|(method, _)| method == "restrictChatMember")
+            .unwrap();
+        assert_eq!(unlock["permissions"], permissions(true));
+        assert!(unlock["until_date"].is_null());
         Ok(())
     }
 

@@ -75,7 +75,13 @@ impl Web {
             .await
             .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?;
-        result.map_err(|_| inactive())
+        result.map_err(|error| {
+            let temporary = error.downcast_ref::<reqwest::Error>().is_some()
+                || error.downcast_ref::<rusqlite::Error>().is_some()
+                || error.to_string().starts_with("Telegram ")
+                || error.to_string().starts_with("Нет доступа к чату");
+            if temporary { unavailable() } else { inactive() }
+        })
     }
     fn identity(&self, body: &Value) -> Result<auth::Identity, Failure> {
         auth::verify(&self.key, text(&body["initData"]), Utc::now().timestamp()).ok_or_else(|| {

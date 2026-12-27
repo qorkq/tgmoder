@@ -242,3 +242,82 @@ async fn the_browser_cannot_assert_provider_success_or_reuse_a_superseded_reques
     assert!(guard.results().is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn transient_approval_failure_can_be_retried_but_rejection_is_final() -> Result<()> {
+    for accepted in [true, false] {
+        let mut guard = Guard::new()?;
+        let state = guard
+            .challenge(
+                json!({"botGuard":true,"guardRules":true,"rules":"Пункт 1"}),
+                "query",
+                100,
+            )
+            .await?;
+        let base = guard.app.api.mock.take().unwrap();
+        let once = std::cell::Cell::new(true);
+        guard.app.api.mock = Some(Box::new(move |method, body| {
+            if method == "answerChatJoinRequestQuery" && once.replace(false) {
+                anyhow::bail!("Telegram временно недоступен.");
+            }
+            base(method, body)
+        }));
+        let try_answer = |yes| submission(&state, json!({"rules":yes}));
+        assert!(
+            session::finish(&guard.app, try_answer(accepted), 101)
+                .await
+                .is_err()
+        );
+        assert!(guard.app.store.get("verified:-1001:42", 101)?.is_null());
+        let next = session::finish(&guard.app, try_answer(true), 102).await;
+        if accepted {
+            assert_eq!(next?["passed"], true);
+        } else {
+            assert!(next.is_err());
+            guard.app.sweep(106).await?;
+        }
+        guard.app.sweep(300).await?;
+        assert!(
+            session::finish(&guard.app, try_answer(true), 107)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            guard.results(),
+            vec![if accepted { "approve" } else { "decline" }]
+        );
+        assert!(guard.app.store.get("captcha:-1001:42", 0)?.is_null());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn interruption_during_approval_never_turns_into_a_ban() -> Result<()> {
+    let guard = Guard::new()?;
+    let mut state = guard
+        .challenge(
+            json!({"botGuard":true, "guardPenalty":"ban", "captchaTime":15}),
+            "query",
+            100,
+        )
+        .await?;
+    state["answering"] = json!(true);
+    guard.app.store.put("captcha:-1001:42", &state, 190)?;
+    assert!(
+        session::finish(&guard.app, submission(&state, json!({"confirm":true})), 110)
+            .await
+            .is_err()
+    );
+    guard.app.sweep(115).await?;
+    assert!(guard.results().is_empty());
+    guard.app.sweep(190).await?;
+    assert_eq!(guard.results(), vec!["queue"]);
+    assert!(
+        !guard
+            .calls
+            .borrow()
+            .iter()
+            .any(|(m, _)| m == "banChatMember")
+    );
+    Ok(())
+}

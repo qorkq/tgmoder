@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[path = "admission_state.rs"]
+mod admission_state;
 #[path = "history.rs"]
 mod history;
 #[path = "role_storage.rs"]
