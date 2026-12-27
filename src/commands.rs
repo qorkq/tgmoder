@@ -201,7 +201,7 @@ pub fn allowed(input: &Value) -> Value {
         "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "delban"
         | "delmute" | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin"
         | "delpin" | "repin" | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic"
-        | "topic_default" => admin,
+        | "topic_default" | "topic_captcha" => admin,
         _ => false,
     };
     Value::Bool(permitted)

@@ -308,6 +308,12 @@ impl App {
         }
         if id < 0 && is_service(m) {
             for who in m["new_chat_members"].as_array().into_iter().flatten() {
+                if let Some(uid) = who["id"].as_i64()
+                    && num(&m["message_id"]) > 0
+                {
+                    self.store
+                        .put(&format!("joinmsg:{id}:{uid}"), &m["message_id"], now + 3600)?;
+                }
                 self.membership(chat, who, user, true, now).await?;
             }
             if let Some(left) = m.get("left_chat_member") {
@@ -403,6 +409,9 @@ impl App {
         if ctx.filter(edited, discussion).await? {
             return Ok(());
         }
+        if !edited && !by_channel && role == "user" && ctx.presentation_message().await? {
+            return Ok(());
+        }
         if name.is_empty() {
             if !edited && !by_channel {
                 self.repeat_message(id, &config, now)?;
@@ -416,7 +425,11 @@ impl App {
             }
             return Ok(());
         }
-        if matches!(name, "magic" | "unmagic" | "topic_default") && admin(&role) {
+        if matches!(
+            name,
+            "magic" | "unmagic" | "topic_default" | "topic_captcha"
+        ) && admin(&role)
+        {
             self.panel_chat(id, uid).await?;
         }
         if ctx.route_command(&cmd).await?
@@ -505,7 +518,7 @@ impl Context<'_> {
                     .await?;
             }
             "translate" => self.translate(text(&cmd["args"])).await?,
-            "topic_default" => {
+            "topic_default" | "topic_captcha" => {
                 if !self.allowed(name) {
                     self.send("У вас нет прав на эту команду.", json!({}))
                         .await?;
@@ -520,10 +533,19 @@ impl Context<'_> {
                         None
                     };
                 let mut config = self.config.clone();
-                config["defaultTopic"] = json!(topic);
+                let captcha = name == "topic_captcha";
+                config[if captcha {
+                    "captchaTopic"
+                } else {
+                    "defaultTopic"
+                }] = json!(topic);
                 self.store.save(chat, &config, self.now)?;
                 self.send(
-                    if topic.is_some() {
+                    if captcha && topic.is_some() {
+                        "Капча для новых участников будет приходить в эту тему."
+                    } else if captcha {
+                        "Капча для новых участников будет приходить в общий чат."
+                    } else if topic.is_some() {
                         "Уведомления группы будут приходить в эту тему."
                     } else {
                         "Уведомления группы будут приходить в общий чат."

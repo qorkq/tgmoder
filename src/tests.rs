@@ -662,7 +662,7 @@ impl Fixture {
             let mut s = record.borrow_mut();
             match method {
                 "getChatMember" => return Ok(s.clone()),
-                "restrictChatMember" if body["permissions"]["can_send_messages"] == false => {
+                "restrictChatMember" if body["until_date"].is_number() => {
                     *s = body["permissions"].clone();
                     s["user"] = user.clone();
                     s["status"] = json!("restricted");
@@ -898,5 +898,140 @@ async fn private_info_only_moderates_its_source_group() -> Result<()> {
     assert_eq!(restrictions.len(), 1);
     assert_eq!(restrictions[0]["chat_id"], -1001);
     assert_eq!(restrictions[0]["user_id"], 42);
+    Ok(())
+}
+
+impl Fixture {
+    async fn join(&self, group: i64, uid: i64, mid: i64) -> Result<()> {
+        let user = json!({"id":uid,"first_name":"Тест","username":"demo"});
+        self.app
+            .update(
+                &json!({"message":{"chat":chat_info(group),"message_id":mid,
+            "date":100,"from":user,"new_chat_members":[user]}}),
+                100,
+            )
+            .await?;
+        self.app.update(&json!({"chat_member":{"chat":chat_info(group),"from":user,"date":100,
+            "old_chat_member":{"status":"left","user":user},"new_chat_member":{"status":"member","user":user}}}),100).await
+    }
+}
+
+#[tokio::test]
+async fn group_quiz_uses_the_saved_answer_and_cleans_the_service_only_on_failure() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.app.store.save(-1001,&json!({"captcha":true,"captchaTime":15,"captchaMode":"quiz","captchaAction":"kick","captchaDeleteService":true,
+        "captchaQuestion":"{MENTION}, выберите А","captchaAnswers":["А","Б","В"],"captchaTopic":177,"checkJoin":false}),100)?;
+    f.join(-1001, 42, 33).await?;
+    let posts = f.requests("sendMessage");
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0]["message_thread_id"], 177);
+    let correct = callback_for(&posts[0], "А");
+    let wrong = callback_for(&posts[0], "Б");
+    let s = f.app.store.get("captcha:-1001:42", 100)?;
+    assert_eq!(s["expires"], 115);
+    assert_eq!(s["until"], 205);
+    f.click(-1001, 43, &correct).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    f.click(-1001, 42, &wrong).await?;
+    f.click(-1001, 42, &correct).await?;
+    assert_eq!(f.requests("unbanChatMember").len(), 1);
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    assert!(
+        f.requests("deleteMessage")
+            .iter()
+            .any(|m| m["message_id"] == 33)
+    );
+    assert!(f.app.store.get("captcha:-1001:42", 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_button_uses_local_time_limit_and_only_the_newcomer_can_press_it() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.app.store.save(
+        -1001,
+        &json!({"captcha":true,"checkJoin":false,"captchaDeleteService":true}),
+        100,
+    )?;
+    f.join(-1001, 42, 33).await?;
+    let notice = f.requests("sendMessage").pop().unwrap();
+    let data = callback_for(&notice, "👉🏻 Я не бот! 👈🏻");
+    assert!(text(&notice["text"]).contains("в течение 3 минут"));
+    f.click(-1001, 43, &data).await?;
+    f.click(-1001, 42, &data).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 2);
+    assert!(
+        !f.requests("deleteMessage")
+            .iter()
+            .any(|m| m["message_id"] == 33)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn presentation_accepts_clean_text_but_never_a_command_or_filtered_post() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.app.store.save(-1001,&json!({"captcha":true,"captchaMode":"presentation","checkJoin":false,"welcomeOn":true,"welcome":"Привет, {name}","deleteEdited":true}),100)?;
+    f.join(-1001, 42, 33).await?;
+    let mute = &f.requests("restrictChatMember")[0];
+    assert_eq!(mute["permissions"]["can_send_messages"], true);
+    assert_eq!(mute["permissions"]["can_send_photos"], false);
+    f.message(-1001, 42, 34, "/help").await?;
+    f.message(-1001, 42, 35, "+").await?;
+    f.app.update(&json!({"edited_message":{"message_id":8,"from":{"id":42},"chat":chat_info(-1001),"text":"Изменение"}}),101).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    assert_eq!(f.requests("sendMessage").len(), 1);
+    f.message(-1001, 42, 36, "Всем привет! Я Никита").await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 2);
+    assert_eq!(f.requests("sendMessage").len(), 2);
+    assert!(f.app.store.get("captcha:-1001:42", 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn rules_refusal_and_expiration_never_approve_a_pending_join() -> Result<()> {
+    for refuse in [true, false] {
+        let mut f = Fixture::new()?;
+        f.track_target(42);
+        f.app.store.save(
+            -1001,
+            &json!({"captcha":true,"captchaMode":"rules","rules":"Без <рекламы>","captchaTime":15,
+            "captchaAction":"ban","checkJoin":false}),
+            100,
+        )?;
+        f.join(-1001, 42, 33).await?;
+        let q = &f.requests("sendMessage")[0];
+        assert!(text(&q["text"]).contains("Без &lt;рекламы&gt;"));
+        if refuse {
+            f.click(-1001, 42, &callback_for(q, "❌ Отказываюсь"))
+                .await?;
+        }
+        f.app.sweep(115).await?;
+        f.app.sweep(116).await?;
+        f.click(-1001, 42, &callback_for(q, "✅ Принимаю правила"))
+            .await?;
+        assert_eq!(f.requests("banChatMember").len(), 1);
+        assert_eq!(f.requests("restrictChatMember").len(), 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn automatic_approval_respects_the_group_captcha_before_admission() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"approval":"auto","captcha":true,"captchaMode":"button","captchaTime":1800}),
+        100,
+    )?;
+    f.app.update(&json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"user_chat_id":42000}}),100).await?;
+    assert!(f.requests("approveChatJoinRequest").is_empty());
+    assert_eq!(f.app.store.get("captcha:-1001:42", 100)?["expires"], 340);
+    let data = callback_for(&f.requests("sendMessage")[0], "👉🏻 Я не бот! 👈🏻");
+    f.click(42000, 42, &data).await?;
+    assert_eq!(f.requests("approveChatJoinRequest").len(), 1);
     Ok(())
 }

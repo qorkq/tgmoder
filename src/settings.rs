@@ -516,14 +516,14 @@ const FIELDS: &[Field] = &[
         "captchaTime",
         "Время на ответ, сек.",
         "Timeout, sec",
-        number(120, 30, 240),
+        number(180, 15, 1800),
     ),
     field(
         "captcha",
         "captchaAction",
         "При неудаче",
         "On failure",
-        Choice(SANCTIONS, "kick"),
+        Choice(SANCTIONS, "mute"),
     ),
     field(
         "checks",

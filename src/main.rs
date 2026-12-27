@@ -2,6 +2,7 @@ mod actions;
 mod admission;
 mod api;
 mod app;
+mod challenges;
 mod cleanup;
 mod member_cards;
 mod mentions;

@@ -1,9 +1,9 @@
 //! Group membership, join requests, and short-lived challenges. Telegram can
 //! report one change through both a service message and a chat_member update.
 use crate::app::{Context, permissions, render};
+use crate::challenges;
 use crate::templates;
 use anyhow::{Context as _, Result};
-use rand::{Rng, seq::SliceRandom};
 use serde_json::{Value, json};
 
 fn id(v: &Value) -> i64 {
@@ -37,7 +37,7 @@ fn request_mode(cfg: &Value, uid: i64) -> Request {
         return Request::Decline;
     }
     let guard = cfg["botGuard"] == true;
-    if guard || approval == "captcha" {
+    if guard || approval == "captcha" || (approval == "auto" && cfg["captcha"] == true) {
         return Request::Challenge {
             math: approval == "captcha" || (guard && cfg["guardCaptcha"] == true),
             manual: approval == "manual",
@@ -48,39 +48,6 @@ fn request_mode(cfg: &Value, uid: i64) -> Request {
     } else {
         Request::Queue
     }
-}
-
-fn question(math: bool, accept_rules: bool) -> (String, Vec<String>, usize) {
-    if !math {
-        let button = if accept_rules {
-            "✅ Принимаю правила"
-        } else {
-            "✅ Подтвердить заявку"
-        };
-        return (
-            "Нажмите кнопку, чтобы подтвердить заявку.".into(),
-            vec![button.into()],
-            0,
-        );
-    }
-    let mut rng = rand::rng();
-    let a = rng.random_range(2..=15);
-    let b = rng.random_range(1..=12);
-    let sum = a + b;
-    let mut answers = vec![sum];
-    while answers.len() < 4 {
-        let alternate = rng.random_range(2..=28);
-        if !answers.contains(&alternate) {
-            answers.push(alternate);
-        }
-    }
-    answers.shuffle(&mut rng);
-    let correct = answers.iter().position(|v| *v == sum).unwrap();
-    (
-        format!("Сколько будет {a} + {b}?"),
-        answers.iter().map(i32::to_string).collect(),
-        correct,
-    )
 }
 
 fn callback(chat: i64, user: i64, nonce: &str, index: usize) -> String {
@@ -118,14 +85,14 @@ fn check_button(
     Some(state["correct"].as_u64()? == index as u64)
 }
 
-fn own_restriction(member: &Value, until: i64) -> bool {
+fn own_restriction(member: &Value, until: i64, presentation: bool) -> bool {
     member["status"] == "restricted"
         && member["is_member"] == true
-        && member["can_send_messages"] == false
+        && member["can_send_messages"] == presentation
         && !member.as_object().is_some_and(|fields| {
-            fields
-                .iter()
-                .any(|(key, value)| key.starts_with("can_send_") && value == true)
+            fields.iter().any(|(key, val)| {
+                key.starts_with("can_") && key != "can_send_messages" && val == true
+            })
         })
         && until > 0
         && member["until_date"] == until
@@ -224,6 +191,20 @@ impl Context<'_> {
     }
 
     async fn remove_prompt(&self, state: &Value) {
+        for mid in state["extra"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+        {
+            let _ = self
+                .api
+                .call(
+                    "deleteMessage",
+                    json!({"chat_id":state["target"],"message_id":mid}),
+                )
+                .await;
+        }
         if let (Some(chat), Some(message)) =
             (state["target"].as_i64(), state["message_id"].as_i64())
         {
@@ -321,6 +302,7 @@ impl Context<'_> {
         }
         self.cancel_challenge().await?;
         self.store.remove(&self.admission_key("verified"))?;
+        self.store.remove(&self.admission_key("joinmsg"))?;
         let key = self.admission_key("recentJoin");
         let quick = self.store.get(&key, self.now)? == true;
         self.store.remove(&key)?;
@@ -421,32 +403,77 @@ impl Context<'_> {
         if !request && self.admission_member(uid).await?["status"] != "member" {
             return Ok(());
         }
+        let guard = request && self.config["botGuard"] == true;
+        let mode = if guard && self.config["guardCaptcha"] == true {
+            label(self.config, "guardMode", "math")
+        } else if guard && self.config["guardRules"] == true {
+            "rules"
+        } else if guard {
+            "guard_button"
+        } else if request && math && self.config["approval"] == "captcha" {
+            "math"
+        } else {
+            label(self.config, "captchaMode", "button")
+        };
+        // A user who hasn't joined yet can't introduce themselves in the group.
+        let mode = if mode == "presentation" && request {
+            "button"
+        } else {
+            mode
+        };
+        let max_time = if request { 240 } else { 1800 };
         let timeout = self.config["captchaTime"]
             .as_i64()
-            .unwrap_or(120)
-            .clamp(30, 240);
+            .unwrap_or(180)
+            .clamp(15, max_time);
         let nonce = format!("{:016x}", rand::random::<u64>());
-        let (question, choices, correct) =
-            question(math, request && self.config["guardRules"] == true);
+        let question =
+            challenges::question(mode, self.config, self.user, self.chat, timeout, guard);
+        let correct = question.correct;
+        let choices = question.choices;
         let buttons: Vec<Value> = choices
             .iter()
             .enumerate()
             .map(|(i, answer)| json!({"text":answer,"callback_data":callback(chat,uid,&nonce,i)}))
             .collect();
-        let name = self.user["first_name"].as_str().unwrap_or("Участник");
-        let group = self.chat["title"].as_str().unwrap_or("группа");
-        let text = format!(
-            "🧠 {name}, проверка для «{group}».\n{question}\nВремя на ответ — {timeout} сек."
-        );
-        let message = self
-            .api
-            .call(
-                "sendMessage",
-                json!({
-                    "chat_id":target,"text":text,"reply_markup":{"inline_keyboard":[buttons]}
-                }),
-            )
-            .await?;
+        let mut payload = json!({"chat_id":target,"text":question.body,"parse_mode":"HTML","link_preview_options":{"is_disabled":true}});
+        if !buttons.is_empty() {
+            payload["reply_markup"] =
+                json!({"inline_keyboard":buttons.chunks(4).collect::<Vec<_>>()});
+        }
+        if !request && let Some(topic) = self.config["captchaTopic"].as_i64().filter(|t| *t > 0) {
+            payload["message_thread_id"] = json!(topic);
+        }
+        let mut extra = vec![];
+        if mode == "rules" && !guard {
+            let rules = render(
+                label(self.config, "rules", "Правила группы пока не опубликованы."),
+                self.user,
+                self.chat,
+            );
+            if self.config["attachments"]["rules"].is_object()
+                || self.config["buttons"]["rules"].is_array()
+                || rules.encode_utf16().count() + question.body.encode_utf16().count() > 3800
+            {
+                extra = templates::send(
+                    self.api,
+                    target,
+                    self.config,
+                    "rules",
+                    &rules,
+                    "all",
+                    payload["message_thread_id"].as_i64(),
+                )
+                .await?;
+            } else {
+                payload["text"] = json!(format!(
+                    "{}\n\n{}",
+                    question.body,
+                    crate::moderation::escape(&rules)
+                ));
+            }
+        }
+        let message = self.api.call("sendMessage", payload).await?;
         let mid = message["message_id"]
             .as_i64()
             .context("Telegram не вернул ID капчи")?;
@@ -459,8 +486,10 @@ impl Context<'_> {
         let state = json!({
             "chat":self.chat,"user":self.user,"nonce":nonce,"target":target,"message_id":mid,
             "correct":correct,"n":choices.len(),"until":until,"expires":deadline,"manual":manual,
-            "request":request,"action":label(self.config,"captchaAction","kick"),
-            "seconds":self.config["duration"].as_i64().unwrap_or(3600)
+            "request":request,"mode":mode,"extra":extra,"guard":guard,
+            "deleteService":self.config["captchaDeleteService"]==true,
+            "action":label(self.config,"captchaAction","mute"),
+            "seconds":self.config["captchaDuration"].as_i64().or_else(||self.config["duration"].as_i64()).unwrap_or(3600)
         });
         let key = self.admission_key("captcha");
         if let Err(e) = self.store.put(&key, &state, deadline) {
@@ -474,7 +503,7 @@ impl Context<'_> {
                 .call(
                     "restrictChatMember",
                     json!({
-                        "chat_id":chat,"user_id":uid,"permissions":permissions(false),
+                        "chat_id":chat,"user_id":uid,"permissions":challenges::restriction(mode=="presentation"),
                         "use_independent_chat_permissions":true,"until_date":until
                     }),
                 )
@@ -498,7 +527,11 @@ impl Context<'_> {
             // If another moderator changed the restriction or approved a
             // different user state in the meantime, that decision takes priority.
             let live = self.admission_member(self.actor()).await?;
-            if own_restriction(&live, challenge["until"].as_i64().unwrap_or(0)) {
+            if own_restriction(
+                &live,
+                challenge["until"].as_i64().unwrap_or(0),
+                challenge["mode"] == "presentation",
+            ) {
                 let action = label(challenge, "action", "kick");
                 let seconds = if action == "kick" {
                     0
@@ -507,6 +540,19 @@ impl Context<'_> {
                 };
                 self.punish(self.actor(), action, seconds, "Не пройдена капча")
                     .await?;
+                if challenge["deleteService"] == true {
+                    let key = self.admission_key("joinmsg");
+                    if let Some(mid) = self.store.get(&key, self.now)?.as_i64().filter(|m| *m > 0) {
+                        let _ = self
+                            .api
+                            .call(
+                                "deleteMessage",
+                                json!({"chat_id":self.group(),"message_id":mid}),
+                            )
+                            .await;
+                    }
+                    self.store.remove(&key)?;
+                }
             }
         }
         Ok(())
@@ -527,6 +573,27 @@ impl Context<'_> {
         Ok(())
     }
 
+    pub async fn presentation_message(&self) -> Result<bool> {
+        let key = self.admission_key("captcha");
+        let state = self.store.get(&key, 0)?;
+        if state["request"] != false || state["mode"] != "presentation" {
+            return Ok(false);
+        }
+        let fresh = state["expires"].as_i64().is_some_and(|t| t > self.now);
+        if !fresh || !challenges::adequate_introduction(self.message) {
+            let _ = self
+                .api
+                .call(
+                    "deleteMessage",
+                    json!({"chat_id":self.group(),"message_id":self.message["message_id"]}),
+                )
+                .await;
+            return Ok(true);
+        }
+        self.finish_challenge(&state, true).await?;
+        Ok(true)
+    }
+
     pub async fn captcha_answer(&self, data: &str) -> Result<String> {
         let key = self.admission_key("captcha");
         let state = self.store.get(&key, self.now)?;
@@ -544,15 +611,25 @@ impl Context<'_> {
         ) else {
             return Ok("Это чужая или устаревшая проверка.".into());
         };
+        self.finish_challenge(&state, correct).await
+    }
+
+    pub(crate) async fn finish_challenge(&self, state: &Value, correct: bool) -> Result<String> {
+        let key = self.admission_key("captcha");
+        if self.store.get(&key, self.now)? != *state
+            || state["expires"].as_i64().is_none_or(|t| t <= self.now)
+        {
+            return Ok("Это чужая или устаревшая проверка.".into());
+        }
         // Consume the keyboard before any await. The local process serializes
         // updates and deadlines. On a transient API failure the same user may retry.
         self.store.remove(&key)?;
-        let outcome = self.complete_challenge(&state, correct).await;
+        let outcome = self.complete_challenge(state, correct).await;
         if outcome.is_err() {
             self.store
-                .put(&key, &state, state["expires"].as_i64().unwrap_or(self.now))?;
+                .put(&key, state, state["expires"].as_i64().unwrap_or(self.now))?;
         } else {
-            self.remove_prompt(&state).await;
+            self.remove_prompt(state).await;
         }
         outcome
     }
@@ -595,7 +672,7 @@ impl Context<'_> {
         } else {
             let live = self.admission_member(self.actor()).await?;
             let until = state["until"].as_i64().unwrap_or(0);
-            if !own_restriction(&live, until) {
+            if !own_restriction(&live, until, state["mode"] == "presentation") {
                 return Ok("Права уже изменены администратором.".into());
             }
             self.api.call("restrictChatMember",json!({
@@ -820,7 +897,7 @@ mod tests {
     #[test]
     fn arithmetic_choices_are_distinct_and_buttons_fit_telegram() {
         for _ in 0..50 {
-            let (q, mut choices, correct) = question(true, false);
+            let (q, mut choices, correct) = challenges::arithmetic();
             let sum: i32 = q
                 .split(|c: char| !c.is_ascii_digit())
                 .filter_map(|n| n.parse::<i32>().ok())
@@ -834,11 +911,13 @@ mod tests {
         assert!(callback(-max, max, "123456789abcdef0", 3).len() <= 64);
         assert!(own_restriction(
             &json!({"status":"restricted","is_member":true,"can_send_messages":false,"until_date":100}),
-            100
+            100,
+            false
         ));
         assert!(!own_restriction(
             &json!({"status":"restricted","is_member":true,"can_send_messages":false,"until_date":0}),
-            100
+            100,
+            false
         ));
     }
 
@@ -899,7 +978,7 @@ mod tests {
         ctx.request(&json!({"user_chat_id":42000})).await?;
         assert_eq!(count(&calls, "sendMessage"), 3);
         let state = app.store.get(KEY, 10)?;
-        assert_eq!(state["n"], 1);
+        assert_eq!(state["n"], 2);
         let (data, msg) = answer(&state);
         assert!(check_button(&state, &msg, &data, -1001, 43, 999).is_none());
         assert!(check_button(&state, &msg, &data, -1001, 42, 998).is_none());
