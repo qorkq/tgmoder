@@ -4,7 +4,14 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+account-check = ["dep:grammers-client", "dep:grammers-session", "dep:grammers-mtsender", "dep:tempfile"]
+
 [dependencies]
+grammers-client = { version = "0.12", default-features = false, optional = true }
+grammers-session = { version = "0.12", default-features = false, features = ["serde"], optional = true }
+grammers-mtsender = { version = "0.12", default-features = false, optional = true }
+tempfile = { version = "3", optional = true }
 ab_glyph = { version = "0.2", default-features = false, features = ["std"] }
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }

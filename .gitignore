@@ -13,3 +13,5 @@
 *.key
 
 /models/target/
+*.tg-session
+*.tg-session.*

@@ -48,6 +48,7 @@ pub(crate) fn retry_after(err: &anyhow::Error) -> Option<i64> {
 }
 
 pub struct Api {
+    pub(crate) accounts: crate::account_status::Accounts,
     client: Client,
     base: String,
     #[cfg(test)]
@@ -69,6 +70,7 @@ impl Api {
             "Неверный формат BOT_TOKEN"
         );
         Ok(Self {
+            accounts: crate::account_status::Accounts::new(token),
             base: format!("https://api.telegram.org/bot{token}"),
             client: Client::builder()
                 .https_only(true)

@@ -8,6 +8,7 @@ WorkingDirectory=%h/.local/share/tgmoder
 EnvironmentFile=%h/.config/tgmoder/bot.env
 EnvironmentFile=-%h/.config/tgmoder/verification.env
 EnvironmentFile=-%h/.config/tgmoder/models.env
+EnvironmentFile=-%h/.config/tgmoder/accounts.env
 Environment=DATABASE_PATH=%h/.local/share/tgmoder/moderator.sqlite3
 ExecStart=%h/.local/bin/tgmoderator
 Restart=on-failure

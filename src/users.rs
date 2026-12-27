@@ -16,6 +16,7 @@ enum Action {
     Unmute,
     Unban,
     Kick,
+    Deleted,
 }
 
 impl Action {
@@ -24,6 +25,7 @@ impl Action {
             "unmute" => Some(Self::Unmute),
             "unban" => Some(Self::Unban),
             "kick" => Some(Self::Kick),
+            "deleted" => Some(Self::Deleted),
             _ => None,
         }
     }
@@ -33,6 +35,7 @@ impl Action {
             Self::Unmute => "🔊 Снять все муты",
             Self::Unban => "🔓 Снять все баны",
             Self::Kick => "👢 Исключить ограниченных",
+            Self::Deleted => "🗑 Исключить удалённые аккаунты",
         }
     }
 
@@ -42,6 +45,9 @@ impl Action {
                 "У участников с запретом отправки сообщений будут сняты персональные ограничения, в том числе назначенные другими администраторами."
             }
             Self::Unban => "Заблокированные в группе пользователи смогут снова вступить в неё.",
+            Self::Deleted => {
+                "Исключу только тех, чьи аккаунты Telegram пометил как удалённые. Имя и фотография не влияют на решение. Если не смогу проверить статус, остановлю операцию."
+            }
             Self::Kick => {
                 "Все участники с персональными ограничениями, даже частичными, будут исключены из группы. Они смогут вступить снова."
             }
@@ -57,6 +63,7 @@ impl Action {
             Self::Unmute => restricted && member["can_send_messages"] == false,
             Self::Unban => member["status"] == "kicked",
             Self::Kick => restricted,
+            Self::Deleted => restricted || member["status"] == "member",
         }
     }
 }
@@ -84,7 +91,7 @@ pub fn render(chat: i64, config: &Value, section: &str) -> Option<Value> {
             [op("unmute", Action::Unmute.title())],
             [op("unban", Action::Unban.title())],
             [op("kick", Action::Kick.title())],
-            [op("deleted", "🗑 Удалить удалённые аккаунты")],
+            [op("deleted", "🗑 Удалённые аккаунты")],
             [button("🔙 Назад",format!("s:{chat}:more"))]
         ]}
     }))
@@ -207,11 +214,22 @@ impl App {
         let job = format!("{PREFIX}{group}");
         let chat = self.panel_chat(group, actor).await?;
         ensure!(chat["id"] == group, "{STALE}");
-        if opcode == "deleted" {
+        if opcode == "deleted" && !self.api.accounts.enabled() {
             self.store.remove(&ticket)?;
             self.edit(message, page(
-                "🗑 Удалить удалённые аккаунты\n\nTelegram Bot API не сообщает, удалён ли аккаунт. Имя «Deleted Account» может выбрать любой участник, поэтому бот не исключает людей по имени, отсутствию фотографии или другим косвенным признакам.",
+                "🗑 Удалённые аккаунты\n\nПроверка пока не подключена. Telegram Bot API не сообщает, удалён ли аккаунт. Имя «Deleted Account» может выбрать любой человек.\n\nВладелец бота может подключить проверку через Telegram API. До этого момента я никого не исключу по имени или фотографии.",
                 vec![back(group)])).await?;
+            return Ok(String::new());
+        }
+        if opcode == "deleted" && chat["type"] != "supergroup" {
+            self.edit(
+                message,
+                page(
+                    "Проверка удалённых аккаунтов доступна в супергруппах.",
+                    vec![back(group)],
+                ),
+            )
+            .await?;
             return Ok(String::new());
         }
         if let Some(nonce) = opcode.strip_prefix("stop:") {
@@ -241,6 +259,12 @@ impl App {
                     .await?;
                 return Ok("Отменено.".into());
             }
+            if state["operation"] == "deleted" {
+                ensure!(
+                    chat["type"] == "supergroup" && self.api.accounts.enabled(),
+                    "Проверка удалённых аккаунтов недоступна."
+                );
+            }
             self.users_rights(group, actor).await?;
             ensure!(
                 self.store.get(&job, 0)?.is_null(),
@@ -255,8 +279,28 @@ impl App {
                     .put(&chunk_key(&state, i * CHUNK), &json!(chunk), now + JOB_TTL)?;
             }
             state["deadline"] = (now + JOB_TTL).into();
-            self.store.put(&job, &state, now.max(1))?;
-            self.users_batch(&job, state, now, true).await?;
+            if state["operation"] == "deleted" {
+                let mut waiting = state.clone();
+                waiting["running"] = json!(true);
+                self.store.put(&job, &waiting, now + 120)?;
+                // Initial MTProto authorization may take several seconds. Let
+                // the scheduler start it after the confirmation is visible.
+                if let Err(e) = self
+                    .edit(
+                        message,
+                        progress(&state, "Проверяю статус аккаунтов…", true)?,
+                    )
+                    .await
+                {
+                    self.store.remove_state(&job, &waiting)?;
+                    return Err(e);
+                }
+                self.store
+                    .replace_state(&job, &waiting, &state, now.max(1))?;
+            } else {
+                self.store.put(&job, &state, now.max(1))?;
+                self.users_batch(&job, state, now, true).await?;
+            }
             return Ok(String::new());
         }
         let action = Action::parse(opcode).context(STALE)?;
@@ -407,6 +451,32 @@ impl App {
         let chunk = self.store.get(&chunk_key(&state, cursor), now)?;
         let ids = chunk.as_array().context(STALE)?;
         let end = count.min(cursor + BATCH);
+        let deleted = if action == Action::Deleted {
+            let batch = (cursor..end)
+                .map(|pos| ids.get(pos % CHUNK).and_then(Value::as_i64).context(STALE))
+                .collect::<Result<Vec<_>>>()?;
+            let Ok(verified) = self.api.accounts.deleted(&batch).await else {
+                if self.store.remove_state(key, &reservation)? {
+                    state["errors"] = (num(&state["errors"]) + 1).into();
+                    self.edit(&msg,progress(&state, "Не удалось подтвердить статус аккаунтов в Telegram. Проверка остановлена.",false)?).await?;
+                }
+                return Ok(());
+            };
+            // Permissions can change during connection setup or the lookup.
+            if !verified.is_empty() && self.users_rights(group, actor).await.is_err() {
+                if self.store.remove_state(key, &reservation)? {
+                    self.edit(
+                        &msg,
+                        progress(&state, "Права изменились. Проверка остановлена.", false)?,
+                    )
+                    .await?;
+                }
+                return Ok(());
+            }
+            Some(verified)
+        } else {
+            None
+        };
         // A crash after Telegram accepts a change must not replay the batch.
         for pos in cursor..end {
             if self.store.get(key, 0)? != reservation {
@@ -416,6 +486,13 @@ impl App {
                 .get(pos % CHUNK)
                 .and_then(Value::as_i64)
                 .context(STALE)?;
+            if deleted
+                .as_ref()
+                .is_some_and(|verified| !verified.contains(&id))
+            {
+                state["cursor"] = (pos + 1).into();
+                continue;
+            }
             match self.users_apply(&reservation, id, action).await {
                 Ok(true) => state["success"] = (num(&state["success"]) + 1).into(),
                 Ok(false) => {}
@@ -699,6 +776,88 @@ mod tests {
                     .iter()
                     .any(|r| r["user_id"] == 50 || r["user_id"] == 100)
             );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_deleted_accounts_confirmed_by_both_apis_are_removed() -> Result<()> {
+        let mut h = Harness::new()?;
+        h.seed(20..=31)?;
+        h.seed([ACTOR, BOT])?;
+        let batches = Rc::new(RefCell::new(Vec::new()));
+        let log = batches.clone();
+        h.app.api.accounts.lookup = Some(Box::new(move |ids| {
+            log.borrow_mut().push(ids.to_vec());
+            // 20 is an active participant named "Deleted Account". 25 and
+            // 29 really are deleted. Other matches are protected or have left.
+            Ok(ids.iter().copied().filter(|n| *n != 20).collect())
+        }));
+        let confirm = h.preview("deleted", 10).await?;
+        h.app.store.set_role(GROUP, 21, "helper")?;
+        h.app.store.put(
+            &format!("captcha:{GROUP}:30"),
+            &json!({"target":GROUP}),
+            999,
+        )?;
+        h.seed([40])?;
+        assert!(batches.borrow().is_empty());
+        h.app.users_callback(&confirm, 11).await?;
+        assert!(batches.borrow().is_empty());
+        for tick in 12..20 {
+            h.app.sweep_users(tick).await?;
+        }
+        assert!(batches.borrow().iter().all(|ids| ids.len() <= BATCH
+            && !ids.contains(&ACTOR)
+            && !ids.contains(&BOT)
+            && !ids.contains(&40)));
+        let mut removed = h
+            .calls("unbanChatMember")
+            .iter()
+            .map(|r| num(&r["user_id"]))
+            .collect::<Vec<_>>();
+        removed.sort_unstable();
+        assert_eq!(removed, [25, 29]);
+        assert!(h.calls("banChatMember").is_empty());
+        assert!(h.app.users_callback(&confirm, 20).await.is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn interrupted_or_inconsistent_account_checks_never_fall_back_to_names() -> Result<()> {
+        for case in ["error", "wrong", "duplicates", "demoted", "cancel"] {
+            let mut h = Harness::new()?;
+            h.seed([20, 25])?;
+            let admin = h.admin.clone();
+            let requested = Rc::new(Cell::new(false));
+            let hit = requested.clone();
+            h.app.api.accounts.lookup = Some(Box::new(move |_| {
+                hit.set(true);
+                match case {
+                    "demoted" => {
+                        admin.set(false);
+                        Ok(vec![20])
+                    }
+                    "duplicates" => Ok(vec![20, 20]),
+                    "wrong" => Ok(vec![20, 9999]),
+                    _ => anyhow::bail!("private details must stay out of chat"),
+                }
+            }));
+            let confirm = h.preview("deleted", 10).await?;
+            h.app.users_callback(&confirm, 11).await?;
+            if case == "cancel" {
+                let stop = h.button(0);
+                h.app.users_callback(&query(&stop), 12).await?;
+            }
+            h.app.sweep_users(12).await?;
+            assert_eq!(requested.get(), case != "cancel");
+            assert!(h.calls("unbanChatMember").is_empty() && h.calls("banChatMember").is_empty());
+            assert!(
+                !h.calls("editMessageText")
+                    .iter()
+                    .any(|m| text(&m["text"]).contains("private details"))
+            );
+            assert!(h.app.store.get(&format!("users-job:{GROUP}"), 0)?.is_null());
         }
         Ok(())
     }
