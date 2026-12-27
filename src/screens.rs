@@ -210,6 +210,7 @@ Send /start in a private chat first to receive private replies."
         "expert" => l.pick(
             "<b>Команды для экспертов</b>
 
+👮🏻 /mban, /mmute, /mkick, /munban и /munmute принимают до 20 участников. Например, <code>/mmute 123456, @user | 15м флуд</code>. Проверьте список и подтвердите действие.
 👥 /geturl выдаёт ссылку на сообщение, на которое вы ответили.
 🕵🏻 <code>/inactives 30</code> показывает в личке участников без сообщений за 30 дней.
 
@@ -228,6 +229,7 @@ Send /start in a private chat first to receive private replies."
 В статистику попадают события, которые получил бот.",
             "<b>Expert commands</b>
 
+/mban, /mmute, /mkick, /munban and /munmute accept up to 20 people. For example, <code>/mmute 123456, @user | 15m flooding</code>. Review the list before confirming.
 /geturl links to the message you replied to.
 <code>/inactives 30</code> lists users inactive for 30 days.
 

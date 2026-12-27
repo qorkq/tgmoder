@@ -14,6 +14,7 @@ mod member_cards;
 mod mentions;
 mod menu;
 mod moderation;
+mod multi;
 mod mute;
 mod panel;
 mod permissions;
@@ -186,6 +187,7 @@ async fn main() -> Result<()> {
     );
     tokio::select! {
         result=app.poll()=>result,
+        result=app.multi_loop()=>result,
         result=web::serve(&app,token.trim())=>result,
         result=local_models::run(&app,path,rx)=>result,
         _=shutdown()=>Ok(())

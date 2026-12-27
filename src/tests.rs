@@ -1745,3 +1745,126 @@ async fn admin_with_only_pin_rights_cannot_punish_or_undo_a_mute() -> Result<()>
     assert_eq!(f.requests("pinChatMessage").len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn bulk_mutes_resolve_multiple_identifiers_and_require_original_confirmation() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.app
+        .store
+        .observe(-1001, &json!({"id":42,"username":"Demo"}), 99, "seen")?;
+    f.app.store.set_role(-1001, 44, "helper")?;
+    f.message(-1001, 10, 1, "/mmute @demo, t.me/demo 43 44 | 2ч 5м <флуд>")
+        .await?;
+    let preview = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&preview["text"]).contains("0 из 3"));
+    assert!(text(&preview["text"]).contains("&lt;флуд&gt;"));
+    let ok = callback_for(&preview, "✅ Подтвердить");
+    f.click(-1001, 11, &ok).await?;
+    f.click(-1002, 10, &ok).await?;
+    f.app.multi_step(100).await?;
+    assert!(f.requests("restrictChatMember").is_empty());
+    f.click(-1001, 10, &ok).await?;
+    f.click(-1001, 10, &ok).await?;
+    f.app.store.cleanup(100)?;
+    let before = Utc::now().timestamp();
+    for now in 100..=105 {
+        f.app.multi_step(now).await?;
+    }
+    let applied = f.requests("restrictChatMember");
+    assert_eq!(applied.len(), 2);
+    assert_eq!(applied[0]["user_id"], 42);
+    assert_eq!(applied[1]["user_id"], 43);
+    assert!(
+        (before + 7500..=Utc::now().timestamp() + 7500).contains(&num(&applied[0]["until_date"]))
+    );
+    let last = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&last["text"]).contains("3 из 3"));
+    assert!(text(&last["text"]).contains("защищён"));
+    assert_eq!(last["reply_markup"]["inline_keyboard"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn bulk_jobs_honor_stop_demotion_and_changed_usernames() -> Result<()> {
+    for mode in ["stop", "demoted", "changed", "crash"] {
+        let f = Fixture::new()?;
+        f.app
+            .store
+            .observe(-1001, &json!({"id":43,"username":"past_name"}), 99, "seen")?;
+        f.message(-1001, 10, 1, "/multiban 42, @past_name, 44 | 1д спам")
+            .await?;
+        let ok = callback_for(f.requests("sendMessage").last().unwrap(), "✅ Подтвердить");
+        f.click(-1001, 10, &ok).await?;
+        let stop = callback_for(
+            f.requests("editMessageText").last().unwrap(),
+            "⏹ Остановить",
+        );
+        f.app.multi_step(100).await?;
+        match mode {
+            "stop" => f.click(-1001, 10, &stop).await?,
+            "demoted" => f.admin.set(false),
+            "crash" => {
+                let (k, mut state) = f.app.store.due("multi-run:", 101)?.pop().unwrap();
+                state["cursor"] = json!(2);
+                state["results"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("❔ нет ответа"));
+                f.app.store.put(&k, &state, 101)?;
+            }
+            _ => {}
+        }
+        for now in 101..=105 {
+            f.app.multi_step(now).await?;
+        }
+        let banned = f.requests("banChatMember");
+        assert_eq!(banned[0]["user_id"], 42);
+        assert_eq!(
+            banned.len(),
+            if matches!(mode, "stop" | "demoted") {
+                1
+            } else {
+                2
+            },
+            "{mode}"
+        );
+        if banned.len() == 2 {
+            assert_eq!(banned[1]["user_id"], 44);
+        }
+        assert!(f.app.store.due("multi-run:", 500)?.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invalid_or_expired_mass_commands_have_no_side_effects() -> Result<()> {
+    let f = Fixture::new()?;
+    for (uid, input) in [
+        (11, "/mban 42 43"),
+        (10, "/mban 42 43 | 9s"),
+        (10, "/mmute 10 42"),
+        (10, "/mkick 999 42"),
+        (10, "/mmute @unknown, 42"),
+        (10, "/mban 42 t.me/demo/1"),
+    ] {
+        assert!(f.message(-1001, uid, 1, input).await.is_err(), "{input}");
+    }
+    let many = (100..=120)
+        .map(|id| id.to_string())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        f.message(-1001, 10, 1, &format!("/mban {many}"))
+            .await
+            .is_err()
+    );
+    f.message(-1001, 10, 2, "/mban 42").await?;
+    let button = callback_for(f.requests("sendMessage").last().unwrap(), "✅ Подтвердить");
+    f.app.store.cleanup(223)?;
+    f.click(-1001, 10, &button).await?;
+    f.app.multi_step(224).await?;
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("restrictChatMember").is_empty());
+    Ok(())
+}

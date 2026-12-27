@@ -472,7 +472,10 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if name == "pvtconfig" {
+        let handled = if crate::multi::action(name).is_some() {
+            ctx.multi_command(&cmd).await?;
+            true
+        } else if name == "pvtconfig" {
             if ctx.allowed("settings") {
                 self.private_panel(uid, id).await?;
                 ctx.send("📩 Настройки отправлены в личные сообщения.", json!({}))

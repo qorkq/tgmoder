@@ -14,6 +14,11 @@ pub fn canonical(name: &str) -> &str {
         "настройки" | "параметры" | "config" => "settings",
         "обновить" => "reload",
         "бан" | "забанить" => "ban",
+        "mban" | "мбан" => "multiban",
+        "mmute" | "ммут" => "multimute",
+        "mkick" | "мкик" => "multikick",
+        "munban" | "мразбан" => "multiunban",
+        "munmute" | "мразмут" => "multiunmute",
         "разбан" | "разбанить" => "unban",
         "мут" | "замутить" | "ро" | "ro" => "mute",
         "размут" | "размутить" | "снятьмут" | "unro" => "unmute",
@@ -200,10 +205,11 @@ pub fn allowed(input: &Value) -> Value {
     let permitted = match name {
         "start" | "help" | "cancel" | "rules" | "link" | "me" | "staff" | "geturl" | "pinned"
         | "report" | "admin" | "fileid" | "translate" => true,
-        "reload" | "info" | "infopvt" | "ban" | "kick" | "unban" | "warn" | "unwarn" | "warns" => {
-            admin || role == "moderator"
+        "reload" | "info" | "infopvt" | "ban" | "kick" | "unban" | "warn" | "unwarn" | "warns"
+        | "multiban" | "multikick" | "multiunban" => admin || role == "moderator",
+        "mute" | "unmute" | "rmute" | "runmute" | "multimute" | "multiunmute" => {
+            admin || matches!(role, "moderator" | "muter")
         }
-        "mute" | "unmute" | "rmute" | "runmute" => admin || matches!(role, "moderator" | "muter"),
         "rdel" | "rdelall" => admin || matches!(role, "moderator" | "manager" | "cleaner"),
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
         "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "delban"
