@@ -2419,10 +2419,16 @@ async fn guard_batch_preserves_per_applicant_order_barriers_and_restart_offset()
     let mut batch = vec![make(10, 4), make(11, 42), make(12, 43), make(13, 42)];
     batch.push(json!({"update_id":14,"message":{"chat":chat_info(-1001),"from":{"id":10},"message_id":51,"text":"/help","date":100}}));
     batch.push(make(15, 51));
-    let offset = f.app.dispatch_batch(&batch, "offset:test", 11).await?;
+    let (_signal, stop) = Stop::channel();
+    let offset = f
+        .app
+        .dispatch_batch(&batch, "offset:test", 11, &stop)
+        .await?;
     assert_eq!(offset, 16);
     assert_eq!(f.app.store.get("offset:test", 0)?, 16);
-    f.app.dispatch_batch(&batch, "offset:test", 11).await?;
+    f.app
+        .dispatch_batch(&batch, "offset:test", 11, &stop)
+        .await?;
     let responses = f.requests("answerChatJoinRequestQuery");
     assert_eq!(responses.len(), 4);
     let logged = f.calls.borrow();
@@ -4892,5 +4898,67 @@ async fn text_replies_and_forwarded_messages_cannot_migrate_group_settings() -> 
     f.app.update(&json!({"edited_message":{"chat":chat_info(-1001),"message_id":1,"migrate_from_chat_id":-7}}),101).await?;
     assert_eq!(f.app.store.config(-7)?["rules"], "Защищено");
     assert!(f.app.store.upgraded_to(-7)?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn graceful_shutdown_commits_the_in_flight_update_and_leaves_the_rest_for_restart()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let (signal, stop) = Stop::channel();
+    let make = |id: i64| {
+        json!({"update_id":id,"message":{"chat":chat_info(-1001),"from":{"id":10},
+        "message_id":id,"text":"/warn 42 проверка","date":Utc::now().timestamp()}})
+    };
+    let updates = vec![make(105), make(106)];
+    let batch = json!(updates);
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        if method == "getUpdates" {
+            return Ok(batch.clone());
+        }
+        if method == "sendMessage" {
+            let _ = signal.send(true);
+        }
+        Ok(v)
+    }));
+    time::timeout(Duration::from_secs(2), f.app.poll(&stop)).await??;
+    assert_eq!(f.requests("getUpdates").len(), 1);
+    let offset = num(&f.app.store.get("offset:999", 0)?);
+    assert_eq!(offset, 106);
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    let (_live, running) = Stop::channel();
+    let next = f
+        .app
+        .dispatch_batch(&updates, "offset:999", offset, &running)
+        .await?;
+    assert_eq!(next, 107);
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 2);
+    assert_eq!(f.requests("sendMessage").len(), 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn shutdown_wakes_idle_workers_and_ends_the_model_queue_without_dropping_the_sender()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let (signal, stop) = Stop::channel();
+    signal.send(true)?;
+    let (tx, rx) = tokio::sync::mpsc::channel(10);
+    let (done, drain) = tokio::sync::oneshot::channel();
+    done.send(()).unwrap();
+    time::timeout(Duration::from_secs(2), async {
+        tokio::try_join!(
+            f.app.poll(&stop),
+            f.app.maintenance(&stop),
+            f.app.multi_loop(&stop),
+            local_models::run(&f.app, Some("unused.sock".into()), rx, drain)
+        )?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    assert!(tx.is_closed());
+    assert!(f.requests("getUpdates").is_empty());
     Ok(())
 }

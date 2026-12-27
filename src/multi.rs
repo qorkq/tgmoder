@@ -439,11 +439,15 @@ impl App {
         Ok(())
     }
 
-    pub(crate) async fn multi_loop(&self) -> Result<()> {
+    pub(crate) async fn multi_loop(&self, stop: &crate::Stop) -> Result<()> {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
-            tick.tick().await;
+            tokio::select! {
+                biased;
+                _=stop.wait()=>return Ok(()),
+                _=tick.tick()=>{}
+            }
             let now = chrono::Utc::now().timestamp();
             let (moderation, publication) = tokio::join!(self.multi_step(now), self.post_step(now));
             if let Err(error) = moderation {

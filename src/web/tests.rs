@@ -187,10 +187,17 @@ async fn native_guard_approval_requires_signed_identity_bound_to_the_actual_quer
         assert!(guard.app.store.get("captcha:-1001:42", 0)?.is_null());
         Ok::<(), anyhow::Error>(())
     };
-    tokio::select! {
-        result=serve_on(&guard.app,TOKEN,server)=>panic!("server stopped: {result:?}"),
-        result=task=>result,
-    }
+    let (signal, stop) = crate::Stop::channel();
+    let client = async {
+        let outcome = task.await;
+        let _ = signal.send(true);
+        outcome
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::try_join!(serve_on(&guard.app, TOKEN, server, stop), client)?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await?
 }
 
 #[tokio::test]

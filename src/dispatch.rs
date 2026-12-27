@@ -32,12 +32,16 @@ impl App {
         batch: &[Value],
         key: &str,
         mut offset: i64,
+        stop: &crate::Stop,
     ) -> Result<i64> {
         let mut pending = batch
             .iter()
             .filter(|v| v["update_id"].as_i64().is_some())
             .peekable();
         while let Some(update) = pending.next() {
+            if stop.requested() {
+                break;
+            }
             let id = num(&update["update_id"]);
             if id < offset {
                 continue;

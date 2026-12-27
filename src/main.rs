@@ -60,6 +60,24 @@ use std::time::Duration;
 use tgmoderator::{settings, storage::Store};
 use tokio::time::{self, MissedTickBehavior};
 
+/// Only interrupt waits for new work. Once a Telegram operation starts, finish
+/// its handler and record the cursor before closing the database.
+#[derive(Clone)]
+pub(crate) struct Stop(tokio::sync::watch::Receiver<bool>);
+impl Stop {
+    fn channel() -> (tokio::sync::watch::Sender<bool>, Self) {
+        let (sender, receiver) = tokio::sync::watch::channel(false);
+        (sender, Self(receiver))
+    }
+    fn requested(&self) -> bool {
+        *self.0.borrow()
+    }
+    async fn wait(&self) {
+        let mut rx = self.0.clone();
+        let _ = rx.wait_for(|requested| *requested).await;
+    }
+}
+
 const UPDATES: &[&str] = &[
     "message",
     "edited_message",
@@ -102,7 +120,7 @@ impl App {
         Ok(())
     }
 
-    async fn maintenance(&self) -> Result<()> {
+    async fn maintenance(&self, stop: &Stop) -> Result<()> {
         let now = Utc::now().timestamp();
         for chat in self.store.configured_chats()? {
             self.schedule_repeats(chat, &self.config(chat)?, now)?;
@@ -111,7 +129,11 @@ impl App {
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last_cleanup = 0;
         loop {
-            tick.tick().await;
+            tokio::select! {
+                biased;
+                _=stop.wait()=>return Ok(()),
+                _=tick.tick()=>{}
+            }
             let now = Utc::now().timestamp();
             self.sweep(now).await?;
             if now - last_cleanup >= 300 {
@@ -121,7 +143,7 @@ impl App {
         }
     }
 
-    async fn poll(&self) -> Result<()> {
+    async fn poll(&self, stop: &Stop) -> Result<()> {
         let key = format!("offset:{}", self.bot["id"]);
         let mut offset = num(&self.store.get(&key, Utc::now().timestamp())?);
         let mut failures = 0;
@@ -131,7 +153,12 @@ impl App {
                 "getUpdates",
                 json!({"timeout":if connected {30} else {0},"offset":offset,"allowed_updates":UPDATES}),
             );
-            let batch = match call.await {
+            let response = tokio::select! {
+                biased;
+                _=stop.wait()=>return Ok(()),
+                response=call=>response,
+            };
+            let batch = match response {
                 Ok(v) => {
                     if !connected {
                         eprintln!("Telegram принимает запросы на получение обновлений.");
@@ -146,7 +173,10 @@ impl App {
                     if e.to_string().contains("409") || e.to_string().contains("401") {
                         return Err(e);
                     }
-                    time::sleep(Duration::from_secs(1 << failures)).await;
+                    tokio::select! {
+                        _=stop.wait()=>return Ok(()),
+                        _=time::sleep(Duration::from_secs(1 << failures))=>{}
+                    }
                     continue;
                 }
             };
@@ -157,6 +187,7 @@ impl App {
                         .context("Telegram вернул некорректный список обновлений")?,
                     &key,
                     offset,
+                    stop,
                 )
                 .await?;
         }
@@ -211,12 +242,40 @@ async fn main() -> Result<()> {
         "Бот @{} подключён. Получаю обновления.",
         text(&app.bot["username"])
     );
+    let (signal, stop) = Stop::channel();
+    let (poll_finished, drain) = tokio::sync::oneshot::channel();
+    let work = async {
+        let polling = async {
+            let outcome = app.poll(&stop).await;
+            let _ = poll_finished.send(());
+            outcome
+        };
+        tokio::try_join!(
+            polling,
+            app.maintenance(&stop),
+            app.multi_loop(&stop),
+            web::serve(&app, token.trim(), stop.clone()),
+            local_models::run(&app, path, rx, drain)
+        )?;
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::pin!(work);
     tokio::select! {
-        result=app.poll()=>result,
-        result=app.maintenance()=>result,
-        result=app.multi_loop()=>result,
-        result=web::serve(&app,token.trim())=>result,
-        result=local_models::run(&app,path,rx)=>result,
-        _=shutdown()=>Ok(())
+        result=&mut work=>return result,
+        _=shutdown()=>{let _=signal.send(true);}
+    }
+    match time::timeout(Duration::from_secs(45), work).await {
+        Ok(result) => {
+            if result.is_ok() {
+                eprintln!("Обработка текущих запросов завершена.");
+            }
+            result
+        }
+        Err(_) => {
+            eprintln!(
+                "Время завершения запросов истекло. Продолжу с сохранённой позиции при запуске."
+            );
+            Ok(())
+        }
     }
 }

@@ -223,7 +223,12 @@ fn state(token: &str) -> Result<(Web, mpsc::Receiver<Job>)> {
     Ok((web, receiver))
 }
 
-async fn serve_on(app: &App, token: &str, listener: tokio::net::TcpListener) -> Result<()> {
+async fn serve_on(
+    app: &App,
+    token: &str,
+    listener: tokio::net::TcpListener,
+    stop: crate::Stop,
+) -> Result<()> {
     let (web, mut jobs) = state(token)?;
     let backend = async {
         let mut submissions = FuturesUnordered::new();
@@ -231,7 +236,10 @@ async fn serve_on(app: &App, token: &str, listener: tokio::net::TcpListener) -> 
             tokio::select! {
                 Some(_) = submissions.next(), if !submissions.is_empty() => {},
                 next = jobs.recv() => {
-                    let Some(job) = next else {return Ok(())};
+                    let Some(job) = next else {
+                        while submissions.next().await.is_some() {}
+                        return Ok::<(),anyhow::Error>(());
+                    };
                     if job.answer.is_closed() {
                         continue;
                     }
@@ -256,16 +264,20 @@ async fn serve_on(app: &App, token: &str, listener: tokio::net::TcpListener) -> 
             }
         }
     };
-    tokio::select! {
-        result=axum::serve(listener,router(web))=>Ok(result?),
-        result=backend=>result,
-    }
+    let server = async move {
+        axum::serve(listener, router(web))
+            .with_graceful_shutdown(async move { stop.wait().await })
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::try_join!(server, backend)?;
+    Ok(())
 }
 
-pub async fn serve(app: &App, token: &str) -> Result<()> {
+pub async fn serve(app: &App, token: &str, stop: crate::Stop) -> Result<()> {
     let bind = std::env::var("TG_WEB_BIND").ok();
     if web_url().is_none() && bind.is_none() {
-        return std::future::pending().await;
+        return Ok(());
     }
     let addr: SocketAddr = bind
         .as_deref()
@@ -280,7 +292,7 @@ pub async fn serve(app: &App, token: &str) -> Result<()> {
         .await
         .context("Не удалось запустить сервер мини-приложения")?;
     eprintln!("Проверка заявок доступна на локальном адресе {addr}.");
-    serve_on(app, token, listener).await
+    serve_on(app, token, listener, stop).await
 }
 
 #[cfg(test)]

@@ -139,11 +139,16 @@ pub(crate) async fn run(
     app: &App,
     path: Option<PathBuf>,
     mut rx: mpsc::Receiver<Job>,
+    mut drain: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
     let Some(path) = path else {
-        return std::future::pending().await;
+        return Ok(());
     };
-    while let Some(job) = rx.recv().await {
+    loop {
+        let job = tokio::select! {
+            _=&mut drain, if !rx.is_closed()=>{rx.close();continue;},
+            job=rx.recv()=>match job {Some(job)=>job,None=>return Ok(())},
+        };
         let result = match job {
             Job::Translate(t) => t.process(app, &path).await,
             Job::Media(media) => media.process(app, &path).await,
@@ -152,7 +157,6 @@ pub(crate) async fn run(
             eprintln!("Обработка локальной модели: {e}");
         }
     }
-    Ok(())
 }
 
 #[cfg(all(test, unix))]
