@@ -169,7 +169,7 @@ pub async fn send(
             .context("Укажите поддерживаемый тип медиа.")?;
         let mut body = base.clone();
         body[kind] = json!(id);
-        if content.encode_utf16().count() <= 1024 {
+        if rich.article.is_none() && content.encode_utf16().count() <= 1024 {
             if !content.is_empty() {
                 rich.apply_to(&mut body, true);
             }
@@ -179,6 +179,27 @@ pub async fn send(
         }
         // If Telegram rejects the file, do not send a misleading partial post.
         remember(api.call(method, body).await?);
+    }
+    if let Some(post) = rich.article.take() {
+        let mut payload = base.clone();
+        payload["rich_message"] = post;
+        last(&mut payload);
+        match api.call("sendRichMessage", payload).await {
+            Ok(msg) => {
+                remember(msg);
+                return Ok(ids);
+            }
+            // A 400 is an explicit rejection, so fallback cannot duplicate
+            // an article whose delivery status is unknown.
+            Err(e)
+                if e.to_string().ends_with("(sendRichMessage, 400)")
+                    && !content.is_empty()
+                    && content != "📰 Статья" =>
+            {
+                eprintln!("Telegram отклонил статью, отправляю текст.");
+            }
+            Err(e) => return Err(e),
+        }
     }
     let body_text = match (content, show_buttons, part) {
         ("", true, "buttons") => "Кнопки",

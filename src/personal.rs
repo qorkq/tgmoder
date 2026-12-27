@@ -33,6 +33,12 @@ pub(crate) fn handles(name: &str) -> bool {
 }
 
 fn content(source: &Value, part: &str) -> std::result::Result<Value, String> {
+    if source["rich_message"].is_object() && part.trim().is_empty() {
+        let saved = crate::article_template::capture(source)?;
+        return Ok(
+            json!({"text":crate::article_template::preview(&saved.body),"entities":saved.formatting}),
+        );
+    }
     let media = templates::attachment(source);
     let rich = rich_text::excerpt(source, part.trim());
     if rich.body.is_empty() && media.is_none() {

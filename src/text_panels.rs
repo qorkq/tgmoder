@@ -28,6 +28,11 @@ fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
     };
     let mark = |set| if set { "✅" } else { "❌" };
     let text = mark(config[key].as_str().is_some_and(|s| !s.trim().is_empty()));
+    let text = if config["formatting"][key]["article"].is_object() {
+        "📰 Статья Telegram"
+    } else {
+        text
+    };
     let media = mark(config["attachments"][key].is_object());
     let buttons = mark(
         config["buttons"][key]

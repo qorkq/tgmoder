@@ -10,6 +10,7 @@ use std::sync::LazyLock;
 pub struct RichText {
     pub body: String,
     pub entities: Vec<Value>,
+    pub article: Option<Value>,
 }
 
 impl From<&str> for RichText {
@@ -17,6 +18,7 @@ impl From<&str> for RichText {
         Self {
             body: body.into(),
             entities: vec![],
+            article: None,
         }
     }
 }
@@ -125,6 +127,7 @@ pub(crate) fn excerpt(message: &Value, part: &str) -> RichText {
     let from = source.body[..at].encode_utf16().count();
     RichText {
         body: part.to_owned(),
+        article: None,
         entities: clip(&source.entities, from, part.encode_utf16().count()),
     }
 }
@@ -142,12 +145,12 @@ pub fn configured_or(cfg: &Value, field: &str, raw: &str, user: &Value, chat: &V
     RichText::stored(raw, entities).expand(user, chat)
 }
 
-static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
     r"(?i)\{(NAME|FIRSTNAME|LASTNAME|SURNAME|FULLNAME|USERNAME|MENTION|ID|USERID|GROUP|TITLE|CHATID|GROUPID)\}").unwrap()
 });
 
-fn replace(raw: &str, user: &Value, chat: &Value) -> Option<String> {
+pub(crate) fn replace(raw: &str, user: &Value, chat: &Value) -> Option<String> {
     let first = text(&user["first_name"]);
     let last = text(&user["last_name"]);
     let username = text(&user["username"]);
@@ -175,6 +178,10 @@ fn replace(raw: &str, user: &Value, chat: &Value) -> Option<String> {
 
 impl RichText {
     pub fn stored(body: &str, entities: &Value) -> Self {
+        let article = entities
+            .get("article")
+            .filter(|v| v["blocks"].is_array())
+            .cloned();
         let bounds = offsets(body);
         let entities = entities
             .as_array()
@@ -187,10 +194,14 @@ impl RichText {
         Self {
             body: body.to_string(),
             entities,
+            article,
         }
     }
 
-    pub fn expand(self, user: &Value, chat: &Value) -> Self {
+    pub fn expand(mut self, user: &Value, chat: &Value) -> Self {
+        if let Some(article) = self.article.as_mut() {
+            crate::article_template::expand(article, user, chat);
+        }
         if !self.body.contains('{') {
             return self;
         }
@@ -270,7 +281,11 @@ impl RichText {
             }
         }
         entities.sort_by_key(|e| (num(&e["offset"]), std::cmp::Reverse(num(&e["length"]))));
-        Self { body, entities }
+        Self {
+            body,
+            entities,
+            article: self.article,
+        }
     }
 
     pub fn apply_to(&self, body: &mut Value, caption: bool) {
@@ -314,6 +329,7 @@ impl RichText {
             if !body.trim().is_empty() {
                 parts.push(RichText {
                     body,
+                    article: None,
                     entities: clip(&self.entities, start, units),
                 });
             }

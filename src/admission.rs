@@ -601,7 +601,8 @@ impl Context<'_> {
                 self.user,
                 self.chat,
             );
-            if self.config["attachments"]["rules"].is_object()
+            if rules.article.is_some()
+                || self.config["attachments"]["rules"].is_object()
                 || self.config["buttons"]["rules"].is_array()
                 || !rules.entities.is_empty()
                 || rules.body.encode_utf16().count() + question.body.encode_utf16().count() > 3800

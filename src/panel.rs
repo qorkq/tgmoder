@@ -65,8 +65,24 @@ pub(crate) fn apply_input(
             return Ok((config, page));
         }
         "e" | "" => {
-            let (mut updated, page) = change(&config, field, Some(value))?;
-            if template(field) {
+            let article = if template(field) && m["rich_message"].is_object() {
+                Some(crate::article_template::capture(m)?)
+            } else {
+                None
+            };
+            let (mut updated, page) = change(
+                &config,
+                field,
+                Some(if article.is_some() {
+                    "📰 Статья"
+                } else {
+                    value
+                }),
+            )?;
+            if let Some(post) = article {
+                updated[field] = json!(post.body);
+                updated["formatting"][field] = post.formatting;
+            } else if template(field) {
                 let rich = crate::rich_text::excerpt(m, text(&updated[field]));
                 updated["formatting"][field] = json!(rich.entities);
             }
@@ -235,7 +251,10 @@ impl App {
         if state.is_null()
             || (value.is_empty()
                 && state["op"] != "m"
-                && !(accepts_media && templates::attachment(m).is_some()))
+                && !(accepts_media && templates::attachment(m).is_some())
+                && !((template(field) || accepts_media)
+                    && state["op"] == "e"
+                    && m["rich_message"].is_object()))
         {
             return Ok(false);
         }

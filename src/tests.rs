@@ -4203,3 +4203,78 @@ async fn article_photos_share_a_revision_and_yield_to_other_jobs_between_files()
     assert!(f.requests("getFile").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn rich_rules_preview_publication_and_replacement_use_the_current_template() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        Ok(if method == "sendRichMessage" {
+            json!({"message_id":92})
+        } else {
+            v
+        })
+    }));
+    f.click(10, 10, "e:-1001:rules").await?;
+    let blocks = json!([{"type":"heading","size":1,"text":"Правила для {GROUP}"},
+        {"type":"paragraph","text":["👋 ",{"type":"bold","text":"Здравствуйте, {MENTION}!"}]},
+        {"type":"photo","photo":[{"file_id":"media123","file_unique_id":"hidden-id"}]}]);
+    f.app.update(&json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":11,"rich_message":{"blocks":blocks}}}),100).await?;
+    let cfg = f.app.config(-1001)?;
+    assert!(
+        cfg["formatting"]["rules"]["article"].is_object(),
+        "{:?}",
+        cfg["rules"]
+    );
+    assert!(!cfg.to_string().contains("hidden-id"));
+    f.click(10, 10, "t:-1001:accessRules.all").await?;
+    f.click(10, 10, "v:-1001:rules.all").await?;
+    f.app.update(&json!({"message":{"chat":chat_info(-1001),"message_id":503,"text":"/rules","from":{"id":42,"first_name":"Вася <&>"},"is_topic_message":true,"message_thread_id":98}}),100).await?;
+    let posts = f.requests("sendRichMessage");
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["chat_id"], 10);
+    assert_eq!(posts[1]["message_thread_id"], 98);
+    assert_eq!(
+        posts[1]["rich_message"]["blocks"][0]["text"],
+        "Правила для Test"
+    );
+    assert_eq!(
+        posts[1]["rich_message"]["blocks"][1]["text"][1]["text"][1]["url"],
+        "tg://user?id=42"
+    );
+    assert_eq!(
+        posts[1]["rich_message"]["blocks"][2]["photo"]["media"],
+        "media123"
+    );
+    assert!(posts[1].get("parse_mode").is_none());
+    f.click(10, 10, "e:-1001:rules").await?;
+    f.message(10, 10, 15, "Простые правила").await?;
+    f.message(-1001, 42, 16, "/rules").await?;
+    assert_eq!(f.requests("sendRichMessage").len(), 2);
+    assert_eq!(
+        f.requests("sendMessage").last().unwrap()["text"],
+        "Простые правила"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn articles_can_be_used_as_personal_replies_and_recurring_announcements() -> Result<()> {
+    let f = Fixture::new()?;
+    let post = json!({"message_id":98,"rich_message":{"blocks":[
+        {"type":"heading","size":2,"text":"Встреча в {GROUP}"},
+        {"type":"paragraph","text":"👋 {NAME}"}]}});
+    let (scheduled, _) =
+        panel::apply_input(json!({}), &json!({"op":"e","key":"repeatText"}), &post).unwrap();
+    assert_eq!(
+        scheduled["formatting"]["repeatText"]["article"]["blocks"][0]["type"],
+        "heading"
+    );
+    f.app.update(&json!({"message":{"chat":chat_info(-1001),"from":{"id":10},"message_id":99,"reply_to_message":post,"text":"/personal meet"}}),100).await?;
+    f.message(-1001, 42, 100, "/meet").await?;
+    let sent = f.requests("sendRichMessage");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["rich_message"]["blocks"][1]["text"], "👋 Test");
+    Ok(())
+}
