@@ -312,7 +312,7 @@ impl Context<'_> {
             self.store.invite(chat, inviter_id)?;
         }
         if self.role == "user" {
-            let moderated = cfg["checkJoin"] != false && self.check_profile().await?;
+            let moderated = cfg["checkJoin"] != false && self.check_profile(verified).await?;
             // A warning may leave the member in the group or trigger a sanction
             // at the warning limit. issue_challenge checks the live status before
             // sending the question and never replaces an existing restriction.
@@ -331,6 +331,16 @@ impl Context<'_> {
             self.store.remove(&greeted)?;
             return Ok(());
         }
+        self.welcome_member().await
+    }
+
+    pub(crate) async fn resume_join(&self, verified: bool) -> Result<()> {
+        if self.config["captcha"] == true && !verified {
+            return self
+                .issue_challenge(self.group(), true, false, false, None)
+                .await;
+        }
+        self.newcomer_reactions().await?;
         self.welcome_member().await
     }
 

@@ -212,29 +212,8 @@ impl Context<'_> {
                 }
             }
             if enabled("subscription") {
-                let channel = num(&self.config["requiredChannel"]);
-                let status = if channel < 0 {
-                    self.api
-                        .call("getChatMember", json!({"chat_id":channel,"user_id":uid}))
-                        .await
-                        .ok()
-                        .filter(|v| {
-                            v["user"]["id"] == uid
-                                && matches!(
-                                    text(&v["status"]),
-                                    "creator"
-                                        | "administrator"
-                                        | "member"
-                                        | "restricted"
-                                        | "left"
-                                        | "kicked"
-                                )
-                        })
-                } else {
-                    None
-                };
-                if let Some(v) = status {
-                    input["subscribed"] = json!(present(&v));
+                if let Some(ok) = self.subscribed(check == Check::Message).await {
+                    input["subscribed"] = json!(ok);
                 } else if required("subscription") {
                     anyhow::bail!("Telegram не подтвердил статус подписки на канал.");
                 }
@@ -275,16 +254,16 @@ impl Context<'_> {
         Ok(false)
     }
 
-    pub async fn check_profile(&self) -> Result<bool> {
+    pub async fn check_profile(&self, verified: bool) -> Result<bool> {
         let hit = self.decision(Check::Joined, false, 0, false, false).await?;
         if hit.is_null() || hit["action"] == "delete" {
             return Ok(false);
         }
-        self.automatic(&hit).await?;
+        self.automatic(&hit, Some(verified)).await?;
         Ok(true)
     }
 
-    async fn automatic(&self, hit: &Value) -> Result<()> {
+    async fn automatic(&self, hit: &Value, joined: Option<bool>) -> Result<()> {
         let result = self
             .punish(
                 self.actor(),
@@ -294,7 +273,14 @@ impl Context<'_> {
             )
             .await?;
         if hit["silent"] != true {
-            self.send_notice(result, true).await?;
+            if hit["rule"] == "subscription"
+                && hit["action"] == "mute"
+                && self.config["subscriptionSelf"] == true
+            {
+                self.subscription_notice(result, joined).await?;
+            } else {
+                self.send_notice(result, true).await?;
+            }
         }
         Ok(())
     }
@@ -423,7 +409,7 @@ impl Context<'_> {
             )
             .await;
         } else if hit["action"] != "delete" {
-            self.automatic(hit).await?;
+            self.automatic(hit, None).await?;
         } else if deletion.is_ok() {
             self.event(
                 crate::audit::Event::Deletion,

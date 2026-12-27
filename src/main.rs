@@ -35,6 +35,7 @@ mod rich_text;
 mod rosters;
 mod router;
 mod statistics;
+mod subscriptions;
 mod telegram_admin;
 mod templates;
 #[cfg(test)]

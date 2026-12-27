@@ -115,6 +115,35 @@ impl Context<'_> {
         Ok(card)
     }
 
+    pub(crate) async fn subscription_notice(
+        &self,
+        notice: Notice,
+        joined: Option<bool>,
+    ) -> Result<()> {
+        let mut card = self.notice_card(notice)?;
+        card.state["subscription"] = crate::subscriptions::policy(self.config);
+        card.state["joined"] = json!(joined);
+        let all = crate::subscriptions::ids(self.config);
+        let links = self.public_subscriptions().await;
+        if self.config["subscriptionAny"] == true {
+            card.body.push_str(
+                "\n\nПодпишитесь хотя бы на один из указанных чатов и пройдите проверку.",
+            );
+        } else {
+            card.body.push_str(
+                "\n\nПодпишитесь на обязательные каналы и группы, затем пройдите проверку.",
+            );
+        }
+        if links.len() < all.len() {
+            card.body
+                .push_str(" Ссылки на закрытые чаты можно получить у администратора.");
+        }
+        card.rows
+            .extend(links.into_iter().filter_map(|row| row.as_array().cloned()));
+        card.row(&[("✅ Проверить подписку", "subcheck")]);
+        card.publish(self, false, self.group(), true).await
+    }
+
     pub async fn send_notice(&self, notice: Notice, automatic: bool) -> Result<()> {
         let dest = if automatic {
             self.group()
@@ -211,6 +240,48 @@ impl App {
         let chat = self.api.call("getChat", json!({"chat_id":group})).await?;
         ensure!(chat["id"] == group, "{STALE}");
         let ctx = self.context(&chat, &q["from"], m, &config, &role, now);
+        if op == "subcheck" {
+            ensure!(
+                actor == id
+                    && dest == group
+                    && config["subscriptionSelf"] == true
+                    && config["subscription"] == "mute"
+                    && state["operation"]["action"] == "mute"
+                    && state["operation"]["moderator"] == actor
+                    && state["subscription"] == crate::subscriptions::policy(&config)
+                    && self
+                        .store
+                        .get(&format!("captcha:{group}:{id}"), 0)?
+                        .is_null(),
+                "{STALE}"
+            );
+            match ctx.subscribed(false).await {
+                Some(true) => {}
+                Some(false) => return Ok(
+                    "Подписка пока не подтверждена. Вступите в нужные чаты и попробуйте ещё раз."
+                        .into(),
+                ),
+                None => {
+                    return Ok("Telegram не подтвердил подписку. Повторите проверку позже.".into());
+                }
+            }
+            // The identical ticket and Telegram permission set are checked again
+            // inside punish_checked before reverting this specific restriction.
+            ctx.punish_checked(
+                id,
+                "unmute",
+                0,
+                "Подписка подтверждена",
+                Some(&state["operation"]),
+            )
+            .await?;
+            self.store.remove_state(&key, &state)?;
+            if let Some(verified) = state["joined"].as_bool() {
+                ctx.resume_join(verified).await?;
+            }
+            let _=self.edit(m,json!({"text":format!("{}\n\n<b>Подписка подтверждена. Ограничение снято.</b>",text(&state["original"])),"parse_mode":"HTML"})).await;
+            return Ok("Подписка подтверждена.".into());
+        }
         if matches!(op, "info" | "roles" | "warnings" | "askmute" | "askban")
             || op == "free"
             || op.starts_with("free.")

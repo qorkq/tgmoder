@@ -3376,3 +3376,183 @@ async fn keyword_editor_wires_an_existing_command_and_handles_media_captions() -
     assert_eq!(posted[before + 1]["text"], "Отправьте /staff");
     Ok(())
 }
+
+impl Fixture {
+    fn memberships(&mut self) -> Rc<RefCell<Value>> {
+        let states = Rc::new(RefCell::new(
+            json!({"-5001":"left","-5002":"member","bot":"administrator"}),
+        ));
+        let copy = states.clone();
+        let base = self.app.api.mock.take().unwrap();
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let v = base(method, body)?;
+            let target = match &body["chat_id"] {
+                h if h == "@required" => -5001,
+                n => num(n),
+            };
+            if !matches!(target, -5001 | -5002) {
+                return Ok(v);
+            }
+            if method == "getChat" {
+                let mut info = json!({"id":target,"title":"Закрытый <чат>","type":"channel","invite_link":"https://t.me/+must_not_leak"});
+                if target == -5001 {
+                    info["username"] = json!("required");
+                }
+                return Ok(info);
+            }
+            if method == "getChatMember" {
+                let state = copy.borrow();
+                let uid = num(&body["user_id"]);
+                let status = match uid {
+                    999 => &state["bot"],
+                    10 => return Ok(v),
+                    _ => &state[target.to_string()],
+                };
+                if status == "error" {
+                    anyhow::bail!("проверка недоступна");
+                }
+                return Ok(json!({"status":status,"user":{"id":uid}}));
+            }
+            Ok(v)
+        }));
+        states
+    }
+}
+
+#[tokio::test]
+async fn membership_editor_verifies_both_admins_resolves_aliases_and_removes_last_requirement()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.memberships();
+    let page = panel::view(&chat_info(-1001), &f.app.config(-1001)?, "checks");
+    assert_eq!(
+        callback_for(&page, "📢 Обязательные подписки · 0"),
+        "s:-1001:subscriptions"
+    );
+    f.click(10, 10, "e:-1001:subAdd").await?;
+    f.message(10, 10, 1, "https://t.me/required").await?;
+    assert_eq!(subscriptions::ids(&f.app.config(-1001)?), [-5001]);
+    f.click(10, 10, "e:-1001:subAdd").await?;
+    f.message(10, 10, 2, "-5002").await?;
+    assert_eq!(subscriptions::ids(&f.app.config(-1001)?), [-5001, -5002]);
+    for value in [
+        "-1001",
+        "10",
+        "https://t.me/+private",
+        "@required",
+        "https://t.me/required/7",
+    ] {
+        assert!(f.app.add_subscription(-1001, 10, value).await.is_err());
+    }
+    let menu = subscriptions::render(-1001, &f.app.config(-1001)?, "subscriptions").unwrap();
+    assert!(text(&menu["text"]).contains("&lt;чат&gt;"));
+    assert!(!menu.to_string().contains("must_not_leak"));
+    f.click(10, 10, "t:-1001:subscription.mute").await?;
+    f.click(10, 10, "sub:-1001:self").await?;
+    f.click(10, 10, "sub:-1001:any").await?;
+    assert_eq!(f.app.config(-1001)?["subscriptionAny"], true);
+    f.click(10, 10, "sub:-1001:remove.-5001").await?;
+    assert_eq!(f.app.config(-1001)?["requiredChannel"], -5002);
+    f.click(10, 10, "sub:-1001:remove.-5002").await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["subscription"], "off");
+    assert_eq!(cfg["subscriptionSelf"], false);
+    live.borrow_mut()["bot"] = json!("member");
+    assert!(
+        f.app
+            .add_subscription(-1001, 10, "@required")
+            .await
+            .is_err()
+    );
+    live.borrow_mut()["bot"] = json!("administrator");
+    assert!(
+        f.app
+            .add_subscription(-1001, 11, "@required")
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn subscription_recheck_matches_one_automute_and_never_undoes_moderator_actions() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    let status = f.memberships();
+    let config = json!({"subscription":"mute","subscriptionSelf":true,"requiredChannel":-5001,"requiredChats":[-5002]});
+    f.app.store.save(-1001, &config, 90)?;
+    f.message(-1001, 42, 1, "Тест").await?;
+    let first = f.requests("sendMessage").pop().unwrap();
+    let recheck = callback_for(&first, "✅ Проверить подписку");
+    assert!(first.to_string().contains("https://t.me/required"));
+    assert!(!first.to_string().contains("must_not_leak"));
+    f.click(-1001, 42, &recheck).await?;
+    f.click(-1001, 10, &recheck).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    status.borrow_mut()["-5001"] = json!("member");
+    f.click(-1001, 42, &recheck).await?;
+    f.click(-1001, 42, &recheck).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 2);
+    assert!(f.app.store.get("sanction:-1001:42", 0)?.is_null());
+    status.borrow_mut()["-5001"] = json!("left");
+    f.message(-1001, 42, 2, "Тест 2").await?;
+    let other = callback_for(
+        &f.requests("sendMessage").pop().unwrap(),
+        "✅ Проверить подписку",
+    );
+    f.message(-1001, 10, 3, "/mute 42 1ч флуд").await?;
+    status.borrow_mut()["-5001"] = json!("member");
+    f.click(-1001, 42, &other).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 4);
+    assert_eq!(f.app.store.get("sanction:-1001:42", 0)?["moderator"], 10);
+    Ok(())
+}
+
+#[tokio::test]
+async fn membership_checks_handle_unknown_status_lost_rights_and_any_mode() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let state = f.memberships();
+    let mut cfg = json!({"subscription":"ban","requiredChannel":-5001,"requiredChats":[-5002],"subscriptionAny":true});
+    f.app.store.save(-1001, &cfg, 90)?;
+    f.message(-1001, 42, 1, "Есть одна подписка").await?;
+    state.borrow_mut()["-5002"] = json!("error");
+    f.message(-1001, 43, 2, "Статус неизвестен").await?;
+    cfg["subscriptionAny"] = json!(false);
+    state.borrow_mut()["bot"] = json!("member");
+    f.app.store.save(-1001, &cfg, 90)?;
+    f.message(-1001, 44, 3, "Нет прав в канале").await?;
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("deleteMessage").is_empty());
+    state.borrow_mut()["bot"] = json!("administrator");
+    state.borrow_mut()["-5002"] = json!("member");
+    f.message(-1001, 45, 4, "Не подписан").await?;
+    assert_eq!(f.requests("banChatMember")[0]["user_id"], 45);
+    Ok(())
+}
+
+#[tokio::test]
+async fn confirming_a_subscription_does_not_skip_the_join_captcha() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    let state = f.memberships();
+    f.app.store.save(
+        -1001,
+        &json!({"subscription":"mute","subscriptionSelf":true,"requiredChannel":-5001,
+        "captcha":true,"captchaMode":"button","checkJoin":true}),
+        90,
+    )?;
+    f.join(-1001, 42, 1).await?;
+    let recheck = callback_for(&f.requests("sendMessage")[0], "✅ Проверить подписку");
+    assert!(f.app.store.get("captcha:-1001:42", 0)?.is_null());
+    state.borrow_mut()["-5001"] = json!("member");
+    f.click(-1001, 42, &recheck).await?;
+    let challenge = f.app.store.get("captcha:-1001:42", 0)?;
+    assert_eq!(challenge["mode"], "button");
+    assert_eq!(f.requests("restrictChatMember").len(), 3);
+    assert_eq!(
+        f.requests("restrictChatMember")[2]["permissions"]["can_send_messages"],
+        false
+    );
+    Ok(())
+}

@@ -20,6 +20,9 @@ impl Guard {
         api.mock = Some(Box::new(move |method, body| {
             log.borrow_mut().push((method.into(), body.clone()));
             Ok(match method {
+                "getChatMember" if body["user_id"] == 999 && body["chat_id"] == -1011 => {
+                    json!({"user":{"id":999},"status":"administrator"})
+                }
                 "getChatMember" => json!({"user":{"id":body["user_id"]},"status":"left"}),
                 _ => json!(true),
             })
@@ -328,6 +331,10 @@ async fn native_decisions_verify_profiles_and_replayed_updates_have_no_effect() 
         (json!({"approval":"auto"}), "approve"),
         (json!({"approval":"auto", "avatar":"ban"}), "queue"),
         (json!({"approval":"auto", "subscription":"kick"}), "queue"),
+        (
+            json!({"approval":"auto", "subscription":"kick","requiredChannel":-1012}),
+            "queue",
+        ),
         (
             json!({"approval":"auto", "subscription":"kick","requiredChannel":-1011}),
             "decline",

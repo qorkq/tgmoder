@@ -145,6 +145,11 @@ impl App {
             }
         } else if let Some(event) = u.get("chat_member") {
             let chat = &event["chat"];
+            self.store.remove(&format!(
+                "subscription-ok:{}:{}",
+                num(&chat["id"]),
+                num(&event["new_chat_member"]["user"]["id"])
+            ))?;
             if chat["type"] == "channel" {
                 return Ok(());
             }

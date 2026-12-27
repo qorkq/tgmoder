@@ -37,6 +37,10 @@ fn transferable(key: &str, defaults: &Value) -> bool {
     if matches!(
         key,
         "requiredChannel"
+            | "requiredChats"
+            | "subscriptionTitles"
+            | "subscriptionAny"
+            | "subscriptionSelf"
             | "subscription"
             | "blacklist"
             | "exceptChannels"

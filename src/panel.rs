@@ -83,7 +83,8 @@ use tgmoderator::{commands, settings};
 
 pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
-    crate::audit::render(id, config, page)
+    let view = crate::subscriptions::render(id, config, page)
+        .or_else(|| crate::audit::render(id, config, page))
         .or_else(|| crate::group_modes::render(id, config, page, chrono::Utc::now().timestamp()))
         .or_else(|| crate::blocked_media::render(id, config, page))
         .or_else(|| repeat::render(id, config, page))
@@ -102,7 +103,8 @@ pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
                     page
                 },
             )
-        })
+        });
+    crate::subscriptions::decorate(view, id, config, page)
 }
 
 fn edit_page<'a>(field: &str, page: &'a str) -> &'a str {
@@ -256,7 +258,15 @@ impl App {
         if field == "requireChangeInfo" {
             self.require_founder(group, uid).await?;
         }
-        let (mut config, page) = match apply_input(self.config(group)?, &state, m) {
+        let edited = if field == "subAdd" && state["op"] == "e" {
+            self.add_subscription(group, uid, value)
+                .await
+                .map(|c| (c, "subscriptions".to_owned()))
+                .map_err(|e| e.to_string())
+        } else {
+            apply_input(self.config(group)?, &state, m)
+        };
+        let (mut config, page) = match edited {
             Ok(data) => data,
             Err(error) => {
                 self.api.send(id, json!({"text":error})).await?;
@@ -303,6 +313,9 @@ impl App {
                     && (field != "logChat" || me["can_post_messages"] == true),
                 "Добавьте бота в указанный чат как администратора и проверьте его права."
             );
+        }
+        if field == "requiredChannel" {
+            crate::subscriptions::single_target(&mut config);
         }
         if field == "logChat" {
             config["logEvents"] = Value::Null;
@@ -443,6 +456,7 @@ impl App {
             self.require_founder(group, uid).await?;
         }
         match op {
+            "sub" => return self.subscription_action(q, &chat, key, now).await,
             "audit" => return self.audit_callback(q, &chat, key, now).await,
             "mode" => return self.mode_callback(q, &chat, key, now).await,
             "files" => return self.blocked_file(q, group, key, now).await,
@@ -537,7 +551,7 @@ impl App {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
                     "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(format!("Пришлите через запятую слова и фразы, которые нужно {}. Для отмены — /cancel.",if op=="a" {"добавить"} else {"удалить"})),
-                    "e"=>repeat::prompt(key).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
+                    "e"=>crate::subscriptions::prompt(key).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
                     _=>None,
                 };
                 let Some(prompt) = prompt else {
