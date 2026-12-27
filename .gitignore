@@ -1,0 +1,10 @@
+/target/
+.env
+.env.*
+!.env.example
+*.sqlite*
+*.db
+*.db-shm
+*.db-wal
+*.log
+.DS_Store
