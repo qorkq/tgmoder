@@ -97,7 +97,7 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
     }
     let view = match page {
         "topics" => screen(
-            "🗂 <b>Выбрать Тему</b>\n\nОткройте нужную тему в группе и отправьте /topic_default. В эту тему я буду отправлять сообщения, которые не являются ответом на команду.",
+            "<b>Тема для уведомлений</b>\n\nОткройте нужную тему в группе и отправьте /topic_default. В эту тему я буду отправлять сообщения, которые не являются ответом на команду.",
             vec![
                 vec![
                     json!({"text":"💬 Информация","url":"https://telegram.org/blog/topics-in-groups-collectible-usernames/ru"}),
@@ -112,13 +112,13 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                 _ => "off",
             };
             let status = match action {
-                "unpin" => "📌 Удалить из закрепленных",
+                "unpin" => "📌 Откреплять записи",
                 "delete" => "🗑 Удалять сообщения",
                 _ => "❌ Выкл",
             };
             let option = |label: &str, value: &str| {
                 let text = if value == action {
-                    format!("» {label} «")
+                    format!("{label} ✓")
                 } else {
                     label.to_owned()
                 };
@@ -126,11 +126,11 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             };
             screen(
                 &format!(
-                    "📣 <b>Группа обсуждения</b>\n\nВыберите, что делать с сообщениями, которые автоматически пересылаются в группу из привязанного канала.\n\n<b>Статус:</b> {status}"
+                    "<b>Обсуждение публикаций</b>\n\nTelegram пересылает сюда новые записи связанного канала. Можно оставить их в группе, снять закрепление или удалить.\n\nТекущее действие  <b>{status}</b>"
                 ),
                 vec![
                     option("✖️ Отключить", "off"),
-                    option("📌 Удалить из закрепленных", "unpin"),
+                    option("📌 Откреплять записи", "unpin"),
                     option("🗑 Удалять сообщения", "delete"),
                     vec![go("🪧 Первый комментарий", "comment")],
                     back("more"),
@@ -145,21 +145,21 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             };
             screen(
                 &format!(
-                    "🪧 <b>Первый комментарий</b>\n\nБот будет отправлять первый комментарий под каждой новой публикацией привязанного канала.\n\n<b>Статус:</b> {status}"
+                    "<b>Первый комментарий</b> · {status}\n\nПод каждой новой записью связанного канала я оставлю сообщение. Например, можно напомнить о правилах обсуждения."
                 ),
                 vec![
                     vec![
                         set("✔️ Включить", "commentOn.on"),
                         set("✖️ Отключить", "commentOn.off"),
                     ],
-                    vec![go("✍🏻 Настроить сообщение", "edit_commentText")],
+                    vec![go("✏️ Редактировать сообщение", "edit_commentText")],
                     back("discussion"),
                 ],
             )
         }
         "log" => {
             let mut body = String::from(
-                "🔍 <b>Канал Событий</b>\n\nБот будет отправлять сюда уведомления о действиях модераторов и автоматических ограничениях.\n\nВы можете добавить публичный или приватный канал. Вы должны быть его владельцем. Назначьте бота администратором канала с правом публиковать сообщения.",
+                "<b>Канал событий</b>\n\nЗдесь можно вести журнал действий модераторов и автоматических ограничений. Подключите свой канал и разрешите мне публиковать в нём сообщения. Для копий содержимого нужен закрытый канал.",
             );
             if let Some(id) = config["logChat"].as_i64().filter(|id| *id < 0) {
                 let _ = write!(body, "\n\n<b>Канал:</b> <code>{id}</code>");
@@ -167,10 +167,7 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             screen(
                 &body,
                 vec![
-                    vec![button(
-                        "➕ Добавить Канал Событий",
-                        format!("e:{chat}:logChat"),
-                    )],
+                    vec![button("➕ Подключить канал", format!("e:{chat}:logChat"))],
                     back("more"),
                 ],
             )
@@ -199,9 +196,9 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             ],
         ),
         "permissions" => screen(
-            "🔏 <b>Разрешения</b>\n\nНастройте права пользователей и администраторов группы.",
+            "<b>Права доступа</b>\n\nРешите, кто может менять настройки, пользоваться командами и работать от имени группы. Для отдельных задач можно создать свою роль.",
             vec![
-                vec![go("🕹 Права на команды", "command_access")],
+                vec![go("🗝 Доступ к командам", "command_access")],
                 vec![go("👻 Анонимный администратор", "anonymous")],
                 vec![go("⚙️ Изменение настроек", "access")],
                 vec![go("🧰 Свои роли", "named")],
@@ -316,7 +313,7 @@ mod tests {
     #[test]
     fn discussion_and_comment_settings_follow_the_saved_state() {
         let rows = keyboard(&json!({}), "discussion");
-        assert_eq!(rows[0][0]["text"], "» ✖️ Отключить «");
+        assert_eq!(rows[0][0]["text"], "✖️ Отключить ✓");
         assert_eq!(
             rows[1][0]["callback_data"],
             "t:-1001:discussionAction.unpin"
@@ -328,7 +325,7 @@ mod tests {
         assert_eq!(rows[3][0]["callback_data"], "s:-1001:comment");
         assert_eq!(rows[4][0]["callback_data"], "s:-1001:more");
         let rows = keyboard(&json!({"discussionAction":"delete"}), "discussion");
-        assert_eq!(rows[2][0]["text"], "» 🗑 Удалять сообщения «");
+        assert_eq!(rows[2][0]["text"], "🗑 Удалять сообщения ✓");
         let rows = keyboard(&json!({}), "comment");
         assert_eq!(rows[1][0]["callback_data"], "s:-1001:edit_commentText");
         assert_eq!(rows[2][0]["callback_data"], "s:-1001:discussion");

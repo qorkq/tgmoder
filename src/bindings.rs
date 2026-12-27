@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use std::fmt::Write;
 
 const CATEGORIES: [(&str, &str, &str); 3] = [
-    ("custom", "📱", "Персональные команды"),
-    ("replies", "📞", "Персональные ответы"),
-    ("aliases", "👣", "Псевдонимы команд"),
+    ("custom", "⌨️", "Свои команды"),
+    ("replies", "💬", "Автоответы"),
+    ("aliases", "↪️", "Псевдонимы"),
 ];
 const LIMIT: usize = 50;
 const PAGE: usize = 8;
@@ -100,7 +100,7 @@ fn category_list(chat: i64, config: &Value, id: &str, title: &str, index: usize)
 }
 
 fn custom_menu(chat: i64, active: &str) -> Value {
-    let body = "📱 <b>Персональные команды</b>\nБот отправляет заданный текст по команде.\n\n📞 <b>Персональные ответы</b>\nВыберите точную фразу, отдельное слово или часть текста. К ответу можно добавить другую персональную команду.\n\n👣 <b>Псевдонимы команд</b>\nДобавьте другое имя существующей команды. Права и аргументы сохраняются.";
+    let body = "<b>Команды и автоответы</b>\n\n<b>Команда</b> вызывает подготовленное сообщение. Например, по /faq можно отправлять ответы на частые вопросы.\n\n<b>Автоответ</b> срабатывает на фразу, слово или часть текста без команды.\n\n<b>Псевдоним</b> даёт команде ещё одно имя. Права на её запуск сохраняются.";
     let mut rows = vec![];
     for (id, icon, title) in CATEGORIES {
         let selected = active == id;
@@ -110,7 +110,7 @@ fn custom_menu(chat: i64, active: &str) -> Value {
             "s",
             if selected { "custom" } else { &key },
             &if selected {
-                format!("{icon} » {title} «")
+                format!("{icon} {title} ⌃")
             } else {
                 format!("{icon} {title}")
             },
@@ -156,7 +156,7 @@ pub fn render(chat: i64, config: &Value, screen: &str) -> Option<Value> {
                 "✔️ Включено"
             };
             let body = format!(
-                "🎭 <b>Волшебные Стикеры И GIF</b>\n\nНазначьте стикеру или GIF команду. Когда участник отправит его в чат, бот выполнит команду с учётом прав отправителя.\n\n<b>Состояние</b> — {status}"
+                "<b>Стикеры и GIF как команды</b>\n{status}\n\nПривяжите команду к стикеру или GIF. Я выполню её, только если отправитель имеет право вызвать эту команду обычным способом."
             );
             Some(page(
                 &body,
@@ -165,13 +165,13 @@ pub fn render(chat: i64, config: &Value, screen: &str) -> Option<Value> {
                         button(chat, "t", "magicOn.on", "✔️ Включить"),
                         button(chat, "t", "magicOn.off", "✖️ Отключить"),
                     ],
-                    vec![button(chat, "s", "magic_help", "⚛️ Как их настроить?")],
+                    vec![button(chat, "s", "magic_help", "Как привязать команду")],
                     vec![button(chat, "s", "more", "🔙 Назад")],
                 ],
             ))
         }
         "magic_help" => Some(page(
-            "⚛️ <b>Как настроить стикеры и GIF</b>\n\n1. Отправьте стикер или GIF в группу.\n2. Ответьте на него сообщением <code>/magic !команда</code>. Например, <code>/magic !mute 15м флуд</code>.\n3. Чтобы применить команду к участнику, отправьте привязанный стикер или GIF в ответ на его сообщение.\n\nЧтобы снять привязку, ответьте на стикер или GIF командой /unmagic.\n\nУправлять привязками могут администраторы.",
+            "<b>Как привязать команду</b>\n\n1. Отправьте стикер или GIF в группу.\n2. Ответьте на него сообщением <code>/magic !команда</code>. Например, <code>/magic !mute 15м флуд</code>.\n3. Чтобы применить команду к участнику, отправьте привязанный стикер или GIF в ответ на его сообщение.\n\nЧтобы снять привязку, ответьте на стикер или GIF командой /unmagic.\n\nУправлять привязками могут администраторы.",
             vec![vec![button(chat, "s", "magic", "🔙 Назад")]],
         )),
         _ => {
@@ -450,7 +450,7 @@ mod tests {
             assert_eq!(rows[i][0]["callback_data"], format!("s:-1001:bind_{id}"));
             let active = render(-1001, &config, &format!("bind_{id}")).unwrap();
             let open = &active["reply_markup"]["inline_keyboard"];
-            assert!(open[i][0]["text"].as_str().unwrap().contains('»'));
+            assert!(open[i][0]["text"].as_str().unwrap().contains('⌃'));
             assert_eq!(open[i + 1][0]["text"], "🔤 Список");
             assert_eq!(
                 open[i + 2][0]["callback_data"],

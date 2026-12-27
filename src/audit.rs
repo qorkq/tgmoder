@@ -466,7 +466,7 @@ impl App {
             let key = field.split(['.', ':']).next().unwrap_or_default();
             let field = tgmoderator::settings::field_label(key).unwrap_or_else(|| {
                 match key {
-                    "resp" => "Персональные команды",
+                    "resp" => "Команды и автоответы",
                     "roleset" => "Свои роли",
                     "joinBlock" | "joinAccess" | "joinBlockTime" => "Блокировки → Вход в группу",
                     "leaveBlock" | "leaveBlockTime" => "Блокировки → Выход из группы",
@@ -474,7 +474,7 @@ impl App {
                     "period" => "Настройки наказания",
                     _ if key.starts_with("captcha") => "Капча",
                     _ if key.starts_with("guard") => "Бот-страж",
-                    _ if key.starts_with("repeat") => "Повторяющиеся сообщения",
+                    _ if key.starts_with("repeat") => "Публикации по расписанию",
                     _ if key.starts_with("bind_") => "Команды и автоответы",
                     _ => "Модерация группы",
                 }

@@ -22,7 +22,7 @@ fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
         "rules" => ("📜 Правила", "rules"),
         "welcome" => ("💬 Приветствие", "welcome"),
         "goodbye" => ("👋🏻 Прощание", "goodbye"),
-        _ if repeat_parent.is_some() => ("🕑 Повторяющиеся сообщения", repeat_parent.as_deref()?),
+        _ if repeat_parent.is_some() => ("🗓 Публикации по расписанию", repeat_parent.as_deref()?),
         "commentText" => ("🪧 Первый комментарий", "comment"),
         _ => return None,
     };
@@ -40,7 +40,7 @@ fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
             .is_some_and(|rows| !rows.is_empty()),
     );
     let body = format!(
-        "<b>{title}</b>\n\n📄 Текст {text}\n📸 Медиа {media}\n🔠 URL - кнопки {buttons}\n\n👉🏻 Выберите, что хотите настроить. Чтобы запретить пересылку и сохранение, добавьте в текст <code>&lt;protected&gt;</code>."
+        "<b>{title}</b>\n\nТекст  {text}\nВложение  {media}\nКнопки  {buttons}\n\nСоберите сообщение из нужных частей и проверьте его целиком. Чтобы ограничить сохранение и пересылку, добавьте в текст <code>&lt;protected&gt;</code>."
     );
     let preview = |label: &str, part: &str| button(label, format!("v:{chat}:{key}.{part}"));
     let row = |label: &str, op: &str, part: &str| {
@@ -51,9 +51,9 @@ fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
     };
     let mut rows = vec![
         row("📄 Текст", "e", "text"),
-        row("📸 Медиа", "m", "media"),
-        row("🔠 URL - кнопки", "b", "buttons"),
-        vec![preview("👀 Полный предпросмотр", "all")],
+        row("📎 Вложение", "m", "media"),
+        row("🔗 Кнопки", "b", "buttons"),
+        vec![preview("Посмотреть сообщение целиком", "all")],
     ];
     if key == "welcome" {
         rows.push(vec![button(
@@ -75,7 +75,7 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
     let go = |label: &str, page: &str| button(label, format!("s:{chat}:{page}"));
     let back = |parent: &str| vec![go("🔙 Назад", parent)];
     let edit = |label: &str, key: &str| button(label, format!("e:{chat}:{key}"));
-    let rights = || vec![go("🕹 Права на команды", "command_access")];
+    let rights = || vec![go("🗝 Доступ к командам", "command_access")];
     let set = |label: &str, key: &str| button(label, format!("t:{chat}:{key}"));
     let toggle = |label: &str, key: &str| {
         let state = if config[key] == true {
@@ -87,9 +87,9 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
     };
     let view = match page {
         "rules" => screen(
-            "📜 <b>Правила группы</b>\nВ этом меню вы можете управлять правилами группы, которые будут отображаться с командой /rules.\n\n<i>Чтобы изменить, кто может использовать команду /rules, перейдите в раздел «Права на команды».</i>",
+            "<b>Правила чата</b>\n\nЭто сообщение я покажу по команде /rules. Можно добавить иллюстрацию и кнопки со ссылками.\n\nВ разделе «Доступ к командам» выберите, кто может запросить правила и куда придёт ответ.",
             vec![
-                vec![go("✍🏻 Настроить сообщение", "edit_rules")],
+                vec![go("✏️ Редактировать сообщение", "edit_rules")],
                 rights(),
                 back("main"),
             ],
@@ -110,31 +110,31 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
         "welcome" | "goodbye" => {
             let enabled = format!("{page}On");
             let status = if config[&enabled] == true {
-                "Вкл ✅"
+                "включено"
             } else {
-                "Выкл ❌"
+                "выключено"
             };
             let (body, mode) = if page == "welcome" {
                 let mode = if config["welcomeOnce"] == true {
-                    "отправка приветствия только при первом присоединении пользователя к группе"
+                    "только при первом входе"
                 } else {
-                    "отправка приветствия при каждом присоединении пользователей в группе"
+                    "при каждом входе"
                 };
                 (
                     format!(
-                        "💬 <b>Приветственное сообщение</b>\n\nВ этом меню вы можете установить приветственное сообщение, которое будет отправлено, когда пользователь присоединяется к группе.\n\n<b>Статус:</b> {status}\n<b>Режим:</b> {mode}"
+                        "<b>Приветствие</b> · {status}\n\nКогда приветствие включено, я отправляю его {mode}. Расскажите, с чего начать, или добавьте кнопку с правилами.\n\nДля входа по заявке место отправки выбирается в разделах «Заявки на вход» и «Бот-страж»."
                     ),
                     vec![
-                        set("🛎 всегда отправлять", "welcomeOnce.off"),
-                        set("1️⃣отправить 1 раз", "welcomeOnce.on"),
+                        set("При каждом входе", "welcomeOnce.off"),
+                        set("Только в первый раз", "welcomeOnce.on"),
                     ],
                 )
             } else {
                 (
                     format!(
-                        "👋🏻 <b>Прощание</b>\nВ этом меню вы можете установить прощальное сообщение, которое будет отправлено, когда кто-то покинет группу.\n\n<b>Статус:</b> {status}"
+                        "<b>Прощание</b> · {status}\n\nКогда участник выйдет из группы, я отправлю это сообщение в чат. Если включить личную отправку, его увидит только сам участник, который уже открыл диалог со мной."
                     ),
-                    vec![toggle("💌 Отправить в приватный чат", "goodbyePrivate")],
+                    vec![toggle("💌 Отправлять в личный чат", "goodbyePrivate")],
                 )
             };
             screen(
@@ -144,10 +144,10 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                         set("✖️ Отключить", &format!("{enabled}.off")),
                         set("✔️ Включить", &format!("{enabled}.on")),
                     ],
-                    vec![go("✍🏻 Настроить сообщение", &format!("edit_{page}"))],
+                    vec![go("✏️ Редактировать сообщение", &format!("edit_{page}"))],
                     mode,
                     vec![toggle(
-                        "♻️ Удалять последнее сообщение",
+                        "♻️ Удалять предыдущее сообщение бота",
                         &format!("{page}Clean"),
                     )],
                     back("main"),
@@ -158,22 +158,22 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             let link = config["link"]
                 .as_str()
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Отключено");
+                .unwrap_or("Своя ссылка не задана.");
             let body = format!(
-                "🔗 <b>Ссылка группы</b>\nЗдесь вы можете установить персональную ссылку группы, которую можно вызвать командой /link.\n\n<b>Статус:</b> {}",
+                "<b>Ссылка для участников</b>\n\nЭту ссылку получают участники по команде /link. Администратор с правом приглашать людей может создать отдельное приглашение с лимитом или сроком действия.\n\n{}",
                 escape(link)
             );
             screen(
                 &body,
-                vec![vec![edit("✍ Установить", "link")], back("main")],
+                vec![vec![edit("✏️ Изменить ссылку", "link")], back("main")],
             )
         }
         "repeat" => {
             let minutes = config["repeatMinutes"].as_i64().unwrap_or(60);
             screen(
-                "🕑 <b>Повторяющиеся сообщения</b>\nБот будет публиковать сообщение через заданный интервал. Очистите текст, чтобы остановить публикации.",
+                "🕑 <b>Публикации по расписанию</b>\nБот будет публиковать сообщение через заданный интервал. Очистите текст, чтобы остановить публикации.",
                 vec![
-                    vec![go("✍🏻 Настроить сообщение", "edit_repeatText")],
+                    vec![go("✏️ Редактировать сообщение", "edit_repeatText")],
                     vec![edit(
                         &format!("🕑 Интервал · {minutes} мин."),
                         "repeatMinutes",
@@ -211,7 +211,7 @@ mod tests {
         for key in ["welcome", "goodbye"] {
             let view = render(-123, &json!({}), key).unwrap();
             let rows = &view["reply_markup"]["inline_keyboard"];
-            assert!(view["text"].as_str().unwrap().contains("Выкл ❌"));
+            assert!(view["text"].as_str().unwrap().contains("выключено"));
             assert_eq!(rows[0][0]["callback_data"], format!("t:-123:{key}On.off"));
             assert_eq!(rows[0][1]["callback_data"], format!("t:-123:{key}On.on"));
             assert_eq!(rows[1][0]["callback_data"], format!("s:-123:edit_{key}"));
@@ -231,13 +231,18 @@ mod tests {
         )
         .unwrap();
         let text = view["text"].as_str().unwrap();
-        assert!(text.contains("Вкл ✅") && text.contains("только при первом"));
+        assert!(text.contains("включено") && text.contains("только при первом"));
         assert_eq!(
             view["reply_markup"]["inline_keyboard"][3][0]["text"],
-            "♻️ Удалять последнее сообщение ✔️"
+            "♻️ Удалять предыдущее сообщение бота ✔️"
         );
         let view = render(-123, &json!({}), "link").unwrap();
-        assert!(view["text"].as_str().unwrap().ends_with("Отключено"));
+        assert!(
+            view["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Своя ссылка не задана.")
+        );
         assert_eq!(
             view["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
             "e:-123:link"

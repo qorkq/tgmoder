@@ -3867,7 +3867,7 @@ async fn invite_approval_removes_the_limit_and_invalidates_old_buttons_and_promp
     f.mock_invites(false);
     f.message(-1001, 20, 1, "/link").await?;
     let first = f.requests("sendMessage").pop().unwrap();
-    f.click(-1001, 20, &callback_for(&first, "📋 Приглашения"))
+    f.click(-1001, 20, &callback_for(&first, "👥 Лимит участников"))
         .await?;
     let after = || f.requests("editMessageText").pop().unwrap();
     f.click(-1001, 20, &callback_for(&after(), "✏️ Указать число"))
@@ -3882,9 +3882,14 @@ async fn invite_approval_removes_the_limit_and_invalidates_old_buttons_and_promp
     assert_eq!(f.app.store.get("invite:-1001:88", 101)?["limit"], 0);
     f.app.update(&input(20, 88, "12"), 102).await?;
     assert_eq!(f.app.store.get("invite:-1001:88", 102)?["limit"], 12);
-    f.click(-1001, 20, &callback_for(&after(), "📬 Режим одобрения ✖️"))
+    f.click(
+        -1001,
+        20,
+        &callback_for(&after(), "📬 Вход по заявке · нет"),
+    )
+    .await?;
+    f.click(-1001, 20, &callback_for(&after(), "⏱ Срок действия"))
         .await?;
-    f.click(-1001, 20, &callback_for(&after(), "⏱ До")).await?;
     f.click(-1001, 20, &callback_for(&after(), "7 дней"))
         .await?;
     f.click(-1001, 20, &callback_for(&first, "✅ Создать ссылку"))

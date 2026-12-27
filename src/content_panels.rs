@@ -83,7 +83,12 @@ const MEDIA: &[(&str, &[Item])] = &[
             ("caps", "🆎", "Заглавные буквы", "All caps"),
             ("game", "🎮", "Игры", "Games"),
             ("spoiler", "🗯", "Спойлер", "Text spoilers"),
-            ("media_spoiler", "🌌", "Спойлер Медиа", "Media spoilers"),
+            (
+                "media_spoiler",
+                "🌌",
+                "Медиа со спойлером",
+                "Media spoilers",
+            ),
         ],
     ),
 ];
@@ -198,8 +203,8 @@ fn sanction_rows(
 fn alphabet(chat: i64, config: &Value, selected: &str) -> Value {
     let lang = Lang(config["lang"] == "en");
     let mut text = String::from(lang.pick(
-        "🕉 <b>Алфавиты</b>\n\nВыберите наказание для любого пользователя, отправляющего сообщения, написанные определенными алфавитами.\n",
-        "🕉 <b>Alphabets</b>\n\nChoose what happens when someone sends a message using one of these writing systems.\n",
+        "<b>Алфавиты</b>\n\nДля каждого алфавита можно задать своё правило. Фильтр проверяет текст и подписи к файлам, даже если в них смешаны разные алфавиты.\n",
+        "<b>Writing systems</b>\n\nChoose what happens when someone sends a message using one of these writing systems.\n",
     ));
     let mut rows = Rows::new();
     let mut alphabets = ALPHABETS.to_vec();
@@ -211,14 +216,14 @@ fn alphabet(chat: i64, config: &Value, selected: &str) -> Value {
             let (action, delete) = content_rule(config, "alphabet", key);
             let _ = write!(
                 text,
-                "\n{icon} <b>{title}</b> (?)\n  └ {}: {}",
-                lang.pick("Статус", "Status"),
+                "\n{icon} <b>{title}</b> · {} {}",
+                lang.pick("фильтр", "filter"),
                 status(lang, action, delete, true)
             );
-            let label = format!("{icon} {}", title.to_uppercase());
+            let label = format!("{icon} {title}");
             let choice = if key == selected {
                 styled(
-                    button(&format!("» {label} «"), format!("s:{chat}:alphabet")),
+                    button(&format!("{label} ⌃"), format!("s:{chat}:alphabet")),
                     "primary",
                 )
             } else {
@@ -248,12 +253,9 @@ fn alphabet(chat: i64, config: &Value, selected: &str) -> Value {
 fn media(chat: i64, config: &Value, current: &str, items: &[Item]) -> Value {
     let lang = Lang(config["lang"] == "en");
     let mut text = String::from(lang.pick(
-        "📸 <b>Блокировка Медиа</b>\n\n❕ = Предупреждение | ❗️ = Исключить\n🔇 = Ограничить | 🚷 = Заблокировать\n🗑 = Удаление\n☑️ = Выкл\n______________________________\n\n",
-        "📸 <b>Media restrictions</b>\n\n❕ = Warn | ❗️ = Kick\n🔇 = Mute | 🚷 = Ban\n🗑 = Delete\n☑️ = Off\n______________________________\n\n",
+        "<b>Медиафайлы</b>\n\nПервая кнопка в строке открывает детали. Справа выберите действие. Удаление можно включить отдельно.\n\n❕ Предупреждение · ❗️ Исключение\n🔇 Мут · 🚷 Бан · 🗑 Удаление · ☑️ Выкл.\n\n",
+        "<b>Media filters</b>\n\nUse the first button in a row to open its settings. Select an action on the right. Deletion works independently.\n\n❕ Warn · ❗️ Kick · 🔇 Mute · 🚷 Ban\n🗑 Delete · ☑️ Off\n\n",
     ));
-    if current == "media" {
-        text.push_str(lang.pick("💡 <i>На первой странице показаны типы медиаконтента, которые мы рекомендуем блокировать, так как они часто используются в злонамеренных целях.</i>\n\n", "💡 <i>We recommend blocking the media types on this page because they are often used for spam or abuse.</i>\n\n"));
-    }
     let mut rows = Rows::new();
     let venue = legacy_item(config, "media", VENUE).filter(|_| current == "media");
     for (key, icon, ru, en) in items.iter().copied().chain(venue) {
@@ -359,7 +361,7 @@ fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
         )]);
         (
             format!(
-                "📏 <b>Длина сообщения</b>\n\nВыберите наказание для пользователей, отправляющих сообщения короче минимальной или длиннее максимальной длины.\n\n{state}\n\n<b>Минимальная длина:</b> {minimum}\n<b>Максимальная длина:</b> {max} символов"
+                "📏 <b>Длина сообщения</b>\n\nЗадайте допустимую длину текста и действие для сообщений за пределами этого диапазона.\n\n{state}\n\n<b>Минимальная длина:</b> {minimum}\n<b>Максимальная длина:</b> {max} символов"
             ),
             "more",
         )
@@ -367,9 +369,9 @@ fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
         let second = page == "words2";
         let (_, field, words) = word_list(config, second);
         let label = if second {
-            "2️⃣ Запрещенные слова"
+            "2️⃣ Запрещённые слова"
         } else {
-            "🔤 Запрещенные слова"
+            "🔤 Запрещённые слова"
         };
         rows.push(vec![
             button("➕ Добавить", format!("a:{chat}:{field}")),
@@ -388,7 +390,7 @@ fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
             )]);
         } else {
             rows.push(vec![button(
-                "2️⃣ Запрещенные слова",
+                "2️⃣ Запрещённые слова",
                 format!("s:{chat}:words2"),
             )]);
         }
@@ -409,9 +411,9 @@ fn list_panel(chat: i64, config: &Value, second: bool, index: usize) -> Value {
     const LIMIT: usize = 12;
     let (page, _, words) = word_list(config, second);
     let mut body = if second {
-        "2️⃣ <b>Запрещенные слова · Список</b>\n".to_string()
+        "2️⃣ <b>Запрещённые слова · Список</b>\n".to_string()
     } else {
-        "🔤 <b>Запрещенные слова · Список</b>\n".to_string()
+        "🔤 <b>Запрещённые слова · Список</b>\n".to_string()
     };
     let pages = words.len().div_ceil(LIMIT).max(1);
     let index = index.min(pages - 1);
@@ -509,7 +511,7 @@ fn hidden_panel(chat: i64, config: &Value) -> Value {
         "❌"
     };
     let body = format!(
-        "😶‍🌫️ <b>Скрытые пользователи</b>\n\nПользователи могут скрывать свой профиль, отправляя сообщения от имени канала. Включите эту функцию, чтобы бот блокировал такие каналы. Для доверенных каналов добавьте исключения.\n\n{impact}\n\n<b>Статус:</b> {state}\n<b>Удалять сообщения:</b> {removal}\n<b>Исключений:</b> {exceptions}"
+        "<b>Сообщения от имени каналов</b>\n\nКогда участник пишет от имени канала, Telegram показывает канал вместо личного профиля. Здесь можно запретить такие сообщения и сделать исключения для доверенных каналов.\n\n{impact}\n\n<b>Статус:</b> {state}\n<b>Удалять сообщения:</b> {removal}\n<b>Исключений:</b> {exceptions}"
     );
     screen(
         &body,
@@ -802,7 +804,7 @@ mod tests {
             page["text"]
                 .as_str()
                 .unwrap()
-                .matches("Статус: Выкл")
+                .matches("фильтр Выкл")
                 .count(),
             6
         );
@@ -933,7 +935,7 @@ mod tests {
                         en["text"]
                             .as_str()
                             .unwrap()
-                            .contains("Status: 🔇 Mute + 🗑 Delete")
+                            .contains("filter 🔇 Mute + 🗑 Delete")
                     );
                     assert_eq!(
                         en["reply_markup"]["inline_keyboard"][6][0]["text"],
@@ -976,7 +978,7 @@ mod tests {
             render(-7, &cfg, "alphabet:hebrew").unwrap()["text"]
                 .as_str()
                 .unwrap()
-                .contains("Status: 🔇 Mute")
+                .contains("filter 🔇 Mute")
         );
         let (cfg, _) = change(&cfg, "media:venue:off").unwrap();
         let (cfg, _) = change(&cfg, "alphabet:hebrew:off").unwrap();

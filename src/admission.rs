@@ -292,7 +292,7 @@ impl Context<'_> {
             self.member_notice(
                 id(self.chat),
                 "welcome",
-                "👋 Добро пожаловать в {group}, {name}!",
+                "👋 {name}, рады видеть вас в группе «{group}»!",
             )
             .await?;
         }
@@ -515,7 +515,7 @@ impl Context<'_> {
             } else {
                 id(self.chat)
             };
-            self.member_notice(target, "goodbye", "👋 До свидания, {name}!")
+            self.member_notice(target, "goodbye", "{name}, спасибо, что были с нами!")
                 .await?;
         }
         Ok(())
@@ -570,9 +570,9 @@ impl Context<'_> {
                 target,
                 "welcome",
                 if early {
-                    "👋 {name}, получена ваша заявка в {group}."
+                    "{name}, спасибо за заявку в группу «{group}». Она уже на рассмотрении."
                 } else {
-                    "👋 Добро пожаловать в {group}, {name}!"
+                    "👋 {name}, рады видеть вас в группе «{group}»!"
                 },
             )
             .await?;
@@ -596,8 +596,12 @@ impl Context<'_> {
             && !(self.config["welcomeOnce"] == true
                 && self.store.get(&self.admission_key("welcomed"), self.now)? == true)
         {
-            self.member_notice(target, "welcome", "👋 Добро пожаловать в {group}, {name}!")
-                .await?;
+            self.member_notice(
+                target,
+                "welcome",
+                "👋 {name}, рады видеть вас в группе «{group}»!",
+            )
+            .await?;
             self.store.put(
                 &self.admission_key("guard-greeted"),
                 &json!(true),
@@ -796,7 +800,7 @@ impl Context<'_> {
                         self.admission_template(
                             target,
                             "welcome",
-                            "👋 {name}, получена ваша заявка в {group}.",
+                            "{name}, спасибо за заявку в группу «{group}». Она уже на рассмотрении.",
                         )
                         .await?;
                     }
@@ -1501,7 +1505,7 @@ mod tests {
         assert_eq!(count(&calls, "sendMessage"), 3);
         assert_eq!(
             calls.borrow()[0].1["text"],
-            "👋 Добро пожаловать в Группа, Саша!"
+            "👋 Саша, рады видеть вас в группе «Группа»!"
         );
         assert_eq!(count(&calls, "deleteMessage"), 0);
         Ok(())

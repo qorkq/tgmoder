@@ -14,7 +14,7 @@ use tgmoderator::commands;
 const STALE: &str = "Кнопка устарела. Откройте /link ещё раз.";
 const USAGE: &str =
     "Укажите срок и лимит, например /link 2ч 5, либо включите заявки командой /link 1д заявка.";
-const TITLE: &str = "🔗 <b><u>Ссылка группы</u></b>";
+const TITLE: &str = "<b>Приглашение в группу</b>";
 const TTL: i64 = 600;
 const LIMITS: &[(i64, &str)] = &[
     (1, "1"),
@@ -160,20 +160,28 @@ fn screen(s: &Value, now: i64, zone: i64) -> Value {
         let _ = write!(body, "\n<code>{}</code>", escape(text(&s["url"])));
     }
     if let Some(name) = s["name"].as_str() {
-        let _ = write!(body, "\n  ├ 🏷 <b>Название:</b> {}", escape(name));
+        let _ = write!(body, "\nНазвание  <b>{}</b>", escape(name));
     }
     if limit > 0 {
-        let _ = write!(body, "\n  ├ 📋 <b>Приглашения:</b> {limit}");
+        let _ = write!(body, "\nЛимит участников  <b>{limit}</b>");
     }
     if ttl > 0 {
-        let at = s["until"].as_i64().unwrap_or(now + ttl);
-        let _ = write!(body, "\n  ├ ⏱ <b>До:</b> {}", timestamp(at, zone));
+        if active {
+            let at = s["until"].as_i64().unwrap_or(now + ttl);
+            let _ = write!(body, "\nДействует до {}", timestamp(at, zone));
+        } else {
+            let duration = crate::entry_policy::duration(ttl, false);
+            let _ = write!(body, "\nСрок после создания  <b>{duration}</b>");
+        }
+    } else {
+        body.push_str("\nСрок действия  <b>без ограничений</b>");
     }
-    let _ = write!(
-        body,
-        "\n  └ 📬 <b>Режим одобрения:</b> {}",
-        if approval { "Да" } else { "Нет" }
-    );
+    let kind = if approval {
+        "по заявке"
+    } else {
+        "сразу по ссылке"
+    };
+    let _ = write!(body, "\nВход  <b>{kind}</b>");
     match text(&s["phase"]) {
         "live" => {
             rows.push(json!([{"text":"📋 Скопировать ссылку","copy_text":{"text":s["url"]}}]));
@@ -230,14 +238,14 @@ fn screen(s: &Value, now: i64, zone: i64) -> Value {
         }
         _ => {
             rows.push(json!([
-                button("📋 Приглашения", "limit"),
-                button("⏱ До", "ttl")
+                button("👥 Лимит участников", "limit"),
+                button("⏱ Срок действия", "ttl")
             ]));
             rows.push(json!([button(
                 if approval {
-                    "📬 Режим одобрения ✅"
+                    "📬 Вход по заявке · да"
                 } else {
-                    "📬 Режим одобрения ✖️"
+                    "📬 Вход по заявке · нет"
                 },
                 "approval"
             )]));

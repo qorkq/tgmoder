@@ -58,7 +58,7 @@ pub(crate) fn denied(cfg: &Value) -> Vec<&'static str> {
         .collect()
 }
 
-fn duration(mut value: i64, en: bool) -> String {
+pub(crate) fn duration(mut value: i64, en: bool) -> String {
     if value == 0 {
         return if en {
             "Permanent"
