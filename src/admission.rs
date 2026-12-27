@@ -161,7 +161,13 @@ impl Context<'_> {
             self.chat,
         );
         let topic = if target == self.group() {
-            self.config["defaultTopic"].as_i64()
+            if key == "welcome" {
+                self.config["welcomeTopic"]
+                    .as_i64()
+                    .or_else(|| self.config["defaultTopic"].as_i64())
+            } else {
+                self.config["defaultTopic"].as_i64()
+            }
         } else {
             None
         };
@@ -203,6 +209,11 @@ impl Context<'_> {
     }
 
     async fn welcome_member(&self) -> Result<()> {
+        let early = self.admission_key("request-greeted");
+        if self.store.get(&early, self.now)? == true {
+            self.store.remove(&early)?;
+            return Ok(());
+        }
         if self.config["welcomeOn"] == true
             && !(self.config["welcomeOnce"] == true
                 && self.store.get(&self.admission_key("welcomed"), self.now)? == true)
@@ -375,6 +386,7 @@ impl Context<'_> {
         .await;
         self.store.remove(&self.admission_key("verified"))?;
         self.store.remove(&self.admission_key("joinmsg"))?;
+        self.store.remove(&self.admission_key("request-greeted"))?;
         self.store.remove(&self.admission_key("guard-greeted"))?;
         let key = self.admission_key("recentJoin");
         let quick = self.store.get(&key, self.now)? == true;
@@ -417,8 +429,52 @@ impl Context<'_> {
         Ok(())
     }
 
+    /// Private delivery is best-effort. The user can lose their temporary chat
+    /// as soon as another administrator contacts them. This is not a refusal.
+    async fn greet_applicant(&self, target: Option<i64>, approving: bool) {
+        let early = self.config["approvalWelcome"] == "immediate";
+        let on_approval = self.config["approvalWelcome"] == "private"
+            && approving
+            && self.config["botGuard"] != true;
+        let Some(target) = target.filter(|id| *id > 0) else {
+            return;
+        };
+        if !early && !on_approval || self.config["welcomeOn"] != true {
+            return;
+        }
+        let result = async {
+            let marker = self.admission_key("request-greeted");
+            if self.store.get(&marker, self.now)? == true
+                || (self.config["welcomeOnce"] == true
+                    && self.store.get(&self.admission_key("welcomed"), self.now)? == true)
+            {
+                return Ok::<(), anyhow::Error>(());
+            }
+            self.member_notice(
+                target,
+                "welcome",
+                if early {
+                    "👋 {name}, получена ваша заявка в {group}."
+                } else {
+                    "👋 Добро пожаловать в {group}, {name}!"
+                },
+            )
+            .await?;
+            self.store.put(&marker, &json!(true), self.now + 86400)
+        }
+        .await;
+        if let Err(e) = result {
+            eprintln!("Не удалось отправить приветствие по заявке: {e}");
+        }
+    }
+
     pub(crate) async fn guard_welcome(&self, target: i64) -> Result<()> {
-        if self.config["welcomeOn"] == true
+        if target > 0
+            && self.config["welcomeOn"] == true
+            && self
+                .store
+                .get(&self.admission_key("request-greeted"), self.now)?
+                != true
             && self.config["botGuard"] == true
             && crate::admission_menu::private_welcome(self.config)
             && !(self.config["welcomeOnce"] == true
@@ -494,11 +550,18 @@ impl Context<'_> {
 
     async fn process_request(&self, request: &Value, query: Option<&str>) -> Result<()> {
         let mode = self.admission_mode()?;
+        let target = request["user_chat_id"]
+            .as_i64()
+            .filter(|v| *v > 0 && crate::join_deadline::age(request, self.now) < 295);
         if let Some(query) = query {
             let window = crate::join_deadline::Window::new(request, self.now);
             match mode {
                 Request::Decline => return window.answer(self, query, "decline").await,
-                Request::Queue => return window.answer(self, query, "queue").await,
+                Request::Queue => {
+                    window.answer(self, query, "queue").await?;
+                    self.greet_applicant(target, false).await;
+                    return Ok(());
+                }
                 Request::Approve => {
                     let Some(budget) = window.work(4) else {
                         return window.answer(self, query, "queue").await;
@@ -514,6 +577,17 @@ impl Context<'_> {
                         }
                         Err(_) => "queue",
                     };
+                    if decision == "approve"
+                        && let Some(remaining) = window.work(2)
+                    {
+                        let _ = tokio::time::timeout(remaining, self.greet_applicant(target, true))
+                            .await;
+                    }
+                    let decision = if decision == "approve" && self.shared_block()? {
+                        "decline"
+                    } else {
+                        decision
+                    };
                     return window.answer(self, query, decision).await;
                 }
                 Request::Challenge { .. } => {
@@ -521,17 +595,24 @@ impl Context<'_> {
                         .native_guard(request, query, crate::web_config::web_url())
                         .await?
                     {
+                        self.greet_applicant(target, false).await;
                         return Ok(());
                     }
                 }
             }
         }
         match mode {
-            Request::Queue => Ok(()),
+            Request::Queue => {
+                self.greet_applicant(target, false).await;
+                Ok(())
+            }
             Request::Decline => self.resolve_request(false).await,
             Request::Approve => {
-                self.resolve_request(self.request_profile_ok().await? && !self.shared_block()?)
-                    .await
+                let allowed = self.request_profile_ok().await? && !self.shared_block()?;
+                if allowed {
+                    self.greet_applicant(target, true).await;
+                }
+                self.resolve_request(allowed && !self.shared_block()?).await
             }
             Request::Challenge { math, manual } => {
                 let remaining = 295 - crate::join_deadline::age(request, self.now);
@@ -540,12 +621,15 @@ impl Context<'_> {
                     // Do not approve, decline, or start a penalty timer.
                     return Ok(());
                 }
-                let target = request["user_chat_id"]
-                    .as_i64()
-                    .context("У заявки нет личного чата")?;
+                self.greet_applicant(target, false).await;
+                let target = target.context("У заявки нет личного чата")?;
                 if self.config["botGuard"] == true {
                     if self.config["guardWelcome"] == true
                         && self.config["guardWelcomeLocation"].is_null()
+                        && self
+                            .store
+                            .get(&self.admission_key("request-greeted"), self.now)?
+                            != true
                     {
                         self.admission_template(
                             target,
@@ -992,6 +1076,14 @@ impl Context<'_> {
                 )
                 .await;
                 return Ok("Проверка пройдена. Заявка ожидает решения администратора.".into());
+            }
+            if state["guard"] != true {
+                let ctx = Context {
+                    chat: &state["chat"],
+                    user: &state["user"],
+                    ..*self
+                };
+                ctx.greet_applicant(state["target"].as_i64(), true).await;
             }
             if state["guard"] == true && self.config["guardWelcomeLocation"].is_string() {
                 let ctx = Context {

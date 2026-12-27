@@ -5226,3 +5226,107 @@ async fn a_delayed_classic_request_only_uses_the_remaining_private_chat_lifetime
     assert!(f.requests("declineChatJoinRequest").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn opt_in_request_welcome_never_approves_a_manual_applicant_or_repeats_at_join() -> Result<()>
+{
+    for approval in ["manual", "off", "auto", "decline"] {
+        let f = Fixture::new()?;
+        f.app.store.save(-1001,&json!({"approval":approval,"welcomeOn":true,"welcome":"Привет, {NAME}!","defaultTopic":111,"welcomeTopic":112,"attachments":{"welcome":{"type":"photo","file_id":"id"}}}),100)?;
+        f.click(10, 10, "s:-1001:approval_welcome").await?;
+        let page = f.requests("editMessageText").pop().unwrap();
+        assert!(text(&page["text"]).contains("до проверки"));
+        f.click(10, 10, "t:-1001:approvalWelcome.immediate").await?;
+        let req = json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42,"first_name":"Иван"},"user_chat_id":42000,"date":98}});
+        f.app.update(&req, 100).await?;
+        if approval == "decline" {
+            assert!(f.requests("sendPhoto").is_empty());
+            assert_eq!(f.requests("declineChatJoinRequest").len(), 1);
+            continue;
+        }
+        if approval != "auto" {
+            f.app.update(&req, 101).await?;
+        }
+        assert_eq!(
+            f.requests("approveChatJoinRequest").len(),
+            usize::from(approval == "auto")
+        );
+        assert!(f.requests("declineChatJoinRequest").is_empty());
+        f.join(-1001, 42, 120).await?;
+        let photos = f.requests("sendPhoto");
+        assert_eq!(photos.len(), 1);
+        assert_eq!(photos[0]["chat_id"], 42000);
+        assert_eq!(photos[0]["caption"], "Привет, Иван!");
+        assert!(photos[0]["message_thread_id"].is_null());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn approval_can_greet_after_the_challenge_and_falls_back_on_private_delivery_failure()
+-> Result<()> {
+    for fail in [true, false] {
+        let mut f = Fixture::new()?;
+        let base = f.app.api.mock.take().unwrap();
+        f.app.api.mock = Some(Box::new(move |method, body| {
+            let v = base(method, body)?;
+            if fail
+                && method == "sendMessage"
+                && body["chat_id"] == 42000
+                && body["text"] == "Добро пожаловать!"
+            {
+                return Api::decode(method, json!({"ok":false,"error_code":403}));
+            }
+            Ok(v)
+        }));
+        f.app.store.save(-1001,&json!({"approval":"auto","captcha":true,"captchaMode":"button","approvalWelcome":"private","welcomeOn":true,"welcome":"Добро пожаловать!","welcomeTopic":123}),100)?;
+        let request = json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"user_chat_id":42000,"date":100}});
+        f.app.update(&request, 100).await?;
+        let sent = f.requests("sendMessage");
+        assert_eq!(sent.len(), 1);
+        let data = callback_for(&sent[0], "👉🏻 Я не бот! 👈🏻");
+        f.click(42000, 42, &data).await?;
+        assert_eq!(f.requests("approveChatJoinRequest").len(), 1);
+        f.join(-1001, 42, 2).await?;
+        let welcomes = f
+            .requests("sendMessage")
+            .into_iter()
+            .filter(|m| m["text"] == "Добро пожаловать!")
+            .collect::<Vec<_>>();
+        assert_eq!(welcomes.len(), 1 + usize::from(fail));
+        assert_eq!(welcomes[0]["chat_id"], 42000);
+        if fail {
+            assert_eq!(welcomes[1]["chat_id"], -1001);
+            assert_eq!(welcomes[1]["message_thread_id"], 123);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_welcome_topic_can_override_or_inherit_the_general_message_topic() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"welcomeOn":true,"welcome":"Привет!","defaultTopic":12}),
+        100,
+    )?;
+    let set = |user| json!({"message":{"chat":chat_info(-1001),"from":{"id":user},"message_id":100,"text":"/topic_welcome","is_topic_message":true,"message_thread_id":34}});
+    f.app.update(&set(11), 100).await?;
+    assert!(f.app.config(-1001)?["welcomeTopic"].is_null());
+    f.app.update(&set(10), 100).await?;
+    f.join(-1001, 42, 101).await?;
+    f.message(-1001, 10, 102, "/topic_welcome general").await?;
+    f.join(-1001, 43, 103).await?;
+    f.message(-1001, 10, 104, "/topic_welcome reset").await?;
+    f.join(-1001, 44, 105).await?;
+    let sent = f
+        .requests("sendMessage")
+        .into_iter()
+        .filter(|m| m["text"] == "Привет!")
+        .map(|m| m["message_thread_id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(sent, [json!(34), Value::Null, json!(12)]);
+    assert_eq!(f.app.config(-1001)?["defaultTopic"], 12);
+    Ok(())
+}

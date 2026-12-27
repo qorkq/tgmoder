@@ -290,7 +290,8 @@ pub fn allowed(input: &Value) -> Value {
         "role" | "unrole" | "listroles" | "settings" | "pvtconfig" | "delwarn" | "delban"
         | "delmute" | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin"
         | "delpin" | "repin" | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic"
-        | "topic_default" | "topic_captcha" | "delall" | "delallgo" | "multidel" => admin,
+        | "topic_default" | "topic_captcha" | "topic_welcome" | "delall" | "delallgo"
+        | "multidel" => admin,
         _ => false,
     };
     Value::Bool(permitted)

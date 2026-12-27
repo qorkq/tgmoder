@@ -49,16 +49,20 @@ fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
             preview("👀 Просмотр", part),
         ]
     };
-    Some(screen(
-        &body,
-        vec![
-            row("📄 Текст", "e", "text"),
-            row("📸 Медиа", "m", "media"),
-            row("🔠 URL - кнопки", "b", "buttons"),
-            vec![preview("👀 Полный предпросмотр", "all")],
-            vec![button("🔙 Назад", format!("s:{chat}:{parent}"))],
-        ],
-    ))
+    let mut rows = vec![
+        row("📄 Текст", "e", "text"),
+        row("📸 Медиа", "m", "media"),
+        row("🔠 URL - кнопки", "b", "buttons"),
+        vec![preview("👀 Полный предпросмотр", "all")],
+    ];
+    if key == "welcome" {
+        rows.push(vec![button(
+            "🗂 Выбрать тему",
+            format!("s:{chat}:welcome_topic"),
+        )]);
+    }
+    rows.push(vec![button("🔙 Назад", format!("s:{chat}:{parent}"))]);
+    Some(screen(&body, rows))
 }
 
 pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
@@ -90,6 +94,19 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                 back("main"),
             ],
         ),
+        "welcome_topic" => {
+            let selected = match config["welcomeTopic"].as_i64() {
+                Some(0) => "Общий чат".into(),
+                Some(n) => format!("Тема №{n}"),
+                None => "По общей настройке группы".into(),
+            };
+            screen(
+                &format!(
+                    "🗂 <b>Тема приветствий</b>\n\nСейчас выбрано — {selected}.\n\nОтправьте /topic_welcome в нужной теме. Для общего чата используйте <code>/topic_welcome general</code>, для сброса — <code>/topic_welcome reset</code>."
+                ),
+                vec![back("edit_welcome")],
+            )
+        }
         "welcome" | "goodbye" => {
             let enabled = format!("{page}On");
             let status = if config[&enabled] == true {
@@ -248,7 +265,10 @@ mod tests {
             let rows = editor["reply_markup"]["inline_keyboard"]
                 .as_array()
                 .unwrap();
-            assert_eq!(rows.len(), 5);
+            assert_eq!(rows.len(), if key == "welcome" { 6 } else { 5 });
+            if key == "welcome" {
+                assert_eq!(rows[4][0]["callback_data"], "s:-123:welcome_topic");
+            }
             for (i, (op, part)) in [("e", "text"), ("m", "media"), ("b", "buttons")]
                 .iter()
                 .enumerate()
@@ -262,7 +282,10 @@ mod tests {
                 "commentText" => "comment",
                 _ => key,
             };
-            assert_eq!(rows[4][0]["callback_data"], format!("s:-123:{parent}"));
+            assert_eq!(
+                rows.last().unwrap()[0]["callback_data"],
+                format!("s:-123:{parent}")
+            );
         }
         assert!(render(-123, &json!({}), "edit_unknown").is_none());
     }

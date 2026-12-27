@@ -35,8 +35,10 @@ fn settings(tx: &Transaction<'_>, store: &Store, old: i64, new: i64) -> Result<(
     // equal thread ID with content from the old chat.
     if let Some(fields) = merged.as_object_mut() {
         fields.retain(|name, _| {
-            !matches!(name.as_str(), "captchaTopic" | "defaultTopic" | "topicIds")
-                && !name.starts_with("repeatTopic")
+            !matches!(
+                name.as_str(),
+                "captchaTopic" | "defaultTopic" | "topicIds" | "welcomeTopic"
+            ) && !name.starts_with("repeatTopic")
         });
         if let Some(current) = store.config(new)?.as_object() {
             fields.extend(current.clone());
@@ -198,6 +200,7 @@ fn state(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
         "guard-greeted",
         "guard-seen",
         "request-date",
+        "request-greeted",
         "subscription-ok",
         "post",
         "scan",

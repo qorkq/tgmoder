@@ -600,7 +600,7 @@ impl App {
         }
         if matches!(
             name,
-            "magic" | "unmagic" | "topic_default" | "topic_captcha"
+            "magic" | "unmagic" | "topic_default" | "topic_captcha" | "topic_welcome"
         ) && admin(&role)
         {
             self.panel_chat(id, uid).await?;
@@ -705,6 +705,13 @@ pub(crate) fn public_error(error: &anyhow::Error) -> String {
         "Копия недоступна",
         "Пришлите одно ",
         "Публикация уже ",
+        "Опрос может запустить ",
+        "Опрос больше недоступен.",
+        "Прикрепите новый опрос.",
+        "К опросу нельзя прикрепить ",
+        "Предпросмотр доступен автору опроса ",
+        "Сообщение изменилось.",
+        "Для опроса нужна отдельная публикация",
         "Выберите не более ",
         "Выберите хотя бы один день ",
         "Настройка доступна ",
@@ -827,7 +834,7 @@ impl Context<'_> {
                 self.send(body, json!({})).await?;
             }
             "translate" => self.translate(text(&cmd["args"])).await?,
-            "topic_default" | "topic_captcha" => {
+            "topic_default" | "topic_captcha" | "topic_welcome" => {
                 if !self.allowed(name) {
                     self.send("У вас нет прав на эту команду.", json!({}))
                         .await?;
@@ -842,6 +849,21 @@ impl Context<'_> {
                         None
                     };
                 let mut config = self.config.clone();
+                if name == "topic_welcome" {
+                    let (destination, answer) = match text(&cmd["args"]).trim() {
+                        "reset" => (None, "Приветствия снова используют общую настройку темы."),
+                        "general" => (Some(0), "Приветствия будут приходить в общий чат."),
+                        "" if topic.is_some() => (topic, "Приветствия будут приходить в эту тему."),
+                        _ => {
+                            self.send("Отправьте /topic_welcome в нужной теме. Для общего чата используйте /topic_welcome general, для сброса — /topic_welcome reset.",json!({})).await?;
+                            return Ok(true);
+                        }
+                    };
+                    config["welcomeTopic"] = json!(destination);
+                    self.store.save(chat, &config, self.now)?;
+                    self.send(answer, json!({})).await?;
+                    return Ok(true);
+                }
                 let captcha = name == "topic_captcha";
                 config[if captcha {
                     "captchaTopic"

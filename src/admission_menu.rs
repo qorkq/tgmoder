@@ -436,13 +436,39 @@ impl Menu<'_> {
             "decline" => "Отклонять",
             _ => "Выкл ❌",
         };
-        let body = format!(
-            "📬 <b>Режим одобрения</b>\n\nВключите автоматическое одобрение заявок. Если активна групповая капча, сначала бот отправит проверку в личный чат.\n\n🔒 <b>Автоодобрение:</b> {status}"
+        let welcome = match text(&self.cfg["approvalWelcome"]) {
+            "private" => ("private", "В личку при одобрении"),
+            "immediate" => ("immediate", "В личку при отправке заявки"),
+            _ => ("group", "В группу после вступления"),
+        };
+        let mut body = format!(
+            "📬 <b>Режим одобрения</b>\n\nВключите автоматическое одобрение заявок. Если активна групповая капча, сначала бот отправит проверку в личный чат.\n\n🔒 <b>Автоодобрение:</b> {status}\n💬 <b>Приветствие:</b> {}",
+            welcome.1
         );
         let mut rows = vec![self.expand("approval_auto", "approval", "🔒 Автоодобрение ⤵️")];
         let choice = |k: &str, l: &str| self.set(&format!("approval.{k}"), &chosen(l, mode == k));
         if self.open == "approval_auto" {
             rows.push(vec![choice("off", "Выкл"), choice("auto", "Вкл")]);
+        }
+        rows.push(self.expand("approval_welcome", "approval", "💬 Приветствие ⤵️"));
+        if self.open == "approval_welcome" {
+            body.push_str("\n\nМожно отправить приветствие сразу, даже если заявку одобряет администратор. Заявитель увидит текст и вложения до проверки. Не помещайте туда закрытые ссылки. Для стража место приветствия при одобрении выбирается в его настройках.");
+            if self.cfg["welcomeOn"] != true {
+                body.push_str(
+                    "\n\n⚠️ Приветствие сейчас выключено. Включите его в разделе «Приветствие».",
+                )
+            }
+            for (id, label) in [
+                ("group", "👥 В группу после вступления"),
+                ("private", "👤 В личку при одобрении ботом"),
+                ("immediate", "📩 Сразу после заявки"),
+            ] {
+                rows.push(vec![self.set(
+                    &format!("approvalWelcome.{id}"),
+                    &chosen(label, welcome.0 == id),
+                )]);
+            }
+            rows.push(vec![self.go("welcome", "✍🏻 Настроить приветствие")]);
         }
         rows.push(self.expand("approval_more", "approval", "⚙️ Дополнительно"));
         if self.open == "approval_more" {
@@ -494,7 +520,7 @@ pub fn render(group: i64, cfg: &Value, open: &str) -> Option<Value> {
         "guard" | "guard_penalty" | "guard_welcome" => m.guard(),
         "guard_rules" | "guard_rule_status" => m.guard_check(true),
         "guard_captcha" | "guard_status" | "guard_modes" => m.guard_check(false),
-        "approval" | "approval_auto" | "approval_more" => m.approval(),
+        "approval" | "approval_auto" | "approval_more" | "approval_welcome" => m.approval(),
         _ => return None,
     })
 }
@@ -646,6 +672,10 @@ pub fn change(
         "captchaDeleteService" if choice.is_empty() => {
             next[field] = json!(cfg[field] != true);
             "captcha"
+        }
+        "approvalWelcome" if matches!(choice, "group" | "private" | "immediate") => {
+            next[field] = json!(choice);
+            "approval_welcome"
         }
         "guardPenalty" if matches!(choice, "decline" | "ban") => {
             next[field] = json!(choice);
