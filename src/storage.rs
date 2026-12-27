@@ -508,18 +508,19 @@ impl Store {
              WHERE s.chat=?1 AND r.type='object')",
             [chat],
         )?;
-        // Reply timers use setting keys ending in NoticeAfter. All other
-        // kinds refer to incoming messages and follow the member timer.
+        // Reply and recurring-post timers have their own settings. The
+        // member timer must not override them on unrelated changes.
         tx.execute(
             "UPDATE deletion_queue SET due=0,kind=NULL,author=NULL
-             WHERE chat=?1 AND due>0 AND kind GLOB '*NoticeAfter'
+             WHERE chat=?1 AND due>0 AND (kind GLOB '*NoticeAfter' OR kind GLOB 'repeatDeleteAfter[1-9]*')
              AND coalesce(json_extract((SELECT config FROM settings WHERE chat=?1),'$.'||kind),0)<=0",
             [chat],
         )?;
         if config["deleteAfter"].as_i64().unwrap_or_default() == 0 {
             tx.execute(
                 "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0
-                    AND coalesce(kind,'') NOT GLOB '*NoticeAfter'",
+                    AND coalesce(kind,'') NOT GLOB '*NoticeAfter'
+                    AND coalesce(kind,'') NOT GLOB 'repeatDeleteAfter[1-9]*'",
                 [chat],
             )?;
         } else {
@@ -529,6 +530,7 @@ impl Store {
                 tx.execute(
                     "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0
                      AND coalesce(kind,'') NOT GLOB '*NoticeAfter'
+                    AND coalesce(kind,'') NOT GLOB 'repeatDeleteAfter[1-9]*'
                      AND (kind IS NULL OR (?2 AND author<0) OR kind IN (SELECT value FROM json_each(?3)))",
                     params![chat,channels,serde_json::to_string(&ignore)?],
                 )?;

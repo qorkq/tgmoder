@@ -188,7 +188,7 @@ pub fn duration_seconds(value: &str) -> Option<i64> {
 }
 
 // Short delays are valid for message cleanup. Never use them for restrictions.
-pub(crate) fn timer_seconds(value: &str) -> Option<i64> {
+pub fn timer_seconds(value: &str) -> Option<i64> {
     parse_seconds(value, 1)
 }
 

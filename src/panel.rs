@@ -814,6 +814,8 @@ impl App {
                     choose(group, &self.bot)
                 } else if let Some(page) = crate::group_modes::render(group, &config, key, now) {
                     page
+                } else if let Some(page) = self.post_details(group, &config, key)? {
+                    page
                 } else if key == "diagnostics" {
                     ensure!(
                         id == uid && m["chat"]["type"] == "private",
@@ -858,7 +860,9 @@ impl App {
             }
             "t" => {
                 repeat::poll::may_enable(&config, key, uid, now)?;
-                let (next, page) = change(&config, key, None).map_err(anyhow::Error::msg)?;
+                let (mut next, page) = change(&config, key, None).map_err(anyhow::Error::msg)?;
+                self.authorize_post_pin(group, &live, &mut next, key)
+                    .await?;
                 if (key.starts_with("massAction.") || key.split('.').next() == Some("lockMass"))
                     && next["lockMass"] == true
                 {

@@ -222,7 +222,7 @@ fn transfer_plan(current: &Value, backup: &Value, same: bool) -> Result<Value> {
         if obj.contains_key("nightNotices") {
             obj.insert("nightNotices".into(), json!(false));
         }
-        obj.retain(|key, _| !key.starts_with("repeatTopic"));
+        obj.retain(|key, _| !key.starts_with("repeatTopic") && !key.starts_with("repeatPin"));
         for n in repeat::SLOTS {
             let enabled = format!("repeatEnabled{n}");
             let field = if n == 1 {

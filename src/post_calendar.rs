@@ -11,7 +11,9 @@ use tgmoderator::{
 
 const DAY: i64 = 86400;
 const DAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-pub(super) const KEYS: [&str; 8] = [
+pub(super) const KEYS: [&str; 10] = [
+    "repeatPin",
+    "repeatDeleteAfter",
     "repeatMonthDays",
     "repeatDays",
     "repeatWindow",
@@ -33,6 +35,9 @@ pub(super) fn handles(key: &str) -> bool {
 
 pub(super) fn prompt(key: &str) -> Option<String> {
     let instruction = match field(key)?.0 {
+        "repeatDeleteAfter" => {
+            "Через сколько удалить каждую новую публикацию? Укажите от 1 секунды до 47 часов 59 минут, например «10м» или «2ч 15м». Таймер касается всех частей сообщения, даже если бот его закрепил. Чтобы отменить и уже запущенные таймеры этой публикации, отправьте «0»."
+        }
         "repeatMonthDays" => {
             "Пришлите числа месяца через запятую. Подойдут и диапазоны, например «1, 10–15, последний»."
         }
@@ -135,7 +140,21 @@ pub(super) fn change(
             }
             next[base] = json!(mask);
         }
-        ("repeatSilent" | "repeatReplace", "", None) => next[base] = json!(cfg[base] != true),
+        ("repeatDeleteAfter", "", Some(raw)) => {
+            let time = if raw == "-" {
+                0
+            } else {
+                tgmoderator::commands::timer_seconds(raw)
+                    .filter(|t| *t <= 172740)
+                    .ok_or(
+                        "Укажите задержку до 47 ч 59 мин, например «30м», или «0» для отключения.",
+                    )?
+            };
+            next[base] = json!(time);
+        }
+        ("repeatSilent" | "repeatReplace" | "repeatPin", "", None) => {
+            next[base] = json!(cfg[base] != true)
+        }
         ("repeatStart" | "repeatUntil" | "repeatWindow" | "repeatTopic", "", Some("-")) => {
             next.as_object_mut().ok_or(stale)?.remove(base);
         }
@@ -228,6 +247,18 @@ pub(super) fn next(cfg: &Value, n: usize, now: i64, step: i64) -> i64 {
     opening(cfg, n, due).unwrap_or(0)
 }
 
+pub(super) fn timer_label(cfg: &Value, n: usize) -> String {
+    let delay = num(&cfg[format!("repeatDeleteAfter{n}")]);
+    if delay > 0 {
+        format!(
+            "через {}",
+            tgmoderator::settings::human_duration(delay, false)
+        )
+    } else {
+        "выкл.".into()
+    }
+}
+
 pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
     let set = |title: &str, key: &str| button(title, format!("t:{group}:{key}"));
     let edit = |title: &str, key: &str| button(title, format!("e:{group}:{key}{n}"));
@@ -257,6 +288,7 @@ pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
     };
     let toggle =
         |title: &str, key: &str| set(&format!("{} {title}", mark(key)), &format!("{key}{n}"));
+    let after = timer_label(cfg, n);
     let month_days = dates::label(dates::mask(cfg, n));
     let mask = day_mask(cfg, n);
     let weekday = |i: usize| {
@@ -267,7 +299,7 @@ pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
         b
     };
     let mut body = format!(
-        "🗓 <b>Расписание сообщения №{n}</b>\n\nЧасовой пояс группы — {}\nНачало — {start}\nОкончание — {end}\nВремя публикаций — {period}\nЧисла месяца — {month_days}\nТема — {topic}\n\nЗелёным отмечены дни публикаций. Ночной интервал относится к дню его начала.",
+        "🗓 <b>Расписание сообщения №{n}</b>\n\nЧасовой пояс группы — {}\nНачало — {start}\nОкончание — {end}\nВремя публикаций — {period}\nЧисла месяца — {month_days}\nУдаление по таймеру — {after}\nТема — {topic}\n\nЗелёным отмечены дни публикаций. Ночной интервал относится к дню его начала.",
         zone.label(Utc::now().timestamp())
     );
     if super::mode(cfg, n) == "messages" {
@@ -297,6 +329,8 @@ pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
             ],
             vec![edit("💬 Выбрать тему", "repeatTopic")],
             vec![toggle("Без звука", "repeatSilent")],
+            vec![toggle("Закреплять публикацию", "repeatPin")],
+            vec![edit("⏱ Удаление по таймеру", "repeatDeleteAfter")],
             vec![toggle("Удалять предыдущую публикацию", "repeatReplace")],
             vec![button("🔙 Назад", format!("s:{group}:repeat_{n}"))],
         ],

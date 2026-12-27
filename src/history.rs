@@ -71,6 +71,58 @@ impl Store {
         Ok(())
     }
 
+    /// Tie every part of a delivered post to the same timer. A cancellation
+    /// racing a Telegram request must not bring a timer back.
+    pub fn track_post(
+        &self,
+        chat: i64,
+        ids: &[i64],
+        slot: usize,
+        sent: i64,
+        seconds: i64,
+        topic: i64,
+    ) -> Result<()> {
+        ensure!(
+            chat < 0
+                && sent > 0
+                && (1..=50).contains(&slot)
+                && (1..=172740).contains(&seconds)
+                && ids.iter().all(|id| *id > 0),
+            "Неверные параметры удаления публикации."
+        );
+        let kind = format!("repeatDeleteAfter{slot}");
+        self.0
+            .prepare_cached(
+                "INSERT INTO deletion_queue(chat,message_id,sent,due,kind,topic)
+             SELECT ?1,j.value,?2,?2+?3,?4,?5 FROM settings AS s,json_each(?6) AS j
+             WHERE s.chat=?1 AND json_extract(s.config,'$.'||?4)=?3
+             ON CONFLICT(chat,message_id) DO NOTHING",
+            )?
+            .execute(params![
+                chat,
+                sent,
+                seconds,
+                kind,
+                topic,
+                serde_json::to_string(ids)?
+            ])?;
+        Ok(())
+    }
+
+    /// The scheduled post's own explicit timer can include its automatic pin.
+    /// Other pins, including an ordinary timed post pinned by hand, are protected.
+    pub fn protect_pin(&self, chat: i64, id: i64) -> Result<()> {
+        self.0.prepare_cached(
+            "UPDATE deletion_queue SET due=0,kind=NULL,author=NULL
+             WHERE chat=?1 AND message_id=?2 AND due>0 AND NOT (
+               coalesce(kind,'') GLOB 'repeatDeleteAfter[1-9]*'
+               AND coalesce((SELECT json_extract(s.config,'$.repeatPin'||substr(kind,length('repeatDeleteAfter')+1))
+                             FROM settings AS s WHERE s.chat=?1),0)=1
+             )"
+        )?.execute(params![chat,id])?;
+        Ok(())
+    }
+
     pub(super) fn init_history(&self) -> Result<()> {
         let tx = self.write()?;
         let has_topic: bool = tx.query_row(
@@ -114,7 +166,7 @@ impl Store {
                 (coalesce(m.role,'user')!='user' OR EXISTS (
                  SELECT 1 FROM named_grants AS g WHERE g.chat=d.chat AND g.member=d.author
                  AND (g.expires=0 OR g.expires>?3))),
-                coalesce(d.kind GLOB '*NoticeAfter',0)
+                coalesce(d.kind GLOB '*NoticeAfter' OR d.kind GLOB 'repeatDeleteAfter[1-9]*',0)
              FROM deletion_queue AS d LEFT JOIN members AS m ON m.chat=d.chat AND m.id=d.author
              WHERE d.chat=?1 AND d.message_id IN (SELECT value FROM json_each(?2))
                AND d.due>0 AND d.due<=?3 AND d.sent>?3-172800 ORDER BY d.due,d.seq",

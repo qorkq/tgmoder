@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 mod calendar;
 #[path = "post_dates.rs"]
 mod dates;
+#[path = "post_delivery.rs"]
+mod delivery;
 #[path = "recurring_poll.rs"]
 pub(crate) mod poll;
 pub(crate) const SLOTS: std::ops::RangeInclusive<usize> = 1..=50;
@@ -119,6 +121,7 @@ fn clear(cfg: &mut Value, n: usize) {
             "repeatInterval",
             "repeatMode",
             "repeatPoll",
+            "repeatPinBy",
         ]
         .into_iter()
         .chain(calendar::KEYS)
@@ -387,7 +390,13 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
         go("🗑 Удалить сообщение", &format!("repeat_delete_{n}")),
         back("repeat"),
     ]);
-    let details = poll::description(p);
+    let mut details = poll::description(p);
+    if cfg[format!("repeatPin{n}")] == true {
+        details.push_str("\n📌 Закрепление включено");
+    }
+    if num(&cfg[format!("repeatDeleteAfter{n}")]) > 0 {
+        details.push_str(&format!("\n⏱ Удаление {}", calendar::timer_label(cfg, n)));
+    }
     Some(screen(
         &format!(
             "🕑 <b>Сообщение №{n}</b>\n\n<b>Статус:</b> {status}\n<b>Интервал:</b> {amount} {suffix}{details}\n\nВыберите единицы и задайте интервал публикации."
@@ -515,7 +524,10 @@ impl App {
             }
             let name = field(n);
             let source = text(&cfg[&name]).to_ascii_lowercase();
-            let context = if source.contains("{group}") || source.contains("{title}") {
+            let context = if source.contains("{group}")
+                || source.contains("{title}")
+                || source.contains("{groupname}")
+            {
                 self.api
                     .call("getChat", json!({"chat_id":chat}))
                     .await
@@ -555,6 +567,7 @@ impl App {
             }
             job = saved;
             let mut replace = vec![];
+            let mut posted = vec![];
             if let Ok(ids) = &outcome
                 && !ids.is_empty()
             {
@@ -570,6 +583,7 @@ impl App {
                         .collect();
                 }
                 job["last"] = json!(ids);
+                posted.clone_from(ids);
             }
             let next = match outcome {
                 Err(err) => {
@@ -596,6 +610,35 @@ impl App {
             };
             job["next"] = json!(next);
             self.store.put(&key, &job, next)?;
+            // Persist the next deadline before any follow-up call. A failed
+            // pin must not cause another copy of a delivered post to be sent.
+            if let Some(&first) = posted.first() {
+                let seconds = num(&cfg[format!("repeatDeleteAfter{n}")]);
+                if seconds > 0 {
+                    self.store.track_post(
+                        chat,
+                        &posted,
+                        n,
+                        now,
+                        seconds,
+                        thread.unwrap_or_default(),
+                    )?;
+                }
+                if cfg[format!("repeatPin{n}")] == true {
+                    let result = self.pin_scheduled(chat, n, first, &cfg).await;
+                    let mut current = self.store.get(&key, 0)?;
+                    if current["last"] == job["last"] {
+                        current["pinFailed"] = json!(result.is_err());
+                        self.store.put(&key, &current, num(&current["next"]))?;
+                    }
+                    if let Err(e) = result {
+                        if let Some(wait) = crate::api::retry_after(&e) {
+                            self.store.put(&cooldown, &json!(true), now + wait.max(4))?;
+                        }
+                        eprintln!("Не удалось закрепить публикацию №{n}: {e}");
+                    }
+                }
+            }
             if !replace.is_empty()
                 && let Err(e) = self.delete_batch(chat, &replace).await
             {

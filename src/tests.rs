@@ -8771,3 +8771,97 @@ async fn word_examples_keep_the_prompt_and_old_buttons_cannot_cancel_other_edits
     assert!(text(&group["text"]).contains("рек(+)ма"));
     Ok(())
 }
+
+#[tokio::test]
+async fn recurring_posts_can_be_pinned_silently_and_have_their_own_persistent_timer() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"repeatText":"Анонс","repeatMode1":"minutes","repeatInterval1":1,
+        "repeatEnabled1":false,"timerProtectStaff":true,"deleteAfter":0,"repeatSilent1":true}),
+        90,
+    )?;
+    f.click(10, 10, "t:-1001:repeatPin1").await?;
+    assert_ne!(f.app.config(-1001)?["repeatPin1"], true);
+    f.bot_admin();
+    f.click(10, 10, "t:-1001:repeatPin1").await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["repeatPin1"], true);
+    assert_eq!(cfg["repeatPinBy1"], 10);
+    f.click(10, 10, "e:-1001:repeatDeleteAfter1").await?;
+    f.message(10, 10, 90, "30с").await?;
+    f.click(10, 10, "t:-1001:repeatEnabled1").await?;
+    assert_eq!(f.app.config(-1001)?["repeatDeleteAfter1"], 30);
+    f.app.sweep_repeats(160).await?;
+    let pins = f.requests("pinChatMessage");
+    assert_eq!(
+        pins,
+        [json!({"chat_id":-1001,"message_id":88,"disable_notification":true})]
+    );
+    f.click(10, 10, "s:-1001:repeat_1").await?;
+    assert!(
+        text(&f.requests("editMessageText").last().unwrap()["text"]).contains("Ближайшая отправка")
+    );
+    f.app.keep_pin(-1001, &json!({"message_id":88}))?;
+    assert!(f.app.store.due_deletions(189)?.is_empty());
+    assert_eq!(f.app.store.due_deletions(190)?, [(-1001, 88)]);
+    f.app.sweep_deletions(190).await?;
+    assert_eq!(
+        f.requests("deleteMessages"),
+        [json!({"chat_id":-1001,"message_ids":[88]})]
+    );
+    assert!(f.app.store.due_deletions(191)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn losing_pin_rights_does_not_duplicate_a_delivered_recurring_post() -> Result<()> {
+    let f = Fixture::new()?;
+    let cfg = json!({"repeatText":"Новости","repeatInterval1":1,"repeatEnabled1":true,"repeatPin1":true,"repeatPinBy1":10});
+    f.app.store.save(-1001, &cfg, 90)?;
+    f.app.schedule_repeats(-1001, &f.app.config(-1001)?, 100)?;
+    f.admin.set(false);
+    f.app.sweep_repeats(160).await?;
+    f.app.sweep_repeats(161).await?;
+    assert_eq!(f.requests("sendMessage").len(), 1);
+    assert!(f.requests("pinChatMessage").is_empty());
+    f.admin.set(true);
+    f.click(10, 10, "s:-1001:repeat_1").await?;
+    assert!(
+        text(&f.requests("editMessageText").last().unwrap()["text"]).contains("без закрепления")
+    );
+    f.app.sweep_repeats(220).await?;
+    assert_eq!(f.requests("sendMessage").len(), 2);
+    assert_eq!(f.requests("pinChatMessage").len(), 1);
+    assert_eq!(f.app.store.get("repeat:-1001:1", 0)?["pinFailed"], false);
+    Ok(())
+}
+
+#[test]
+fn post_timers_survive_settings_updates_but_cancel_per_slot_and_respect_manual_pins() -> Result<()>
+{
+    let f = Fixture::new()?;
+    let mut cfg = json!({"repeatText":"Раз","repeatEnabled2":false,"repeatDeleteAfter1":60,"repeatDeleteAfter2":60});
+    f.app.store.save(-1001, &cfg, 100)?;
+    f.app.store.track_post(-1001, &[101, 102], 1, 100, 60, 10)?;
+    f.app.store.track_post(-1001, &[103], 2, 100, 60, 11)?;
+    f.app.store.track_post(-1001, &[104], 2, 100, 60, 11)?;
+    f.app.keep_pin(-1001, &json!({"message_id":104}))?;
+    f.app.store.save(-1001, &cfg, 101)?;
+    assert_eq!(f.app.store.due_deletions(160)?.len(), 3);
+    cfg["repeatDeleteAfter1"] = json!(0);
+    f.app.store.save(-1001, &cfg, 102)?;
+    // A reply to an old request arrives after the cancellation.
+    f.app.store.track_post(-1001, &[105], 1, 100, 60, 10)?;
+    assert_eq!(f.app.store.due_deletions(160)?, [(-1001, 103)]);
+    let (cfg, _) = repeat::change(&cfg, "repeatRemove2", None).unwrap();
+    f.app.store.save(-1001, &cfg, 103)?;
+    assert!(f.app.store.due_deletions(161)?.is_empty());
+    let (cfg, _) = repeat::change(&cfg, "repeatDeleteAfter1", Some("47ч 59м")).unwrap();
+    assert_eq!(cfg["repeatDeleteAfter1"], 172740);
+    assert!(repeat::change(&cfg, "repeatDeleteAfter1", Some("48ч")).is_err());
+    assert!(repeat::change(&cfg, "repeatDeleteAfter1", Some("-1")).is_err());
+    assert!(repeat::change(&cfg, "repeatDeleteAfter1", Some("1с")).is_ok());
+    Ok(())
+}

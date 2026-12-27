@@ -301,7 +301,7 @@ impl App {
     pub(crate) fn keep_pin(&self, chat: i64, pinned: &Value) -> Result<()> {
         let mid = num(&pinned["message_id"]);
         if mid > 0 && pinned["chat"]["id"].as_i64().is_none_or(|id| id == chat) {
-            self.store.finish_deletions(chat, &[mid], Some(0))?;
+            self.store.protect_pin(chat, mid)?;
         }
         Ok(())
     }

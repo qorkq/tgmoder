@@ -144,6 +144,7 @@ pub(crate) fn preserve(before: &Value, after: &mut Value) {
         clear(after, n);
         for prefix in [
             "repeatPoll",
+            "repeatPinBy",
             "repeatInterval",
             "repeatEnabled",
             "repeatMode",
