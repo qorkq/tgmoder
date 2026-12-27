@@ -6711,3 +6711,171 @@ async fn unavailable_pin_check_postpones_deletion_and_refresh_protects_the_lates
     assert!(f.app.store.due_deletions(300)?.is_empty());
     Ok(())
 }
+
+fn arrival_updates() -> (Value, Value) {
+    let user = json!({"id":42,"first_name":"Тест"});
+    let actor = json!({"id":53,"first_name":"Модератор"});
+    let service = json!({"message":{"chat":chat_info(-1001),"date":100,"message_id":19,"from":actor,"new_chat_members":[user]}});
+    let membership = json!({"chat_member":{"chat":chat_info(-1001),"from":actor,"date":100,
+        "old_chat_member":{"status":"left","user":user},"new_chat_member":{"status":"member","user":user},
+        "invite_link":{"name":"Конференция","invite_link":"https://t.me/+PrivateInvite","creates_join_request":true,"creator":{"id":75}}}});
+    (service, membership)
+}
+
+#[tokio::test]
+async fn invite_context_and_captcha_outcome_share_one_log_post_in_all_update_orders() -> Result<()>
+{
+    for order in ["rich-first", "rich-next", "rich-last"] {
+        let mut f = Fixture::new()?;
+        f.captcha_journal(true)?;
+        let (service, rich) = arrival_updates();
+        if order == "rich-first" {
+            f.app.update(&rich, 100).await?;
+        }
+        f.app.update(&service, 100).await?;
+        if order == "rich-next" {
+            f.app.update(&rich, 100).await?;
+        }
+        let prompt = f.events_in("sendMessage", -1001).pop().unwrap();
+        f.click(-1001, 42, &callback_for(&prompt, "✅ Принимаю правила"))
+            .await?;
+        if order == "rich-last" {
+            f.app.update(&rich, 101).await?;
+        }
+        f.app.update(&rich, 102).await?;
+        assert_eq!(f.events_in("sendMessage", -1009).len(), 1);
+        let edits = f.events_in("editMessageText", -1009);
+        assert_eq!(
+            edits.len(),
+            if order == "rich-first" { 1 } else { 2 },
+            "{order}"
+        );
+        let last = edits.last().unwrap();
+        assert_eq!(last["message_id"], 88);
+        for expected in [
+            "По ссылке «Конференция»",
+            "Заявку одобрил администратор [53]",
+            "Капча пройдена",
+            "Время проверки",
+        ] {
+            assert!(text(&last["text"]).contains(expected), "{order} {last}");
+        }
+        assert!(!last.to_string().contains("[75]"));
+        assert!(
+            !f.calls
+                .borrow()
+                .iter()
+                .any(|(_, v)| v.to_string().contains("PrivateInvite"))
+        );
+        assert!(
+            !f.app
+                .store
+                .get("join-log:-1001:42", 102)?
+                .to_string()
+                .contains("PrivateInvite")
+        );
+        assert_eq!(num(&f.app.store.member(-1001, 53)?["invited"]), 0);
+        assert_eq!(f.app.store.recent_joins(-1001, 102)?, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn invite_credits_exclude_links_folders_and_approvals_even_without_a_log_channel()
+-> Result<()> {
+    for mode in ["direct", "folder", "request", "link", "replaced", "old"] {
+        let f = Fixture::new()?;
+        f.app.store.save(-1001, &json!({"checkJoin":false}), 90)?;
+        let (service, mut rich) = arrival_updates();
+        rich["chat_member"]["invite_link"] = Value::Null;
+        match mode {
+            "folder" => rich["chat_member"]["via_chat_folder_invite_link"] = json!(true),
+            "request" => rich["chat_member"]["via_join_request"] = json!(true),
+            "link" => rich["chat_member"]["invite_link"] = json!({"name":"Без подтверждения"}),
+            "replaced" => rich["chat_member"]["from"]["id"] = json!(54),
+            "old" => {
+                rich["chat_member"]["via_join_request"] = json!(true);
+                rich["chat_member"]["date"] = json!(84);
+            }
+            _ => {}
+        }
+        f.app.update(&service, 100).await?;
+        assert_eq!(f.app.store.member(-1001, 53)?["invited"], 1);
+        f.app.update(&rich, 101).await?;
+        f.app.update(&rich, 102).await?;
+        f.app.update(&service, 103).await?;
+        assert_eq!(
+            num(&f.app.store.member(-1001, 53)?["invited"]),
+            i64::from(matches!(mode, "direct" | "old")),
+            "{mode}"
+        );
+        assert_eq!(
+            num(&f.app.store.member(-1001, 54)?["invited"]),
+            i64::from(mode == "replaced")
+        );
+        assert_eq!(f.app.store.recent_joins(-1001, 103)?, 1);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn public_or_relinked_join_logs_do_not_receive_private_invite_details() -> Result<()> {
+    for mode in [
+        "public",
+        "changed",
+        "relinked",
+        "untrusted",
+        "folder",
+        "request",
+    ] {
+        let mut f = Fixture::new()?;
+        let channel = f.log_channel();
+        let mut cfg = json!({"logChat":-1009,"logLink":"first","logLinkedBy":10,
+            "logEvents":{"join":true},"checkJoin":false,"logPublic":mode=="public"});
+        if mode == "public" {
+            channel.set("public");
+        }
+        f.app.store.save(-1001, &cfg, 90)?;
+        let (service, mut rich) = arrival_updates();
+        f.app.update(&service, 100).await?;
+        match mode {
+            "changed" => {
+                cfg["logPublic"] = json!(true);
+                channel.set("public");
+            }
+            "relinked" => cfg["logLink"] = json!("second"),
+            "untrusted" => {
+                rich["chat_member"]["invite_link"]["name"] = json!("https://t.me/+PrivateInvite")
+            }
+            "folder" => rich["chat_member"]["via_chat_folder_invite_link"] = json!(true),
+            "request" => {
+                rich["chat_member"]["invite_link"] = Value::Null;
+                rich["chat_member"]["via_join_request"] = json!(true);
+                rich["chat_member"]["from"]["id"] = json!(42);
+            }
+            _ => {}
+        }
+        f.app.store.save(-1001, &cfg, 101)?;
+        f.app.update(&rich, 101).await?;
+        let edits = f.events_in("editMessageText", -1009);
+        if matches!(mode, "changed" | "relinked") {
+            assert!(edits.is_empty());
+            continue;
+        }
+        assert_eq!(edits.len(), 1, "{mode}");
+        let body = text(&edits[0]["text"]);
+        assert!(
+            !body.contains("Конференция") && !body.contains("PrivateInvite"),
+            "{body}"
+        );
+        if mode != "untrusted" {
+            assert!(!body.contains("[53]"));
+        }
+        assert!(body.contains(match mode {
+            "folder" => "Через папку чатов",
+            "request" => "Вступление по заявке",
+            _ => "По пригласительной ссылке",
+        }));
+    }
+    Ok(())
+}

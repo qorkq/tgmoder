@@ -140,7 +140,7 @@ impl Context<'_> {
         })
     }
 
-    fn event_time(&self) -> i64 {
+    pub(crate) fn event_time(&self) -> i64 {
         self.message["date"]
             .as_i64()
             .filter(|v| *v > 0 && *v <= self.now.saturating_add(60))
@@ -304,7 +304,22 @@ impl Context<'_> {
     pub async fn joined(&self, inviter: &Value) -> Result<()> {
         let chat = id(self.chat);
         let uid = id(self.user);
-        if uid == id(self.bot) || !self.membership_change("join")? {
+        if uid == id(self.bot) {
+            return Ok(());
+        }
+        let inviter_id = id(inviter);
+        let direct = (self.direct_invitation()
+            && inviter_id > 0
+            && inviter_id != uid
+            && inviter_id != id(self.bot)
+            && inviter["is_bot"] != true)
+            .then_some(inviter_id);
+        if !self.membership_change("join")? {
+            if self.message["new_chat_member"].is_object() {
+                self.store
+                    .confirm_invitation(chat, uid, self.event_time(), direct, self.now)?;
+                self.complete_join_log().await;
+            }
             return Ok(());
         }
         self.cancel_challenge().await?;
@@ -318,11 +333,6 @@ impl Context<'_> {
         let confirmation = self.store.get(&verified_key, self.now)?;
         let verified = confirmation == true || confirmation["nonce"].is_string();
         self.store.remove(&verified_key)?;
-        let inviter_id = id(inviter);
-        let invited = inviter_id > 0
-            && inviter_id != uid
-            && inviter_id != id(self.bot)
-            && inviter["is_bot"] != true;
         if matches!(self.role, "owner" | "admin") {
             return Ok(());
         }
@@ -364,8 +374,11 @@ impl Context<'_> {
         if bot {
             return Ok(());
         }
-        if invited {
-            self.store.invite(chat, inviter_id)?;
+        if self.message["new_chat_members"].is_array() {
+            self.store
+                .provisional_invitation(chat, uid, self.event_time(), direct)?;
+        } else if let Some(person) = direct {
+            self.store.invite(chat, person)?;
         }
         if self.role == "user" {
             let moderated = cfg["checkJoin"] != false && self.check_profile(verified).await?;
@@ -413,7 +426,7 @@ impl Context<'_> {
             return Ok(());
         }
         self.cancel_challenge().await?;
-        self.join_receipt();
+        self.clear_join_log();
         self.event(
             crate::audit::Event::Leave,
             &format!("📤 Выход · {} [{uid}]", crate::moderation::name(self.user)),

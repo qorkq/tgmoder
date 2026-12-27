@@ -21,6 +21,9 @@ pub(crate) enum Event {
 }
 use Event::*;
 
+#[path = "join_log.rs"]
+mod join_log;
+
 const EVENTS: &[(Event, &str, &str, &str, bool)] = &[
     (
         Manual,
@@ -206,105 +209,6 @@ impl Context<'_> {
         }
     }
 
-    fn join_line(&self) -> String {
-        format!(
-            "📥 Вступление · {} [{}]",
-            crate::moderation::name(self.user),
-            self.actor()
-        )
-    }
-
-    fn entry_key(&self) -> String {
-        format!("join-log:{}:{}", self.group(), self.actor())
-    }
-
-    pub(crate) async fn log_join(&self) {
-        let key = self.entry_key();
-        let _ = self.store.remove(&key);
-        let Some(dest) = destination(self.config, self.group()) else {
-            return;
-        };
-        let mid = self.post_event(Join, &self.join_line()).await;
-        if self.config["captcha"] == true && enabled(self.config, Admission) && self.role == "user"
-        {
-            // A subscription check can delay the group captcha. Only keep
-            // the message reference, never a copy of the user's answer.
-            let record = json!({"dest":dest,"mid":mid,"link":self.config["logLink"]});
-            if let Err(e) = self.store.put(&key, &record, self.now + 86400) {
-                eprintln!("Не удалось связать капчу с записью о вступлении: {e}");
-            }
-        }
-    }
-
-    pub(crate) fn join_receipt(&self) -> Value {
-        let key = self.entry_key();
-        let saved = self.store.get(&key, self.now).unwrap_or_default();
-        let _ = self.store.remove_state(&key, &saved);
-        saved
-    }
-
-    pub(crate) fn merges_captcha(&self, state: &Value) -> bool {
-        let record = &state["entry"];
-        state["request"] == false
-            && record.is_object()
-            && enabled(self.config, Admission)
-            && destination(self.config, self.group()).is_some_and(|id| record["dest"] == id)
-            && record["link"] == self.config["logLink"]
-    }
-
-    pub(crate) async fn log_captcha(&self, state: &Value, description: &str) {
-        if !self.merges_captcha(state)
-            || state["chat"]["id"] != self.group()
-            || state["user"]["id"] != self.actor()
-        {
-            return;
-        }
-        let entry = &state["entry"];
-        let dest = num(&entry["dest"]);
-        let mid = num(&entry["mid"]);
-        let ctx = Context {
-            chat: &state["chat"],
-            user: &state["user"],
-            ..*self
-        };
-        let elapsed = (self.now - num(&state["started"])).clamp(0, 86400);
-        let status = format!("{description}\n⏱ Время проверки — {elapsed} с.");
-        let standalone = format!(
-            "🧠 Проверка · {} [{}]\n{status}",
-            crate::moderation::name(ctx.user),
-            ctx.actor()
-        );
-        if mid <= 0 || !enabled(self.config, Join) {
-            ctx.event(Admission, &standalone).await;
-            return;
-        }
-        let line = ctx.event_text(&format!("{}\n{status}", ctx.join_line()));
-        let update = async {
-            ctx.check_log(dest, Some(Admission)).await?;
-            ensure!(
-                enabled(&ctx.store.config(ctx.group())?, Join),
-                "Записи о вступлении отключены."
-            );
-            ctx.api
-                .call(
-                    "editMessageText",
-                    json!({"chat_id":dest,"message_id":mid,
-                "text":line,"link_preview_options":{"is_disabled":true}}),
-                )
-                .await
-        };
-        match tokio::time::timeout(Duration::from_secs(3), update).await {
-            Ok(Ok(_)) => {}
-            // An uneditable or deleted post needs a fresh result. Never
-            // publish a second message for an ambiguous transport failure.
-            Ok(Err(e)) if crate::api::rejected(&e, "editMessageText", 400) => {
-                ctx.event(Admission, &standalone).await
-            }
-            Ok(Err(e)) => eprintln!("Не удалось обновить запись о вступлении: {e}"),
-            Err(_) => eprintln!("Время обновления записи о вступлении истекло."),
-        }
-    }
-
     // A channel can change owner or become public after it was linked.
     // None is an explicit /log or /logdel, independent of automatic evidence.
     pub(crate) async fn check_log(&self, dest: i64, kind: Option<Event>) -> Result<Value> {
@@ -348,7 +252,8 @@ impl Context<'_> {
         ensure!(
             channel["id"] == dest
                 && channel["type"] == "channel"
-                && (private_channel(&channel, dest) || (!copy && current["logPublic"] == true)),
+                && (private_channel(&channel, dest)
+                    || (!copy && current["logPublic"] == true && self.config["logPublic"] == true)),
             "Для копий сообщений нужен закрытый канал."
         );
         ensure!(

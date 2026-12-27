@@ -363,7 +363,11 @@ impl Store {
     }
 
     pub fn invite(&self, chat: i64, id: i64) -> Result<()> {
-        self.0.execute(
+        Self::invite_in(&self.0, chat, id)
+    }
+
+    fn invite_in(db: &Connection, chat: i64, id: i64) -> Result<()> {
+        db.execute(
             "INSERT INTO members(chat,id,invited) VALUES (?1,?2,1)
             ON CONFLICT(chat,id) DO UPDATE SET invited=invited+1",
             [chat, id],
