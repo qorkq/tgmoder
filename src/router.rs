@@ -116,13 +116,13 @@ impl App {
         if let Some(q) = u.get("callback_query") {
             let response = self.callback(q, now).await;
             let (answer, alert) = match response {
-                Ok(s) => (s, false),
+                Ok(s) => (s, text(&q["data"]).starts_with("popup:")),
                 Err(e) => {
                     eprintln!("Обработка кнопки: {e}");
                     (public_error(&e), true)
                 }
             };
-            self.api.call("answerCallbackQuery",json!({"callback_query_id":q["id"],"text":answer.chars().take(180).collect::<String>(),"show_alert":alert})).await?;
+            self.api.call("answerCallbackQuery",json!({"callback_query_id":q["id"],"text":answer.chars().take(200).collect::<String>(),"show_alert":alert})).await?;
         } else if let Some(event) = u.get("my_chat_member") {
             let chat = &event["chat"];
             let id = num(&chat["id"]);
@@ -638,6 +638,7 @@ fn public_error(error: &anyhow::Error) -> String {
         "Для hCaptcha ",
         "Ограничение скоро",
         "Кнопка ",
+        "Убрать ответ ",
         "Можно создать до 20 ролей.",
         "Сейчас ход ",
         "Выбрать игру ",

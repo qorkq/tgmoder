@@ -377,6 +377,9 @@ impl App {
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
         );
+        if data.starts_with("popup:") || data.starts_with("dismiss:") {
+            return self.response_button(q, now).await;
+        }
         if data.starts_with("trial:") {
             return self.trial_button(q, now).await;
         }
@@ -500,7 +503,11 @@ impl App {
             "audit" => return self.audit_callback(q, &chat, key, now).await,
             "mode" => return self.mode_callback(q, &chat, key, now).await,
             "files" => return self.blocked_file(q, group, key, now).await,
-            "preview" => return self.response_preview(key, m, user, &chat, &config).await,
+            "preview" => {
+                return self
+                    .response_preview(key, m, user, &chat, &config, now)
+                    .await;
+            }
             "warnall" => return self.clear_group_warnings(q, group, key, now).await,
             "x" => {
                 self.store.remove(&state)?;

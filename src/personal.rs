@@ -12,6 +12,9 @@ use tgmoderator::{
     settings,
 };
 
+#[path = "response_action.rs"]
+mod response_action;
+
 const STALE: &str = "Откройте список персональных команд заново.";
 
 pub(crate) fn handles(name: &str) -> bool {
@@ -65,7 +68,7 @@ pub(crate) fn input(
     let raw = source_text(m);
     if key.starts_with("resp.") {
         let item = if key.contains(":buttons.") {
-            templates::buttons(raw).map_err(|e| e.to_string())?
+            templates::response_buttons(raw).map_err(|e| e.to_string())?
         } else {
             content(m, raw)?
         };
@@ -102,21 +105,17 @@ fn split_name<'a>(cmd: &str, args: &'a str) -> (&'a str, &'a str) {
     (&args[..end], tail.strip_prefix('=').unwrap_or(tail).trim())
 }
 
-async fn publish(
-    api: &crate::api::Api,
-    dest: i64,
-    item: &Value,
-    user: &Value,
-    chat: &Value,
-    topic: Option<i64>,
-) -> Result<()> {
-    let rich = RichText::stored(text(&item["text"]), &item["entities"]).expand(user, chat);
-    let config = json!({"attachments":{"post":item["media"]},"buttons":{"post":item["buttons"]}});
-    templates::send(api, dest, &config, "post", rich, "all", topic).await?;
-    Ok(())
-}
-
 impl Context<'_> {
+    async fn publish_response(&self, dest: i64, item: &Value, topic: Option<i64>) -> Result<()> {
+        let rich =
+            RichText::stored(text(&item["text"]), &item["entities"]).expand(self.user, self.chat);
+        let prepared = response_action::Buttons::prepare(&item["buttons"]);
+        let config =
+            json!({"attachments":{"post":item["media"]},"buttons":{"post":prepared.keyboard}});
+        let ids = templates::send(self.api, dest, &config, "post", rich, "all", topic).await?;
+        prepared.remember(self, dest, &ids)
+    }
+
     pub(crate) async fn respond(&self, id: &str, name: &str) -> Result<()> {
         let plan = bindings::chain(self.config, id, name).map_err(anyhow::Error::msg)?;
         let restricted = plan
@@ -180,7 +179,7 @@ impl Context<'_> {
                 .as_i64()
                 .filter(|_| !private && self.message["is_topic_message"] == true);
             for item in &list {
-                if let Err(e) = publish(self.api, dest, item, self.user, self.chat, topic).await {
+                if let Err(e) = self.publish_response(dest, item, topic).await {
                     if private && e.to_string().contains("403)") {
                         let url =
                             format!("https://t.me/{}?start=private", text(&self.bot["username"]));
@@ -206,6 +205,7 @@ impl App {
         user: &Value,
         chat: &Value,
         cfg: &Value,
+        now: i64,
     ) -> Result<String> {
         let (base, i) = key
             .split_once(":show.")
@@ -218,7 +218,9 @@ impl App {
         let thread = m["message_thread_id"]
             .as_i64()
             .filter(|_| m["is_topic_message"] == true);
-        publish(&self.api, num(&m["chat"]["id"]), &item, user, chat, thread).await?;
+        self.context(chat, user, m, cfg, "admin", now)
+            .publish_response(num(&m["chat"]["id"]), &item, thread)
+            .await?;
         Ok("Предпросмотр".into())
     }
 

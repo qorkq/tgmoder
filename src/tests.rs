@@ -4387,3 +4387,78 @@ async fn telegram_staff_join_and_departure_bypass_newcomer_restrictions() -> Res
     assert!(f.requests("sendMessage").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn personal_buttons_show_private_text_and_only_dismiss_the_original_bot_response()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let buttons = templates::response_buttons(
+        "Новости - https://example.org | Что дальше? - popup:Привет, {NAME} - смотри /rules\nУбрать - del",
+    )?;
+    let cfg = json!({"custom":{"guide":"Инструкция"},"responseOptions":{"custom":{"guide":{"buttons":buttons}}}});
+    f.app.store.save(-1001, &cfg, 100)?;
+    f.message(-1001, 42, 1, "/guide").await?;
+    let response = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(
+        response["reply_markup"]["inline_keyboard"][0][0]["url"],
+        "https://example.org"
+    );
+    let popup = callback_for(&response, "Что дальше?");
+    let delete = callback_for(&response, "Убрать");
+    assert!(popup.len() <= 64 && delete.len() <= 64);
+    assert!(!response.to_string().contains("смотри"));
+    let query = |id: i64, uid: i64, data: &str| {
+        json!({"callback_query":{"id":"a","data":data,
+        "from":{"id":uid,"first_name":"Саша"},"message":{"chat":chat_info(-1001),"message_id":id,"from":{"id":999}}}})
+    };
+    f.app.update(&query(88, 45, &popup), 101).await?;
+    let answer = f.requests("answerCallbackQuery").pop().unwrap();
+    assert_eq!(answer["show_alert"], true);
+    assert_eq!(answer["text"], "Привет, Саша - смотри /rules");
+    assert_eq!(f.requests("sendMessage").len(), 1);
+    f.click(-1002, 42, &delete).await?;
+    f.app.update(&query(89, 42, &delete), 101).await?;
+    f.app
+        .update(&query(88, 42, &popup.replace("popup:", "dismiss:")), 101)
+        .await?;
+    f.app.update(&query(88, 44, &delete), 101).await?;
+    assert!(f.requests("deleteMessage").is_empty());
+    f.app.update(&query(88, 42, &delete), 102).await?;
+    f.app.update(&query(88, 42, &delete), 103).await?;
+    assert_eq!(
+        f.requests("deleteMessage"),
+        vec![json!({"chat_id":-1001,"message_id":88})]
+    );
+    f.app.update(&query(88, 45, &popup), 104).await?;
+    assert!(text(&f.requests("answerCallbackQuery").last().unwrap()["text"]).contains("устарела"));
+    f.message(-1001, 42, 2, "/guide").await?;
+    let again = f.requests("sendMessage").pop().unwrap();
+    let next = callback_for(&again, "Убрать");
+    assert_ne!(next, delete);
+    f.click(-1001, 10, &next).await?;
+    assert_eq!(f.requests("deleteMessage").len(), 2);
+    Ok(())
+}
+
+#[test]
+fn popup_and_delete_are_explicit_actions_only_for_personal_responses() -> Result<()> {
+    let raw = format!("Полный текст - popup:{}", "я".repeat(200));
+    assert!(templates::buttons(&raw).is_err());
+    assert!(templates::buttons("Закрыть - del").is_err());
+    assert!(templates::response_buttons("Пусто - popup:").is_err());
+    assert!(templates::response_buttons(&(raw.clone() + "!")).is_err());
+    assert!(templates::response_buttons("Запрет - callback_data:admin").is_err());
+    let cfg = json!({"custom":{"faq":"FAQ"}});
+    let key = tgmoderator::bindings::responses::path(&cfg, "custom", "faq").unwrap();
+    let (edited, _) = personal::input(
+        &cfg,
+        &json!({"key":format!("{key}:buttons.0")}),
+        &json!({"text":raw}),
+    )
+    .unwrap();
+    assert_eq!(
+        edited["responseOptions"]["custom"]["faq"]["buttons"][0][0]["action"]["popup"],
+        "я".repeat(200)
+    );
+    Ok(())
+}

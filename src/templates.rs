@@ -31,6 +31,14 @@ pub fn attachment(message: &Value) -> Option<Value> {
 }
 
 pub fn buttons(text: &str) -> Result<Value> {
+    parse_buttons(text, false)
+}
+
+pub(crate) fn response_buttons(text: &str) -> Result<Value> {
+    parse_buttons(text, true)
+}
+
+fn parse_buttons(text: &str, personal: bool) -> Result<Value> {
     if text.trim() == "-" {
         return Ok(json!([]));
     }
@@ -43,18 +51,47 @@ pub fn buttons(text: &str) -> Result<Value> {
         }
         let mut row = vec![];
         for item in line.split(" | ") {
-            let (name, raw) = item.trim().rsplit_once(" - ").with_context(|| {
-                format!(
-                    "Укажите кнопку в строке {} в формате «Название - https://example.org».",
-                    n + 1
-                )
-            })?;
+            let parts = if personal {
+                item.trim()
+                    .split_once(" - popup:")
+                    .map(|(label, _)| (label, &item.trim()[label.len() + 3..]))
+            } else {
+                None
+            };
+            let (name, raw) = parts
+                .or_else(|| item.trim().rsplit_once(" - "))
+                .with_context(|| {
+                    format!(
+                        "Укажите кнопку в строке {} в формате «Название - https://example.org».",
+                        n + 1
+                    )
+                })?;
             let (name, raw) = (name.trim(), raw.trim());
             ensure!(
                 !name.is_empty() && !name.chars().any(char::is_control),
                 "Укажите название кнопки в строке {}.",
                 n + 1
             );
+            total += 1;
+            ensure!(
+                row.len() < 8 && total <= 100,
+                "Укажите до 8 кнопок в ряду и до 100 кнопок в сообщении."
+            );
+            if personal && raw == "del" {
+                row.push(json!({"text":name,"action":"del"}));
+                continue;
+            }
+            if personal && let Some(message) = raw.strip_prefix("popup:") {
+                let message = message.trim();
+                ensure!(
+                    (1..=200).contains(&message.chars().count())
+                        && !message.chars().any(char::is_control),
+                    "Укажите текст подсказки от 1 до 200 символов в строке {}.",
+                    n + 1
+                );
+                row.push(json!({"text":name,"action":{"popup":message}}));
+                continue;
+            }
             // URL parsing alone would silently repair a missing slash or a
             // malformed authority. Require a complete HTTPS link in the input.
             let valid = raw.split_once("://").is_some_and(|(scheme, rest)| {
@@ -72,11 +109,6 @@ pub fn buttons(text: &str) -> Result<Value> {
                 valid,
                 "Укажите корректную ссылку HTTPS для кнопки в строке {}.",
                 n + 1
-            );
-            total += 1;
-            ensure!(
-                row.len() < 8 && total <= 100,
-                "Укажите до 8 кнопок в ряду и до 100 кнопок в сообщении."
             );
             row.push(json!({"text":name, "url":raw}));
         }
