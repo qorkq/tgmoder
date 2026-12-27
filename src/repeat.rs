@@ -6,7 +6,10 @@ use crate::{
 use anyhow::Result;
 use serde_json::{Value, json};
 
-const SLOTS: std::ops::RangeInclusive<usize> = 1..=10;
+#[path = "post_calendar.rs"]
+mod calendar;
+pub(crate) const SLOTS: std::ops::RangeInclusive<usize> = 1..=50;
+const PAGE: usize = 8;
 
 fn slot(s: &str) -> Option<usize> {
     s.parse::<usize>()
@@ -32,6 +35,7 @@ pub fn is_text_key(key: &str) -> bool {
 
 pub fn handles(key: &str) -> bool {
     is_text_key(key)
+        || calendar::handles(key)
         || key == "repeatAdd"
         || [
             "repeatEnabled",
@@ -44,6 +48,9 @@ pub fn handles(key: &str) -> bool {
 }
 
 pub fn prompt(key: &str) -> Option<String> {
+    if let Some(prompt) = calendar::prompt(key) {
+        return Some(prompt);
+    }
     if is_text_key(key) {
         Some(
             "Пришлите текст сообщения. Чтобы убрать текст, отправьте «-». Для отмены — /cancel."
@@ -103,7 +110,10 @@ fn clear(cfg: &mut Value, n: usize) {
         }
     }
     if let Some(map) = cfg.as_object_mut() {
-        for prefix in ["repeatEnabled", "repeatInterval", "repeatMode"] {
+        for prefix in ["repeatEnabled", "repeatInterval", "repeatMode"]
+            .into_iter()
+            .chain(calendar::KEYS)
+        {
             map.remove(&format!("{prefix}{n}"));
         }
         map.remove(&key);
@@ -115,13 +125,16 @@ fn clear(cfg: &mut Value, n: usize) {
 }
 
 pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    if calendar::handles(key) {
+        return calendar::change(config, key, value, chrono::Utc::now().timestamp());
+    }
     let mut cfg = config.clone();
     let stale = "Откройте список сообщений заново.";
     if key == "repeatAdd" && value.is_none() {
         let n = SLOTS
             .into_iter()
             .find(|&i| !exists(&cfg, i))
-            .ok_or("Можно добавить до 10 сообщений.")?;
+            .ok_or("Можно добавить до 50 сообщений.")?;
         clear(&mut cfg, n);
         cfg[format!("repeatEnabled{n}")] = json!(false);
         return Ok((cfg, format!("repeat_{n}")));
@@ -211,9 +224,22 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
     let go = |name: &str, dest: &str| vec![button(name, format!("s:{chat}:{dest}"))];
     let set = |name: &str, key: &str| button(name, format!("t:{chat}:{key}"));
     let back = |dest: &str| go("🔙 Назад", dest);
-    if page == "repeat" {
+    if let Some(n) = page.strip_prefix("repeat_calendar_").and_then(slot) {
+        if !exists(cfg, n) {
+            return render(chat, cfg, "repeat");
+        }
+        return Some(calendar::render(chat, cfg, n));
+    }
+    if page == "repeat" || page.starts_with("repeat_list_") {
+        let entries = SLOTS.filter(|&n| exists(cfg, n)).collect::<Vec<_>>();
+        let pages = entries.len().div_ceil(PAGE).max(1);
+        let index = page
+            .strip_prefix("repeat_list_")
+            .and_then(|i| i.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(pages - 1);
         let mut rows = vec![];
-        for n in SLOTS.filter(|&n| exists(cfg, n)) {
+        for &n in entries.iter().skip(index * PAGE).take(PAGE) {
             let key = field(n);
             let title = text(&cfg[&key])
                 .split_whitespace()
@@ -233,12 +259,28 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
             let mark = if active(cfg, n) { "✅" } else { "❌" };
             rows.push(go(&format!("{mark} {n}. {title}"), &format!("repeat_{n}")));
         }
-        if rows.len() < SLOTS.count() {
+        if entries.len() < SLOTS.count() {
             rows.insert(0, vec![set("➕ Добавить сообщение", "repeatAdd")]);
+        }
+        let mut nav = vec![];
+        if index > 0 {
+            nav.push(button(
+                "← Назад",
+                format!("s:{chat}:repeat_list_{}", index - 1),
+            ));
+        }
+        if index + 1 < pages {
+            nav.push(button(
+                "Далее →",
+                format!("s:{chat}:repeat_list_{}", index + 1),
+            ));
+        }
+        if !nav.is_empty() {
+            rows.push(nav);
         }
         rows.push(back("more"));
         return Some(screen(
-            "🕑 <b>Повторяющиеся сообщения</b>\n\nЗдесь вы можете настроить публикации через заданное время или после определённого количества сообщений в группе.",
+            "🕑 <b>Повторяющиеся сообщения</b>\n\nНастройте до 50 публикаций. Для каждой можно выбрать интервал, дни недели и время отправки.",
             rows,
         ));
     }
@@ -304,6 +346,7 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
                 &format!("🕑 Интервал · {amount} {suffix}"),
                 format!("e:{chat}:repeatInterval{n}"),
             )],
+            go("🗓 Расписание и параметры", &format!("repeat_calendar_{n}")),
             go("🗑 Удалить сообщение", &format!("repeat_delete_{n}")),
             back("repeat"),
         ],
@@ -312,9 +355,9 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
 
 fn deadline(cfg: &Value, n: usize, now: i64) -> i64 {
     match mode(cfg, n) {
-        "hours" => now + interval(cfg, n) * 3600,
+        "hours" => calendar::next(cfg, n, now, interval(cfg, n) * 3600),
         "messages" => 0,
-        _ => now + interval(cfg, n) * 60,
+        _ => calendar::next(cfg, n, now, interval(cfg, n) * 60),
     }
 }
 
@@ -323,10 +366,27 @@ fn job_key(chat: i64, n: usize) -> String {
 }
 
 fn matches_schedule(job: &Value, cfg: &Value, n: usize) -> bool {
-    job["mode"] == mode(cfg, n) && job["interval"] == interval(cfg, n)
+    job["mode"] == mode(cfg, n)
+        && job["interval"] == interval(cfg, n)
+        && job["calendar"] == calendar::signature(cfg, n)
 }
 
 impl App {
+    pub(crate) fn stop_repeats(&self, chat: i64, now: i64) -> Result<()> {
+        let mut cfg = self.store.config(chat)?;
+        let mut changed = false;
+        for n in SLOTS {
+            if active(&cfg, n) {
+                cfg[format!("repeatEnabled{n}")] = json!(false);
+                changed = true;
+            }
+        }
+        if changed {
+            self.store.save(chat, &cfg, now)?;
+        }
+        self.schedule_repeats(chat, &cfg, now)
+    }
+
     pub fn schedule_repeats(&self, chat: i64, cfg: &Value, now: i64) -> Result<()> {
         if chat >= 0 {
             return Ok(());
@@ -346,7 +406,8 @@ impl App {
                     &key,
                     &json!({
                         "chat":chat,"slot":n,"mode":mode(cfg,n),"interval":interval(cfg,n),
-                        "count":0,"next":next
+                        "count":0,"next":next,"calendar":calendar::signature(cfg,n),
+                        "last":previous["last"]
                     }),
                     next,
                 )?;
@@ -360,7 +421,10 @@ impl App {
             return Ok(());
         }
         for n in SLOTS {
-            if mode(cfg, n) != "messages" || !active(cfg, n) {
+            if mode(cfg, n) != "messages"
+                || !active(cfg, n)
+                || calendar::opening(cfg, n, now) != Some(now)
+            {
                 continue;
             }
             let key = job_key(chat, n);
@@ -392,6 +456,17 @@ impl App {
                 self.schedule_repeats(chat, &cfg, now)?;
                 continue;
             }
+            if calendar::opening(&cfg, n, now) != Some(now) {
+                let next = calendar::opening(&cfg, n, now).unwrap_or(0);
+                job["next"] = json!(next);
+                self.store.put(&key, &job, next)?;
+                continue;
+            }
+            // Stagger coinciding announcements instead of publishing a burst after restart.
+            let cooldown = format!("post-delay:{chat}");
+            if self.store.get(&cooldown, now)? == true {
+                continue;
+            }
             let name = field(n);
             let source = text(&cfg[&name]).to_ascii_lowercase();
             let context = if source.contains("{group}") || source.contains("{title}") {
@@ -408,6 +483,7 @@ impl App {
             if cfg != latest || self.store.get(&key, 0)?["next"] != job["next"] {
                 continue;
             }
+            self.store.put(&cooldown, &json!(true), now + 4)?;
             let outcome = templates::send(
                 &self.api,
                 chat,
@@ -415,7 +491,9 @@ impl App {
                 &name,
                 crate::rich_text::configured(&cfg, &name, &Value::Null, &context),
                 "all",
-                cfg["defaultTopic"].as_i64(),
+                cfg[format!("repeatTopic{n}")]
+                    .as_i64()
+                    .or_else(|| cfg["defaultTopic"].as_i64()),
             )
             .await;
             // Retain messages counted during the upload without overwriting a
@@ -425,6 +503,23 @@ impl App {
                 continue;
             }
             job = saved;
+            let mut replace = vec![];
+            if let Ok(ids) = &outcome
+                && !ids.is_empty()
+            {
+                if cfg[format!("repeatReplace{n}")] == true
+                    && self.config(chat)?[format!("repeatReplace{n}")] == true
+                {
+                    replace = job["last"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .filter(|id| *id > 0 && !ids.contains(id))
+                        .collect();
+                }
+                job["last"] = json!(ids);
+            }
             let next = match outcome {
                 Err(err) => {
                     eprintln!("Не удалось отправить повторяющееся сообщение: {err}");
@@ -438,8 +533,18 @@ impl App {
                 }
                 Ok(_) => deadline(&cfg, n, now),
             };
+            let next = if next == 0 {
+                0
+            } else {
+                calendar::opening(&cfg, n, next).unwrap_or(0)
+            };
             job["next"] = json!(next);
             self.store.put(&key, &job, next)?;
+            if !replace.is_empty()
+                && let Err(e) = self.delete_batch(chat, &replace).await
+            {
+                eprintln!("Не удалось удалить предыдущую публикацию: {e}");
+            }
         }
         Ok(())
     }
@@ -486,7 +591,7 @@ mod tests {
         for bad in [
             "repeatText1",
             "repeatText0",
-            "repeatText11",
+            "repeatText51",
             "repeatText02",
             "repeatText.2",
         ] {

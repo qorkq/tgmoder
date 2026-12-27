@@ -131,6 +131,14 @@ pub async fn send(
         }
     };
     let mut base = json!({"chat_id":target});
+    if let Some(suffix) = key.strip_prefix("repeatText")
+        && config[format!(
+            "repeatSilent{}",
+            if suffix.is_empty() { "1" } else { suffix }
+        )] == true
+    {
+        base["disable_notification"] = json!(true);
+    }
     if let Some(id) = thread.filter(|id| *id > 0) {
         if key == "commentText" {
             base["reply_parameters"] = json!({"message_id":id});

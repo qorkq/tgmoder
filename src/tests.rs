@@ -3234,3 +3234,77 @@ async fn draw_cannot_pick_other_groups_departures_or_bots() -> Result<()> {
     assert_eq!(winner["parse_mode"], "HTML");
     Ok(())
 }
+
+#[tokio::test]
+async fn recurring_posts_filter_counts_respect_topics_and_replace_only_after_success() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    let attempts = Cell::new(0);
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        if method == "sendMessage" && body["text"] == "Тест" {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 2 {
+                anyhow::bail!("временно недоступно");
+            }
+            return Ok(json!({"message_id":100+attempts.get()}));
+        }
+        Ok(v)
+    }));
+    let cfg = json!({"repeatText50":"Тест","repeatEnabled50":true,"repeatMode50":"messages","repeatInterval50":1,
+        "repeatWindow50":"08:00–09:00","timezone":0,"repeatTopic50":72,"repeatSilent50":true,"repeatReplace50":true,"defaultTopic":23});
+    f.app.store.save(-1001, &cfg, 1)?;
+    f.app.schedule_repeats(-1001, &cfg, 1)?;
+    f.app.repeat_message(-1001, &cfg, 60)?;
+    assert_eq!(f.app.store.get("repeat:-1001:50", 0)?["count"], 0);
+    let at = 8 * 3600;
+    f.app.repeat_message(-1001, &cfg, at)?;
+    f.app.sweep_repeats(at).await?;
+    let post = &f.requests("sendMessage")[0];
+    assert_eq!(post["disable_notification"], true);
+    assert_eq!(post["message_thread_id"], 72);
+    f.app.repeat_message(-1001, &cfg, at + 5)?;
+    f.app.sweep_repeats(at + 5).await?;
+    assert!(f.requests("deleteMessages").is_empty());
+    f.app.sweep_repeats(at + 65).await?;
+    assert_eq!(
+        f.requests("deleteMessages"),
+        [json!({"chat_id":-1001,"message_ids":[101]})]
+    );
+    f.app.stop_repeats(-1001, at + 70)?;
+    assert_eq!(f.app.config(-1001)?["repeatEnabled50"], false);
+    assert!(f.app.store.get("repeat:-1001:50", 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn calendar_controls_round_trip_in_private_settings() -> Result<()> {
+    let f = Fixture::new()?;
+    for n in 1..=50 {
+        let key = if n == 1 {
+            "repeatText".to_owned()
+        } else {
+            format!("repeatText{n}")
+        };
+        let mut cfg = f.app.store.config(-1001)?;
+        cfg[key] = json!(format!("Текст №{n}"));
+        cfg[format!("repeatEnabled{n}")] = json!(false);
+        f.app.store.save(-1001, &cfg, 1)?;
+    }
+    let full = f.app.config(-1001)?;
+    assert!(repeat::change(&full, "repeatAdd", None).is_err());
+    let last = repeat::render(-1001, &full, "repeat_list_6").unwrap();
+    assert_eq!(callback_for(&last, "❌ 50. Текст №50"), "s:-1001:repeat_50");
+    f.click(10, 10, "s:-1001:repeat_calendar_50").await?;
+    f.click(10, 10, "t:-1001:repeatDays50.weekend").await?;
+    f.click(10, 10, "e:-1001:repeatWindow50").await?;
+    f.message(10, 10, 1, "23:00-07:00").await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["repeatDays50"], 96);
+    assert_eq!(cfg["repeatWindow50"], "23:00–07:00");
+    assert!(cfg["repeatDays1"].is_null());
+    f.click(10, 10, "t:-1001:repeatRemove50").await?;
+    assert!(f.app.config(-1001)?["repeatDays50"].is_null());
+    Ok(())
+}

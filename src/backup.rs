@@ -57,6 +57,9 @@ fn transferable(key: &str, defaults: &Value) -> bool {
     ) {
         return false;
     }
+    if key.starts_with("repeatTopic") {
+        return false;
+    }
     defaults.get(key).is_some()
         || repeat::handles(key)
         || matches!(
@@ -112,7 +115,8 @@ fn proposed(mut destination: Value, snapshot: &Value, same: bool) -> Result<Valu
     if !same {
         // Transferring a draft or an old announcement must never silently
         // start posting in a new chat. Its owner can review and re-enable it.
-        for n in 1..=10 {
+        obj.retain(|key, _| !key.starts_with("repeatTopic"));
+        for n in repeat::SLOTS {
             let enabled = format!("repeatEnabled{n}");
             let field = if n == 1 {
                 "repeatText".to_owned()

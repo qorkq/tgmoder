@@ -261,7 +261,7 @@ impl App {
             .track_deletion(chat, id, sent, due, range_cleanup::topic(m))
     }
 
-    async fn delete_batch(&self, chat: i64, ids: &[i64]) -> Result<()> {
+    pub(crate) async fn delete_batch(&self, chat: i64, ids: &[i64]) -> Result<()> {
         let ok = self
             .api
             .call("deleteMessages", json!({"chat_id":chat,"message_ids":ids}))

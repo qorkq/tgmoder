@@ -10,10 +10,13 @@ fn message_editor(chat: i64, config: &Value, key: &str) -> Option<Value> {
             if suffix.is_empty() {
                 Some(1)
             } else {
-                suffix.parse::<u8>().ok()
+                suffix
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| *n > 1 && suffix == n.to_string())
             }
         })
-        .filter(|n| (1..=10).contains(n))
+        .filter(|n| (1..=50).contains(n))
         .map(|n| format!("repeat_{n}"));
     let (title, parent) = match key {
         "rules" => ("📜 Правила", "rules"),

@@ -133,6 +133,7 @@ impl App {
                 } else {
                     self.store.forget_group(id, None)?;
                     self.store.remove(&format!("population:{id}"))?;
+                    self.stop_repeats(id, now)?;
                 }
             }
             if id < 0
@@ -586,6 +587,7 @@ fn public_error(error: &anyhow::Error) -> String {
         "Пришлите одно ",
         "Публикация уже ",
         "Выберите не более ",
+        "Выберите хотя бы один день ",
         "Настройка доступна ",
         "Для защиты нужна ",
         "Для отключения режима ",

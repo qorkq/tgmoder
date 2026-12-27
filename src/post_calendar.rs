@@ -1,0 +1,333 @@
+//! A recurring post uses the group's fixed UTC offset. For an overnight
+//! interval, the day of the week is the day on which the interval starts.
+use super::{button, exists, screen, slot};
+use crate::app::{num, text};
+use chrono::{DateTime, NaiveDateTime, NaiveTime, Timelike, Utc};
+use serde_json::{Value, json};
+
+const DAY: i64 = 86400;
+const DAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+pub(super) const KEYS: [&str; 7] = [
+    "repeatDays",
+    "repeatWindow",
+    "repeatStart",
+    "repeatUntil",
+    "repeatSilent",
+    "repeatReplace",
+    "repeatTopic",
+];
+
+fn field(key: &str) -> Option<(&'static str, usize)> {
+    KEYS.into_iter()
+        .find_map(|p| key.strip_prefix(p).and_then(slot).map(|id| (p, id)))
+}
+
+pub(super) fn handles(key: &str) -> bool {
+    field(key.split('.').next().unwrap_or_default()).is_some()
+}
+
+pub(super) fn prompt(key: &str) -> Option<String> {
+    let instruction = match field(key)?.0 {
+        "repeatWindow" => {
+            "Задайте ежедневное время публикаций, например 09:00–18:00 или 22:00–02:00. Ночной интервал относится к дню его начала."
+        }
+        "repeatStart" => {
+            "Пришлите время первой публикации в часовом поясе группы. Укажите ближайшее время в формате ЧЧ:ММ или дату и время в формате ДД.ММ.ГГГГ ЧЧ:ММ."
+        }
+        "repeatUntil" => {
+            "Пришлите дату и время окончания публикаций в часовом поясе группы в формате ДД.ММ.ГГГГ ЧЧ:ММ."
+        }
+        "repeatTopic" => {
+            "Пришлите номер темы форума. Его можно взять из ссылки на сообщение в этой теме. Без настройки используется общая тема уведомлений."
+        }
+        _ => return None,
+    };
+    Some(format!(
+        "{instruction}\n\nЧтобы убрать ограничение, отправьте «-». Для отмены — /cancel."
+    ))
+}
+
+fn offset(cfg: &Value) -> i64 {
+    cfg["timezone"].as_i64().unwrap_or(3).clamp(-12, 14) * 3600
+}
+
+fn clock(s: &str) -> Option<i64> {
+    let t = NaiveTime::parse_from_str(s.trim(), "%H:%M").ok()?;
+    Some(i64::from(t.num_seconds_from_midnight()))
+}
+
+fn time(s: &str, zone: i64, now: i64, allow_clock: bool) -> Option<i64> {
+    if allow_clock && let Some(seconds) = clock(s) {
+        let start = (now + zone).div_euclid(DAY) * DAY + seconds - zone;
+        return Some(if start <= now { start + DAY } else { start });
+    }
+    let raw = NaiveDateTime::parse_from_str(s, "%d.%m.%Y %H:%M")
+        .ok()?
+        .and_utc()
+        .timestamp()
+        - zone;
+    (raw > now).then_some(raw)
+}
+
+fn window(raw: &str) -> Option<(i64, i64)> {
+    let (a, b) = raw.split_once(['-', '–', '—'])?;
+    let (start, end) = (clock(a)?, clock(b)?);
+    (start != end).then_some((start, end))
+}
+
+fn hhmm(value: i64) -> String {
+    format!("{:02}:{:02}", value / 3600, (value % 3600) / 60)
+}
+
+fn day_mask(cfg: &Value, n: usize) -> i64 {
+    cfg[format!("repeatDays{n}")]
+        .as_i64()
+        .filter(|i| (1..=127).contains(i))
+        .unwrap_or(127)
+}
+
+pub(super) fn change(
+    cfg: &Value,
+    key: &str,
+    value: Option<&str>,
+    now: i64,
+) -> Result<(Value, String), String> {
+    let stale = "Откройте расписание заново.";
+    let (base, arg) = key.split_once('.').unwrap_or((key, ""));
+    let (prefix, n) = field(base).filter(|(_, n)| exists(cfg, *n)).ok_or(stale)?;
+    let mut next = cfg.clone();
+    match (prefix, arg, value.map(str::trim)) {
+        ("repeatDays", action, None) => {
+            let days = day_mask(cfg, n);
+            let mask = match action {
+                "all" => 127,
+                "weekdays" => 31,
+                "weekend" => 96,
+                a => days ^ (1 << a.parse::<u32>().ok().filter(|d| *d < 7).ok_or(stale)?),
+            };
+            if mask == 0 {
+                return Err("Выберите хотя бы один день недели.".into());
+            }
+            next[base] = json!(mask);
+        }
+        ("repeatSilent" | "repeatReplace", "", None) => next[base] = json!(cfg[base] != true),
+        ("repeatStart" | "repeatUntil" | "repeatWindow" | "repeatTopic", "", Some("-")) => {
+            next.as_object_mut().ok_or(stale)?.remove(base);
+        }
+        ("repeatWindow", "", Some(raw)) => {
+            let (start, end) =
+                window(raw).ok_or("Укажите две разные границы, например 09:00–18:00.")?;
+            next[base] = json!(format!("{}–{}", hhmm(start), hhmm(end)));
+        }
+        ("repeatTopic", "", Some(raw)) => {
+            let id = raw
+                .parse::<i32>()
+                .ok()
+                .filter(|i| *i > 0)
+                .ok_or("Укажите положительный номер темы или «-».")?;
+            next[base] = json!(id);
+        }
+        ("repeatStart" | "repeatUntil", "", Some(raw)) => {
+            let at = time(raw, offset(cfg), now, prefix == "repeatStart")
+                .ok_or("Укажите дату в будущем в формате ДД.ММ.ГГГГ ЧЧ:ММ.")?;
+            next[base] = json!(at);
+            let start = num(&next[format!("repeatStart{n}")]);
+            let until = num(&next[format!("repeatUntil{n}")]);
+            if until > 0 && start >= until {
+                return Err("Начало должно быть раньше окончания.".into());
+            }
+        }
+        _ => return Err(stale.into()),
+    }
+    Ok((next, format!("repeat_calendar_{n}")))
+}
+
+pub(super) fn signature(cfg: &Value, n: usize) -> Value {
+    let days = day_mask(cfg, n);
+    let window = &cfg[format!("repeatWindow{n}")];
+    let start = &cfg[format!("repeatStart{n}")];
+    let until = &cfg[format!("repeatUntil{n}")];
+    if days == 127 && window.is_null() && start.is_null() && until.is_null() {
+        return Value::Null;
+    }
+    json!([days, window, start, until, offset(cfg)])
+}
+
+/// First permitted second at or after the proposed instant. At most eight
+/// local dates are needed even if only one weekday is enabled.
+pub(super) fn opening(cfg: &Value, n: usize, at: i64) -> Option<i64> {
+    let at = at.max(num(&cfg[format!("repeatStart{n}")]));
+    let until = num(&cfg[format!("repeatUntil{n}")]);
+    if until > 0 && at >= until {
+        return None;
+    }
+    let zone = offset(cfg);
+    let first = (at + zone).div_euclid(DAY);
+    let mask = day_mask(cfg, n);
+    let (a, b) = window(text(&cfg[format!("repeatWindow{n}")])).unwrap_or((0, DAY));
+    let end = if b <= a { b + DAY } else { b };
+    for day in first - 1..=first + 7 {
+        // Unix day 0 was Thursday. Monday is bit zero.
+        if mask & (1 << ((day + 3).rem_euclid(7))) == 0 {
+            continue;
+        }
+        let midnight = day * DAY - zone;
+        let allowed = at.max(midnight + a);
+        if allowed < midnight + end && (until == 0 || allowed < until) {
+            return Some(allowed);
+        }
+    }
+    None
+}
+
+pub(super) fn next(cfg: &Value, n: usize, now: i64, step: i64) -> i64 {
+    let start = num(&cfg[format!("repeatStart{n}")]);
+    let due = if start > now {
+        start
+    } else if start > 0 {
+        start + ((now - start) / step + 1) * step
+    } else {
+        now + step
+    };
+    opening(cfg, n, due).unwrap_or(0)
+}
+
+pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
+    let set = |title: &str, key: &str| button(title, format!("t:{group}:{key}"));
+    let edit = |title: &str, key: &str| button(title, format!("e:{group}:{key}{n}"));
+    let date = |key: &str, default: &str| {
+        cfg[format!("{key}{n}")]
+            .as_i64()
+            .and_then(|v| DateTime::from_timestamp(v + offset(cfg), 0))
+            .map(|v| v.format("%d.%m.%Y %H:%M").to_string())
+            .unwrap_or_else(|| default.into())
+    };
+    let start = date("repeatStart", "по интервалу");
+    let end = date("repeatUntil", "без ограничения");
+    let period = cfg[format!("repeatWindow{n}")]
+        .as_str()
+        .unwrap_or("круглосуточно");
+    let topic = cfg[format!("repeatTopic{n}")]
+        .as_i64()
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| "по умолчанию".into());
+    let mark = |key: &str| {
+        if cfg[format!("{key}{n}")] == true {
+            "✅"
+        } else {
+            "❌"
+        }
+    };
+    let toggle =
+        |title: &str, key: &str| set(&format!("{} {title}", mark(key)), &format!("{key}{n}"));
+    let mask = day_mask(cfg, n);
+    let weekday = |i: usize| {
+        let mut b = set(DAYS[i], &format!("repeatDays{n}.{i}"));
+        if mask & (1 << i) != 0 {
+            b["style"] = json!("success");
+        }
+        b
+    };
+    let mut body = format!(
+        "🗓 <b>Расписание сообщения №{n}</b>\n\nЧасовой пояс группы — UTC{:+}\nНачало — {start}\nОкончание — {end}\nВремя публикаций — {period}\nТема — {topic}\n\nЗелёным отмечены дни публикаций. Ночной интервал относится к дню его начала.",
+        offset(cfg) / 3600
+    );
+    if super::mode(cfg, n) == "messages" {
+        body.push_str("\n\nСообщения участников учитываются только в разрешённое время.");
+    }
+    if opening(cfg, n, Utc::now().timestamp()).is_none() {
+        body.push_str("\n\n⏸ В указанном диапазоне больше нет времени для публикаций.");
+    }
+    screen(
+        &body,
+        vec![
+            (0..4).map(weekday).collect(),
+            (4..7).map(weekday).collect(),
+            vec![
+                set("Будни", &format!("repeatDays{n}.weekdays")),
+                set("Выходные", &format!("repeatDays{n}.weekend")),
+                set("Все дни", &format!("repeatDays{n}.all")),
+            ],
+            vec![edit("🕒 Время публикаций", "repeatWindow")],
+            vec![
+                edit("Начало", "repeatStart"),
+                edit("Окончание", "repeatUntil"),
+            ],
+            vec![edit("💬 Выбрать тему", "repeatTopic")],
+            vec![toggle("Без звука", "repeatSilent")],
+            vec![toggle("Удалять предыдущую публикацию", "repeatReplace")],
+            vec![button("🔙 Назад", format!("s:{group}:repeat_{n}"))],
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn at(s: &str) -> i64 {
+        DateTime::parse_from_rfc3339(s).unwrap().timestamp()
+    }
+
+    #[test]
+    fn overnight_interval_is_owned_by_its_start_day_and_respects_the_group_zone() {
+        let cfg = json!({"timezone":3,"repeatWindow2":"22:00–02:00","repeatDays2":1});
+        let before = at("2026-12-28T21:59:49+03:00");
+        let start = at("2026-12-28T22:00:00+03:00");
+        let middle = at("2026-12-29T01:58:02+03:00");
+        let end = at("2026-12-29T02:00:00+03:00");
+        assert_eq!(opening(&cfg, 2, before), Some(start));
+        assert_eq!(opening(&cfg, 2, start), Some(start));
+        assert_eq!(opening(&cfg, 2, middle), Some(middle));
+        assert_eq!(opening(&cfg, 2, end), Some(start + 7 * DAY));
+        assert_eq!(opening(&cfg, 1, end), Some(end));
+        assert_eq!(next(&cfg, 2, middle, 3600), start + 7 * DAY);
+    }
+
+    #[test]
+    fn start_is_aligned_to_the_next_local_time_and_stop_is_exclusive() {
+        let now = at("2026-12-27T23:45:00-11:00");
+        let next_day = now + 3600;
+        let base = json!({"timezone":-11,"repeatText":"News"});
+        let (cfg, _) = change(&base, "repeatStart1", Some("00:45"), now).unwrap();
+        assert_eq!(cfg["repeatStart1"], next_day);
+        assert!(change(&cfg, "repeatUntil1", Some("28.12.2026 00:45"), now).is_err());
+        let (cfg, _) = change(&cfg, "repeatUntil1", Some("28.12.2026 01:45"), now).unwrap();
+        assert_eq!(next(&cfg, 1, now, 900), next_day);
+        assert_eq!(next(&cfg, 1, next_day + 3, 900), next_day + 900);
+        assert_eq!(next(&cfg, 1, next_day + 2700, 900), 0);
+        assert_eq!(opening(&cfg, 1, next_day + 3600), None);
+        assert_eq!(opening(&cfg, 1, next_day + 3599), Some(next_day + 3599));
+    }
+
+    #[test]
+    fn calendar_rejects_bad_intervals_missing_posts_and_empty_weeks() {
+        let cfg = json!({"repeatText50":"Пятьдесят","repeatDays50":4});
+        for (key, value) in [
+            ("repeatDays50.2", None),
+            ("repeatDays50.9", None),
+            ("repeatWindow50", Some("22:30–22:30")),
+            ("repeatWindow50", Some("23:99–02:00")),
+            ("repeatTopic50", Some("-123")),
+            ("repeatSilent49", None),
+            ("repeatUntil50", Some("завтра")),
+        ] {
+            assert!(change(&cfg, key, value, 100).is_err(), "{key}");
+        }
+        let (cfg, page) = change(&cfg, "repeatWindow50", Some("08:00 - 12:00"), 100).unwrap();
+        assert_eq!(cfg["repeatWindow50"], "08:00–12:00");
+        assert_eq!(page, "repeat_calendar_50");
+        let (cfg, _) = change(&cfg, "repeatDays50.weekdays", None, 100).unwrap();
+        assert_eq!(cfg["repeatDays50"], 31);
+        let (cfg, _) = change(&cfg, "repeatWindow50", Some("-"), 100).unwrap();
+        assert!(cfg["repeatWindow50"].is_null());
+        let screen = render(-1001234567890, &cfg, 50);
+        for button in screen["reply_markup"]["inline_keyboard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|x| x.as_array().unwrap())
+        {
+            assert!(text(&button["callback_data"]).len() <= 64);
+        }
+    }
+}
