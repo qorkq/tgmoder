@@ -138,6 +138,23 @@ const ADMIN_TOOLS: &[(&str, &str)] = &[
     ("lotteria", "Выбрать случайного участника"),
 ];
 
+// Older releases advertised /warnlist as the group list instead of the
+// individual card. Accept the old spelling only in an otherwise exact match.
+fn matches_tools(current: &[Value], expected: &[Value]) -> bool {
+    current.len() == expected.len()
+        && current.iter().zip(expected).all(|(item, next)| {
+            if item == next {
+                return true;
+            }
+            if next["command"] != "ammoniti" {
+                return false;
+            }
+            let mut old = next.clone();
+            old["command"] = json!("warnlist");
+            item == &old
+        })
+}
+
 /// Upgrade only known complete menu revisions. Leave custom commands intact.
 pub async fn initialize(api: &Api) -> Result<()> {
     for (kind, commands) in [
@@ -178,12 +195,17 @@ pub async fn initialize(api: &Api) -> Result<()> {
                 items.extend(entries(ADMIN_TOOLS));
             }
         }
-        let previous_tools = *existing == items;
+        let previous_tools = matches_tools(existing, &items);
         if kind != "all_group_chats" {
             items.push(json!({"command":"blacklist","description":"Общие чёрные списки"}));
         }
         if *existing == items
-            || (!existing.is_empty() && !original && !previous && !prior && !previous_tools)
+            || (!existing.is_empty()
+                && !original
+                && !previous
+                && !prior
+                && !previous_tools
+                && !matches_tools(existing, &items))
         {
             continue;
         }
@@ -240,6 +262,25 @@ mod tests {
         initialize(&api).await?;
         initialize(&api).await?;
         assert_eq!(count.get(), 3);
+        let scope = "all_chat_administrators";
+        let latest = scopes.borrow()[scope].clone();
+        let mut previous = latest.clone();
+        previous
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|cmd| cmd["command"] == "ammoniti")
+            .unwrap()["command"] = json!("warnlist");
+        scopes.borrow_mut().insert(scope.into(), previous.clone());
+        initialize(&api).await?;
+        assert_eq!(scopes.borrow()[scope], latest);
+        assert_eq!(count.get(), 4);
+        previous[0]["description"] = json!("Мой вариант");
+        scopes.borrow_mut().insert(scope.into(), previous.clone());
+        initialize(&api).await?;
+        assert_eq!(scopes.borrow()[scope], previous);
+        assert_eq!(count.get(), 4);
+        scopes.borrow_mut().insert(scope.into(), latest);
         for (scope, menu) in scopes.borrow().iter() {
             let list = menu.as_array().unwrap();
             assert!(
