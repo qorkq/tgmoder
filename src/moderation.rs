@@ -325,15 +325,19 @@ impl Context<'_> {
         } else {
             format!("Модератор {}", self.actor())
         };
-        self.event(
-            if self.actor() == id {
-                crate::audit::Event::Automatic
-            } else {
-                crate::audit::Event::Manual
-            },
-            &format!("{source}\n{} [{id}] · {summary}", name(&live["user"])),
-        )
-        .await;
+        // An active captcha log already records both the outcome and the
+        // sanction. Keep separate automatic events when that log is off.
+        if !matches!(condition,Condition::Captcha(entry) if self.merges_captcha(entry)) {
+            self.event(
+                if self.actor() == id {
+                    crate::audit::Event::Automatic
+                } else {
+                    crate::audit::Event::Manual
+                },
+                &format!("{source}\n{} [{id}] · {summary}", name(&live["user"])),
+            )
+            .await;
+        }
         Ok(Some(Notice {
             body,
             target: id,

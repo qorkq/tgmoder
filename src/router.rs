@@ -504,7 +504,7 @@ impl App {
                     .strip_prefix("settings_")
                     .and_then(|v| v.parse().ok())
             {
-                return self.private_panel(uid, group).await;
+                return self.private_panel(uid, group, now).await;
             }
             let en = self.store.get(&format!("language:{uid}"), now)? == "en";
             let payload = match name {
@@ -660,7 +660,7 @@ impl App {
             true
         } else if name == "pvtconfig" {
             if ctx.allowed("settings") {
-                self.private_panel(uid, id).await?;
+                self.private_panel(uid, id, now).await?;
                 ctx.send("📩 Настройки отправлены в личные сообщения.", json!({}))
                     .await?;
             } else {

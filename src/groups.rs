@@ -132,7 +132,8 @@ impl App {
             )
             .await?;
         if !cancel {
-            self.private_panel(uid, num(&shared["chat_id"])).await?;
+            self.private_panel(uid, num(&shared["chat_id"]), now)
+                .await?;
         }
         Ok(true)
     }

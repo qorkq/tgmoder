@@ -6020,3 +6020,149 @@ async fn importing_just_commands_keeps_publication_deadlines_and_rejects_an_empt
     assert_eq!(f.app.store.get("repeat:-2002:1", 0)?, schedule);
     Ok(())
 }
+
+impl Fixture {
+    fn events_in(&self, method: &str, chat: i64) -> Vec<Value> {
+        self.requests(method)
+            .into_iter()
+            .filter(|v| v["chat_id"] == chat)
+            .collect()
+    }
+    fn captcha_journal(&mut self, joins: bool) -> Result<Rc<Cell<&'static str>>> {
+        self.track_target(42);
+        let mode = self.log_channel();
+        self.app.store.save(-1001,&json!({"logChat":-1009,"logLink":"first","logLinkedBy":10,
+                "logEvents":{"join":joins,"admission":true},"checkJoin":false,
+                "captcha":true,"captchaMode":"rules","rules":"Не публиковать секретный ответ","captchaTime":15,"captchaAction":"ban"}),90)?;
+        Ok(mode)
+    }
+}
+
+#[tokio::test]
+async fn successful_refused_and_expired_captchas_update_a_single_journal_entry() -> Result<()> {
+    for (answer, expected) in [
+        ("✅ Принимаю правила", "✅ Капча пройдена"),
+        ("❌ Отказываюсь", "неверный ответ или отказ"),
+        ("", "время истекло"),
+    ] {
+        let mut f = Fixture::new()?;
+        f.captcha_journal(true)?;
+        f.join(-1001, 42, 19).await?;
+        let initial = f.events_in("sendMessage", -1009);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0]["protect_content"], true);
+        let prompt = f.events_in("sendMessage", -1001).pop().unwrap();
+        if !answer.is_empty() {
+            f.click(-1001, 42, &callback_for(&prompt, answer)).await?;
+            f.click(-1001, 42, &callback_for(&prompt, answer)).await?;
+        }
+        f.app.sweep(115).await?;
+        f.app.sweep(117).await?;
+        let edits = f.events_in("editMessageText", -1009);
+        assert_eq!(edits.len(), 1, "{answer}");
+        assert_eq!(edits[0]["message_id"], 88);
+        let body = text(&edits[0]["text"]);
+        assert!(
+            body.starts_with(text(&initial[0]["text"])) && body.contains(expected),
+            "{body}"
+        );
+        assert!(!body.contains("секретный ответ"));
+        assert!(body.contains("Время проверки"));
+        assert_eq!(f.events_in("sendMessage", -1009).len(), 1);
+        if answer.is_empty() {
+            assert!(body.contains("15 с."));
+        }
+        if answer != "✅ Принимаю правила" {
+            assert!(body.contains("Участник заблокирован."));
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn captcha_log_never_switches_destination_or_follows_a_new_owner() -> Result<()> {
+    for mode in [
+        "private",
+        "public",
+        "transferred",
+        "relinked",
+        "disabled",
+        "expired-post",
+        "timeout",
+    ] {
+        let mut f = Fixture::new()?;
+        let current = f.captcha_journal(mode != "private")?;
+        let base = f.app.api.mock.take().unwrap();
+        f.app.api.mock = Some(Box::new(move |method, body| {
+            let v = base(method, body)?;
+            if method == "editMessageText" && body["chat_id"] == -1009 {
+                if mode == "expired-post" {
+                    return Api::decode(
+                        method,
+                        json!({"ok":false,"error_code":400,"description":"message to edit not found"}),
+                    );
+                }
+                if mode == "timeout" {
+                    anyhow::bail!("network");
+                }
+            }
+            Ok(v)
+        }));
+        f.join(-1001, 42, 19).await?;
+        let prompt = f.events_in("sendMessage", -1001).pop().unwrap();
+        current.set(mode);
+        let mut cfg = f.app.config(-1001)?;
+        match mode {
+            "relinked" => cfg["logLink"] = json!("second"),
+            "disabled" => cfg["logEvents"]["admission"] = json!(false),
+            _ => {}
+        }
+        f.app.store.save(-1001, &cfg, 100)?;
+        f.click(-1001, 42, &callback_for(&prompt, "✅ Принимаю правила"))
+            .await?;
+        let posts = f.events_in("sendMessage", -1009);
+        assert_eq!(
+            posts.len(),
+            if mode == "expired-post" { 2 } else { 1 },
+            "{mode}"
+        );
+        let edits = f.events_in("editMessageText", -1009);
+        assert_eq!(
+            edits.len(),
+            usize::from(matches!(mode, "expired-post" | "timeout")),
+            "{mode}"
+        );
+        assert_eq!(
+            text(&posts.last().unwrap()["text"]).contains("Капча пройдена"),
+            matches!(mode, "private" | "expired-post"),
+            "{mode}"
+        );
+        assert!(f.app.store.get("captcha:-1001:42", 0)?.is_null());
+        assert_eq!(f.requests("restrictChatMember").len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn opening_the_settings_panel_is_an_optional_event_per_actor_and_message() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.log_channel();
+    f.app
+        .store
+        .save(-1001, &json!({"logChat":-1009,"logLinkedBy":10}), 90)?;
+    f.click(10, 10, "s:-1001:main").await?;
+    assert!(f.events_in("sendMessage", -1009).is_empty());
+    f.click(10, 10, "audit:-1001:-1009.open.on").await?;
+    for op in ["main", "guard", "main", "main"] {
+        f.click(10, 10, &format!("s:-1001:{op}")).await?;
+    }
+    f.click(-1001, 10, "s:-1001:main").await?;
+    f.click(-1001, 42, "s:-1001:main").await?;
+    let events = f.events_in("sendMessage", -1009);
+    assert_eq!(events.len(), 2);
+    assert!(text(&events[0]["text"]).contains("открыл настройки в личном чате"));
+    assert!(text(&events[1]["text"]).contains("открыл настройки в группе"));
+    f.app.private_panel(10, -1001, 1001).await?;
+    assert_eq!(f.events_in("sendMessage", -1009).len(), 3);
+    Ok(())
+}

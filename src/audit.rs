@@ -16,6 +16,7 @@ pub(crate) enum Event {
     Leave,
     Ticket,
     Settings,
+    Open,
     Evidence,
 }
 use Event::*;
@@ -64,6 +65,13 @@ const EVENTS: &[(Event, &str, &str, &str, bool)] = &[
         "settings",
         "⚙️ Изменения настроек",
         "⚙️ Settings changes",
+        false,
+    ),
+    (
+        Open,
+        "open",
+        "🔓 Открытие настроек",
+        "🔓 Settings opened",
         false,
     ),
     (
@@ -159,11 +167,10 @@ impl Context<'_> {
     }
 
     pub(crate) async fn event(&self, kind: Event, body: &str) {
-        let Some(dest) =
-            destination(self.config, self.group()).filter(|_| enabled(self.config, kind))
-        else {
-            return;
-        };
+        self.post_event(kind, body).await;
+    }
+
+    fn event_text(&self, body: &str) -> String {
         let title = text(&self.chat["title"])
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -173,24 +180,128 @@ impl Context<'_> {
         } else {
             format!("{title} · {}", self.group())
         };
-        let body = format!("{header}\n{body}")
-            .chars()
-            .take(4096)
-            .collect::<String>();
+        format!("{header}\n{body}").chars().take(4096).collect()
+    }
+
+    async fn post_event(&self, kind: Event, body: &str) -> Option<i64> {
+        let dest = destination(self.config, self.group()).filter(|_| enabled(self.config, kind))?;
         let task = async {
             self.check_log(dest, Some(kind)).await?;
-            self.api
-                .send(
-                    dest,
-                    json!({"text":body,"disable_notification":true,"protect_content":true,
-                "link_preview_options":{"is_disabled":true}}),
+            self.api.send(dest,json!({"text":self.event_text(body),"disable_notification":true,"protect_content":true,
+                "link_preview_options":{"is_disabled":true}})).await
+        };
+        match tokio::time::timeout(Duration::from_secs(3), task).await {
+            Ok(Ok(sent)) if sent["chat"]["id"] == dest => {
+                sent["message_id"].as_i64().filter(|v| *v > 0)
+            }
+            Ok(Ok(_)) => None,
+            Ok(Err(e)) => {
+                eprintln!("Не удалось записать событие: {e}");
+                None
+            }
+            Err(_) => {
+                eprintln!("Время отправки записи в журнал истекло.");
+                None
+            }
+        }
+    }
+
+    fn join_line(&self) -> String {
+        format!(
+            "📥 Вступление · {} [{}]",
+            crate::moderation::name(self.user),
+            self.actor()
+        )
+    }
+
+    fn entry_key(&self) -> String {
+        format!("join-log:{}:{}", self.group(), self.actor())
+    }
+
+    pub(crate) async fn log_join(&self) {
+        let key = self.entry_key();
+        let _ = self.store.remove(&key);
+        let Some(dest) = destination(self.config, self.group()) else {
+            return;
+        };
+        let mid = self.post_event(Join, &self.join_line()).await;
+        if self.config["captcha"] == true && enabled(self.config, Admission) && self.role == "user"
+        {
+            // A subscription check can delay the group captcha. Only keep
+            // the message reference, never a copy of the user's answer.
+            let record = json!({"dest":dest,"mid":mid,"link":self.config["logLink"]});
+            if let Err(e) = self.store.put(&key, &record, self.now + 86400) {
+                eprintln!("Не удалось связать капчу с записью о вступлении: {e}");
+            }
+        }
+    }
+
+    pub(crate) fn join_receipt(&self) -> Value {
+        let key = self.entry_key();
+        let saved = self.store.get(&key, self.now).unwrap_or_default();
+        let _ = self.store.remove_state(&key, &saved);
+        saved
+    }
+
+    pub(crate) fn merges_captcha(&self, state: &Value) -> bool {
+        let record = &state["entry"];
+        state["request"] == false
+            && record.is_object()
+            && enabled(self.config, Admission)
+            && destination(self.config, self.group()).is_some_and(|id| record["dest"] == id)
+            && record["link"] == self.config["logLink"]
+    }
+
+    pub(crate) async fn log_captcha(&self, state: &Value, description: &str) {
+        if !self.merges_captcha(state)
+            || state["chat"]["id"] != self.group()
+            || state["user"]["id"] != self.actor()
+        {
+            return;
+        }
+        let entry = &state["entry"];
+        let dest = num(&entry["dest"]);
+        let mid = num(&entry["mid"]);
+        let ctx = Context {
+            chat: &state["chat"],
+            user: &state["user"],
+            ..*self
+        };
+        let elapsed = (self.now - num(&state["started"])).clamp(0, 86400);
+        let status = format!("{description}\n⏱ Время проверки — {elapsed} с.");
+        let standalone = format!(
+            "🧠 Проверка · {} [{}]\n{status}",
+            crate::moderation::name(ctx.user),
+            ctx.actor()
+        );
+        if mid <= 0 || !enabled(self.config, Join) {
+            ctx.event(Admission, &standalone).await;
+            return;
+        }
+        let line = ctx.event_text(&format!("{}\n{status}", ctx.join_line()));
+        let update = async {
+            ctx.check_log(dest, Some(Admission)).await?;
+            ensure!(
+                enabled(&ctx.store.config(ctx.group())?, Join),
+                "Записи о вступлении отключены."
+            );
+            ctx.api
+                .call(
+                    "editMessageText",
+                    json!({"chat_id":dest,"message_id":mid,
+                "text":line,"link_preview_options":{"is_disabled":true}}),
                 )
                 .await
         };
-        match tokio::time::timeout(Duration::from_secs(3), task).await {
+        match tokio::time::timeout(Duration::from_secs(3), update).await {
             Ok(Ok(_)) => {}
-            Ok(Err(e)) => eprintln!("Не удалось записать событие: {e}"),
-            Err(_) => eprintln!("Время отправки записи в журнал истекло."),
+            // An uneditable or deleted post needs a fresh result. Never
+            // publish a second message for an ambiguous transport failure.
+            Ok(Err(e)) if crate::api::rejected(&e, "editMessageText", 400) => {
+                ctx.event(Admission, &standalone).await
+            }
+            Ok(Err(e)) => eprintln!("Не удалось обновить запись о вступлении: {e}"),
+            Err(_) => eprintln!("Время обновления записи о вступлении истекло."),
         }
     }
 
@@ -392,6 +503,50 @@ impl App {
         self.store.save(group, &cfg, now)?;
         self.edit(&q["message"], page(group, &cfg, None)).await?;
         Ok(String::new())
+    }
+
+    pub(crate) async fn settings_opened(
+        &self,
+        chat: &Value,
+        uid: i64,
+        message: &Value,
+        cfg: &Value,
+        now: i64,
+    ) {
+        let group = num(&chat["id"]);
+        let mid = num(&message["message_id"]);
+        let target = num(&message["chat"]["id"]);
+        if uid <= 0
+            || mid <= 0
+            || !matches!(target,x if x==group||x==uid)
+            || !enabled(cfg, Open)
+            || destination(cfg, group).is_none()
+        {
+            return;
+        }
+        // Returning from nested pages uses the same callback as opening a
+        // new panel. Do not flood the audit log with navigation events.
+        let key = format!("panel-open:{group}:{uid}:{target}:{mid}");
+        if self.store.get(&key, now).is_ok_and(|seen| seen == true) {
+            return;
+        }
+        let where_ = if target == group {
+            "в группе"
+        } else {
+            "в личном чате"
+        };
+        let actor = json!({"id":uid});
+        let ctx = self.context(chat, &actor, message, cfg, "admin", now);
+        if ctx
+            .post_event(
+                Open,
+                &format!("🔓 Администратор {uid} открыл настройки {where_}."),
+            )
+            .await
+            .is_some()
+        {
+            let _ = self.store.put(&key, &json!(true), now + 900);
+        }
     }
 
     pub(crate) async fn settings_note(

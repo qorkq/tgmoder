@@ -260,11 +260,11 @@ impl App {
         Ok(chat)
     }
 
-    pub async fn private_panel(&self, user: i64, group: i64) -> Result<()> {
+    pub async fn private_panel(&self, user: i64, group: i64, now: i64) -> Result<()> {
         let chat = self.panel_chat(group, user).await?;
-        self.api
-            .send(user, view(&chat, &self.config(group)?, "main"))
-            .await?;
+        let cfg = self.config(group)?;
+        let sent = self.api.send(user, view(&chat, &cfg, "main")).await?;
+        self.settings_opened(&chat, user, &sent, &cfg, now).await;
         Ok(())
     }
 
@@ -609,6 +609,9 @@ impl App {
                     view(&chat, &config, key)
                 };
                 self.edit(m, payload).await?;
+                if key == "main" {
+                    self.settings_opened(&chat, uid, m, &config, now).await;
+                }
             }
             "poll" => {
                 self.ask_poll(&chat, uid, &config, key, now).await?;

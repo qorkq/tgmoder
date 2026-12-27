@@ -278,9 +278,10 @@ impl Context<'_> {
     async fn cancel_challenge(&self) -> Result<()> {
         let key = self.admission_key("captcha");
         let state = self.store.get(&key, 0)?;
-        if state.is_object() {
-            self.store.remove(&key)?;
+        if state.is_object() && self.store.remove_state(&key, &state)? {
             self.remove_prompt(&state).await;
+            self.log_captcha(&state, "ℹ️ Проверка отменена при смене статуса участника.")
+                .await;
         }
         Ok(())
     }
@@ -292,14 +293,7 @@ impl Context<'_> {
             return Ok(());
         }
         self.cancel_challenge().await?;
-        self.event(
-            crate::audit::Event::Join,
-            &format!(
-                "📥 Вступление · {} [{uid}]",
-                crate::moderation::name(self.user)
-            ),
-        )
-        .await;
+        self.log_join().await;
         self.store.put(
             &self.admission_key("recentJoin"),
             &Value::Bool(true),
@@ -388,6 +382,7 @@ impl Context<'_> {
             return Ok(());
         }
         self.cancel_challenge().await?;
+        self.join_receipt();
         self.event(
             crate::audit::Event::Leave,
             &format!("📤 Выход · {} [{uid}]", crate::moderation::name(self.user)),
@@ -861,6 +856,7 @@ impl Context<'_> {
             "chat":self.chat,"user":self.user,"nonce":nonce,"target":target,"message_id":mid,"started":sent,
             "correct":correct,"n":choices.len(),"until":until,"expires":deadline,"manual":manual,
             "request":request,"web":web,"mode":mode,"extra":extra,"guard":guard,
+            "entry":if request{Value::Null}else{self.join_receipt()},
             "thenCaptcha":rules_first && self.config["guardCaptcha"]==true,
             "guardPenalty":self.config["guardPenalty"],
             "deleteService":self.config["captchaDeleteService"]==true,
@@ -957,9 +953,25 @@ impl Context<'_> {
             } else {
                 challenge["seconds"].as_i64().unwrap_or(3600)
             };
-            if self.punish_challenge(challenge, action, seconds).await?
-                && challenge["deleteService"] == true
-            {
+            let applied = self.punish_challenge(challenge, action, seconds).await?;
+            let reason = if challenge["answering"] == false {
+                "неверный ответ или отказ"
+            } else {
+                "время истекло"
+            };
+            let consequence = match (applied, action) {
+                (false, _) => "Права изменились, наказание не применено.",
+                (true, "kick") => "Участник исключён.",
+                (true, "ban") => "Участник заблокирован.",
+                (true, "mute") => "Участник ограничен.",
+                _ => "Применено наказание.",
+            };
+            self.log_captcha(
+                challenge,
+                &format!("❌ Капча не пройдена — {reason}. {consequence}"),
+            )
+            .await;
+            if applied && challenge["deleteService"] == true {
                 let key = self.admission_key("joinmsg");
                 if let Some(mid) = self.store.get(&key, self.now)?.as_i64().filter(|m| *m > 0) {
                     let _ = self
@@ -989,6 +1001,11 @@ impl Context<'_> {
         // The process may have restarted while submitting a correct answer.
         // An unknown delivery outcome must never become an automatic penalty.
         if challenge["answering"] == true {
+            self.log_captcha(
+                challenge,
+                "ℹ️ Не удалось подтвердить результат. Наказание не применено.",
+            )
+            .await;
             if let Some(q) = challenge["query"].as_str() {
                 let _ = self.answer_join_query(q, "queue").await;
             }
@@ -1212,6 +1229,11 @@ impl Context<'_> {
             if self.store.get(&self.admission_key("captcha"), 0)? != *state
                 || !owns_challenge(&live, state, self.group(), self.actor())
             {
+                self.log_captcha(
+                    state,
+                    "ℹ️ Проверка остановлена. Права участника уже изменены.",
+                )
+                .await;
                 return Ok("Права уже изменены администратором.".into());
             }
             self.api.call("restrictChatMember",json!({
@@ -1230,11 +1252,7 @@ impl Context<'_> {
             if let Err(error) = group.welcome_member().await {
                 eprintln!("Не удалось отправить приветствие: {error}");
             }
-            self.event(
-                crate::audit::Event::Admission,
-                &format!("✅ Капча пройдена · {}", self.actor()),
-            )
-            .await;
+            self.log_captcha(state, "✅ Капча пройдена.").await;
             Ok(if crate::group_modes::quiet(self.config, self.now) {
                 "Проверка пройдена. В группе пока действует режим полной тишины."
             } else {
