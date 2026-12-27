@@ -117,6 +117,13 @@ impl App {
                     }
                 }
             }
+            if !other.contains_key("checkDelete")
+                && settings::PROFILE_KEYS
+                    .iter()
+                    .any(|k| saved[*k].as_str().is_some_and(|s| s != "off"))
+            {
+                base.insert("checkDelete".into(), json!(saved["keepMessages"] != true));
+            }
             // Retain the broader scope of an already enabled quote filter.
             if saved["quote"]
                 .as_str()
@@ -262,7 +269,9 @@ impl Context<'_> {
         }
         if data["sender_chat"].is_null() && (!join || self.config["checkJoin"] != false) {
             let enabled = |name: &str| !matches!(text(&self.config[name]), "" | "off");
-            let required = |name: &str| check == Check::Request && self.config[name] != "delete";
+            let required = |name: &str| {
+                check == Check::Request && !matches!(text(&self.config[name]), "delete" | "hint")
+            };
             if enabled("avatar") {
                 let found = self
                     .api
@@ -304,7 +313,7 @@ impl Context<'_> {
         let hit = self
             .decision(Check::Request, false, 0, false, false)
             .await?;
-        if hit.is_null() || hit["action"] == "delete" {
+        if hit.is_null() || matches!(text(&hit["action"]), "delete" | "hint") {
             return Ok(true);
         }
         self.event(
@@ -322,6 +331,10 @@ impl Context<'_> {
     pub async fn check_profile(&self, verified: bool) -> Result<bool> {
         let hit = self.decision(Check::Joined, false, 0, false, false).await?;
         if hit.is_null() || hit["action"] == "delete" {
+            return Ok(false);
+        }
+        if hit["action"] == "hint" {
+            self.profile_reminder(&hit).await?;
             return Ok(false);
         }
         self.automatic(&hit, Some(verified)).await?;
@@ -469,6 +482,15 @@ impl Context<'_> {
         } else {
             Ok(())
         };
+        if hit["action"] == "hint" {
+            self.profile_reminder(hit).await?;
+            deletion?;
+            if hit["delete"] != true {
+                self.queue_scan()?;
+                return Ok(false);
+            }
+            return Ok(true);
+        }
         if hit["rule"] == "silence" {
             deletion?;
             return Ok(true);

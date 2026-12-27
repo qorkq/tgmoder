@@ -1,5 +1,8 @@
 //! Configuration schema, validation and Telegram inline keyboards.
 //! The caller authenticates the administrator before reading or editing a group.
+#[path = "checks_panel.rs"]
+mod checks_panel;
+pub use checks_panel::PROFILE_KEYS;
 #[path = "content_panels.rs"]
 mod content_panels;
 #[path = "extra_panels.rs"]
@@ -623,6 +626,13 @@ const FIELDS: &[Field] = &[
     ),
     field(
         "checks",
+        "checkDelete",
+        "Удалять сообщения нарушителей",
+        "Remove messages that fail checks",
+        Toggle(false),
+    ),
+    field(
+        "checks",
         "checkJoin",
         "Проверять при входе",
         "Check on join",
@@ -633,7 +643,7 @@ const FIELDS: &[Field] = &[
         "checks",
         "Нет @username",
         "Missing @username",
-        PENALTY,
+        Choice(checks_panel::ACTIONS, "off"),
     ),
     field(
         "checks",
@@ -642,20 +652,26 @@ const FIELDS: &[Field] = &[
         "Reaction cooldown for newcomers, sec",
         number(0, 0, 31_536_000),
     ),
-    field("checks", "surname", "Нет фамилии", "No last name", PENALTY),
+    field(
+        "checks",
+        "surname",
+        "Нет фамилии",
+        "No last name",
+        Choice(checks_panel::ACTIONS, "off"),
+    ),
     field(
         "checks",
         "avatar",
         "Нет фото профиля",
         "No profile picture",
-        PENALTY,
+        Choice(checks_panel::ACTIONS, "off"),
     ),
     field(
         "checks",
         "subscription",
         "Нет подписки",
         "Not subscribed",
-        PENALTY,
+        Choice(checks_panel::ACTIONS, "off"),
     ),
     field(
         "checks",
@@ -669,7 +685,7 @@ const FIELDS: &[Field] = &[
         "nameFilter",
         "Алфавиты в имени",
         "Name scripts",
-        PENALTY,
+        Choice(checks_panel::ACTIONS, "off"),
     ),
     field(
         "checks",
@@ -683,14 +699,14 @@ const FIELDS: &[Field] = &[
         "spamName",
         "Спам в имени",
         "Spam in name",
-        PENALTY,
+        Choice(checks_panel::ACTIONS, "off"),
     ),
     field(
         "checks",
         "checkInvite",
         "Не приглашены участники",
         "Too few invites",
-        PENALTY,
+        Choice(checks_panel::ACTIONS, "off"),
     ),
     field(
         "checks",
@@ -1439,6 +1455,11 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         return changed;
     }
     if value.is_none()
+        && let Some(changed) = checks_panel::change(config, key)
+    {
+        return Ok(changed);
+    }
+    if value.is_none()
         && let Some(changed) = night_panel::change(config, key)
     {
         return changed;
@@ -1604,11 +1625,20 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         }
         result.insert("floodDelete".into(), Value::Bool(delete));
     }
+    if id == "nameFilter" {
+        return Ok((Value::Object(result), "name_defaults".into()));
+    }
+    if PROFILE_KEYS.contains(&id) {
+        return Ok((Value::Object(result), format!("action_{id}")));
+    }
     Ok((
         Value::Object(result),
         match id {
             "forward" => "action_forward",
             "quote" => "action_quote",
+            "inviteCount" => "action_checkInvite",
+            "nameAlphabets" => "name_defaults",
+            "reactionDelay" => "check_requirements",
             _ => f.page,
         }
         .into(),
@@ -2070,6 +2100,9 @@ impl Menu<'_> {
 
     fn render(&self, page: &str) -> Value {
         let l = self.lang;
+        if let Some(view) = self.checks_page(page) {
+            return view;
+        }
         if matches!(page, "floodLimit" | "floodWindow") {
             return self.flood_number(page);
         }

@@ -7981,3 +7981,130 @@ fn the_general_link_rule_keeps_legacy_scope_and_does_not_count_bare_mentions() -
     assert_eq!(hit(&cfg, "other.org")["action"], "warn");
     Ok(())
 }
+
+#[tokio::test]
+async fn profile_hint_reaches_only_the_member_and_never_acts_as_a_warning() -> Result<()> {
+    let f = Fixture::new()?;
+    let group = -1001;
+    f.click(10, 10, "t:-1001:surname.hint").await?;
+    assert_eq!(f.app.config(group)?["surname"], "hint");
+    for id in 1..=2 {
+        f.message(group, 42, id, "Здравствуйте").await?;
+    }
+    let hints = f.requests("sendMessage");
+    assert_eq!(hints.len(), 1);
+    assert_eq!(
+        hints[0]["ephemeral_message_parameters"]["receiver_user_id"],
+        42
+    );
+    assert!(text(&hints[0]["text"]).contains("Фамилия"));
+    assert!(f.requests("deleteMessage").is_empty());
+    assert_eq!(f.app.store.member(group, 42)?["warns"], 0);
+    f.click(10, 10, "t:-1001:checkDelete").await?;
+    f.message(group, 42, 3, "вторая попытка").await?;
+    assert_eq!(
+        f.requests("deleteMessage"),
+        [json!({"chat_id":group,"message_id":3})]
+    );
+    f.app.update(&json!({"message":{"chat":chat_info(group),"message_id":4,"from":{"id":42,"last_name":"А"},"date":110,"text":"готово"}}),110).await?;
+    assert_eq!(f.requests("deleteMessage").len(), 1);
+    assert_eq!(f.requests("sendMessage").len(), 1);
+    f.app.update(&json!({"message":{"chat":chat_info(group),"message_id":5,"from":{"id":42},"date":400,"text":"ещё"}}),400).await?;
+    assert_eq!(f.requests("sendMessage").len(), 2);
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn soft_profile_requirements_never_decline_an_applicant_or_replace_their_challenge()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let group = -1001;
+    f.track_target(42);
+    f.app.store.save(
+        group,
+        &json!({"surname":"hint","avatar":"hint","approval":"auto"}),
+        10,
+    )?;
+    f.app.update(&json!({"chat_join_request":{"chat":chat_info(group),"from":{"id":42},"user_chat_id":42000,"date":95}}),100).await?;
+    assert_eq!(f.requests("approveChatJoinRequest").len(), 1);
+    assert!(f.requests("declineChatJoinRequest").is_empty());
+    assert!(f.requests("sendMessage").is_empty());
+    f.app.store.save(
+        group,
+        &json!({"surname":"hint","captcha":true,"captchaMode":"button"}),
+        100,
+    )?;
+    f.join(group, 42, 12).await?;
+    let sent = f.events_in("sendMessage", group);
+    assert_eq!(
+        sent.iter()
+            .filter(|m| m["ephemeral_message_parameters"]["receiver_user_id"] == 42)
+            .count(),
+        1
+    );
+    assert!(
+        sent.iter()
+            .any(|m| m["reply_markup"].to_string().contains("Подтвердить вход"))
+    );
+    assert!(f.app.store.get("captcha:-1001:42", 100)?.is_object());
+    assert_eq!(f.app.store.member(group, 42)?["warns"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn name_scripts_have_independent_duration_and_do_not_inspect_the_message_body() -> Result<()>
+{
+    let f = Fixture::new()?;
+    let g = -1001;
+    f.click(10, 10, "t:-1001:nameFilter:latin.hint").await?;
+    f.click(42, 42, "t:-1001:nameFilter:latin.ban").await?;
+    f.click(10, 10, "t:-1001:nameFilter:cyrillic.warn").await?;
+    let cfg = f.app.config(g)?;
+    assert_eq!(cfg["nameRules"]["latin"], "hint");
+    let (cfg, _) = settings::change(&cfg, "period:nameFilter:cyrillic:warn", Some("10м")).unwrap();
+    let (cfg, _) = settings::change(
+        &cfg,
+        "period:nameFilter:cyrillic:reason",
+        Some("Требования к имени"),
+    )
+    .unwrap();
+    let hit = |cfg: &Value, first: &str, last: &str| {
+        tgmoderator::engine::evaluate(&json!({"config":cfg,
+        "message":{"from":{"id":42,"first_name":first,"last_name":last},"text":"Текст по-русски and English"}}))
+    };
+    assert!(hit(&cfg, "😊", "").is_null());
+    assert_eq!(hit(&cfg, "D", "")["action"], "hint");
+    let h = hit(&cfg, "D", "Иванов");
+    assert_eq!(h["action"], "warn");
+    assert_eq!(h["reason"], "Требования к имени");
+    assert_eq!(h["seconds"], 600);
+    assert_eq!(h["delete"], false);
+    let (mut cfg, _) = settings::change(&cfg, "nameFilter:cyrillic.reset", None).unwrap();
+    assert!(hit(&cfg, "А", "").is_null());
+    cfg["nameFilter"] = json!("kick");
+    cfg["nameAlphabets"] = json!(["latin", "cyrillic"]);
+    assert_eq!(hit(&cfg, "D", "")["action"], "hint");
+    assert_eq!(hit(&cfg, "А", "")["action"], "kick");
+    assert!(settings::change(&cfg, "nameFilter:other.ban", None).is_err());
+    assert!(settings::change(&cfg, "nameFilter:latin.grant", None).is_err());
+    assert!(settings::change(&cfg, "links.hint", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn old_profile_delete_preference_is_not_lost_on_upgrade() -> Result<()> {
+    let f = Fixture::new()?;
+    for keep in [false, true] {
+        f.app
+            .store
+            .save(-1001, &json!({"surname":"warn","keepMessages":keep}), 3)?;
+        let cfg = f.app.config(-1001)?;
+        assert_eq!(cfg["checkDelete"], !keep);
+        let hit =
+            tgmoderator::engine::evaluate(&json!({"message":{"from":{"id":42}},"config":cfg}));
+        assert_eq!(hit["delete"], !keep);
+    }
+    Ok(())
+}

@@ -41,12 +41,33 @@ fn script(c: char) -> &'static str {
     }
 }
 
-fn blocked_script(text: &str, alphabets: &Value) -> bool {
-    let alphabets = items(alphabets);
-    text.chars().any(|c| {
-        let name = script(c);
-        !name.is_empty() && c.is_alphabetic() && alphabets.iter().any(|v| v == name)
-    })
+fn scripts(s: &str) -> Vec<&'static str> {
+    let mut result = Vec::with_capacity(7);
+    for c in s.chars().filter(|c| c.is_alphabetic()) {
+        let kind = script(c);
+        if !kind.is_empty() && !result.contains(&kind) {
+            result.push(kind);
+        }
+    }
+    result
+}
+
+pub(crate) fn name_action<'a>(cfg: &'a Value, kind: &str) -> &'a str {
+    if let Some(action) = cfg["nameRules"][kind].as_str() {
+        return action;
+    }
+    if items(&cfg["nameAlphabets"]).iter().any(|key| key == kind) {
+        return cfg["nameFilter"].as_str().unwrap_or("off");
+    }
+    "off"
+}
+
+fn profile_delete(cfg: &Value, action: &str) -> bool {
+    action == "delete"
+        || (action != "off"
+            && cfg["checkDelete"]
+                .as_bool()
+                .unwrap_or(cfg["keepMessages"] != true))
 }
 
 use crate::word_rules::blocked as blocked_word;
@@ -102,15 +123,12 @@ fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
     let profile_words = config["words2Profile"] == true
         && !items(&config["bannedWords2"]).is_empty()
         && (active(config, "words2") || filter_action(config, "words2").1);
-    if active(config, "nameFilter") || active(config, "spamName") || profile_words {
+    if active(config, "spamName") || profile_words {
         let name = visible(&format!(
             "{} {}",
             user["first_name"].as_str().unwrap_or(""),
             surname
         ));
-        if active(config, "nameFilter") && blocked_script(&name, &config["nameAlphabets"]) {
-            hit("nameFilter", "Запрещённый алфавит в имени");
-        }
         if profile_words {
             let handle = user["username"]
                 .as_str()
@@ -516,10 +534,11 @@ impl<'a> Decision<'a> {
             action
         };
         let weight = match action {
-            "ban" => 5,
-            "kick" => 4,
-            "mute" => 3,
-            "warn" => 2,
+            "ban" => 6,
+            "kick" => 5,
+            "mute" => 4,
+            "warn" => 3,
+            "hint" => 2,
             "delete" => 1,
             _ => return,
         };
@@ -535,6 +554,30 @@ impl<'a> Decision<'a> {
         }
     }
 
+    fn name_rules(&mut self, user: &Value, cfg: &'a Value) {
+        if !active(cfg, "nameFilter") && !cfg["nameRules"].is_object() {
+            return;
+        }
+        let name = format!(
+            "{} {}",
+            user["first_name"].as_str().unwrap_or_default(),
+            user["last_name"].as_str().unwrap_or_default()
+        );
+        for kind in scripts(&name) {
+            let action = name_action(cfg, kind);
+            let before = self.weight;
+            self.add(
+                "nameFilter",
+                action,
+                "Запрещённый алфавит в имени",
+                profile_delete(cfg, action),
+            );
+            if self.weight > before {
+                self.kind = kind;
+            }
+        }
+    }
+
     fn content(&mut self, msg: &Value, cfg: &'a Value) {
         if active(cfg, "media") || cfg["mediaRules"].is_object() {
             media_kinds(msg, |kind| {
@@ -547,17 +590,11 @@ impl<'a> Decision<'a> {
             });
         }
         if active(cfg, "alphabet") || cfg["alphabetRules"].is_object() {
-            let mut scripts = Vec::with_capacity(7);
             let text = msg["text"]
                 .as_str()
                 .or_else(|| msg["caption"].as_str())
                 .unwrap_or_default();
-            for c in text.chars().filter(|c| c.is_alphabetic()) {
-                let name = script(c);
-                if name.is_empty() || scripts.contains(&name) {
-                    continue;
-                }
-                scripts.push(name);
+            for name in scripts(text) {
                 let (action, delete) = content_rule(cfg, "alphabet", name);
                 let previous = self.weight;
                 self.add("alphabet", action, "Запрещённый алфавит", delete);
@@ -615,7 +652,9 @@ pub fn evaluate(input: &Value) -> Value {
             _ => config[rule].as_str().unwrap_or("off"),
         };
         let delete = action != "off"
-            && if rule == "flood" {
+            && if crate::settings::PROFILE_KEYS.contains(&rule) {
+                profile_delete(config, action)
+            } else if rule == "flood" {
                 config["floodDelete"] != false
             } else {
                 config["keepMessages"] != true
@@ -623,10 +662,10 @@ pub fn evaluate(input: &Value) -> Value {
         best.add(rule, action, reason, delete);
     };
     let join = input["join"] == true;
-    if (!join || config["checkJoin"] != false)
+    let check_profile = (!join || config["checkJoin"] != false)
         && msg["from"].is_object()
-        && msg["sender_chat"].is_null()
-    {
+        && msg["sender_chat"].is_null();
+    if check_profile {
         profile_checks(input, &mut hit);
     }
     if !join {
@@ -636,6 +675,9 @@ pub fn evaluate(input: &Value) -> Value {
         for attachment in items(&visible["article_media"]) {
             best.content(attachment, config);
         }
+    }
+    if check_profile {
+        best.name_rules(&msg["from"], config);
     }
     let Decision {
         rule,

@@ -91,6 +91,7 @@ impl Context<'_> {
                 policy[rule] = json!(false);
             }
             policy["alphabetRules"] = Value::Null;
+            policy["nameRules"] = Value::Null;
             policy["topicIds"] = json!([]);
         }
         Ok(policy)

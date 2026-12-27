@@ -39,6 +39,7 @@ mod night_notices;
 mod panel;
 mod permissions;
 mod personal;
+mod profile_reminders;
 mod reactions;
 mod repeat;
 mod reports;

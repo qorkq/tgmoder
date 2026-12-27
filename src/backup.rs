@@ -86,6 +86,7 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "timezoneMinutes"
                 | "forwardRules"
                 | "quoteRules"
+                | "nameRules"
                 | "blockedMedia"
                 | "penalties"
                 | "captchaMode"

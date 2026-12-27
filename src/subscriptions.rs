@@ -64,7 +64,7 @@ fn tr<'a>(cfg: &Value, ru: &'a str, en: &'a str) -> &'a str {
 }
 
 pub(crate) fn decorate(mut view: Value, group: i64, cfg: &Value, page: &str) -> Value {
-    if page == "checks"
+    if matches!(page, "checks" | "action_subscription")
         && let Some(rows) = view["reply_markup"]["inline_keyboard"].as_array_mut()
     {
         let label = tr(cfg, "📢 Обязательные подписки", "📢 Required memberships");
