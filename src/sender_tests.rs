@@ -343,7 +343,10 @@ async fn channel_warnings_follow_the_same_expiry_and_exact_undo_rules_without_pe
     assert_eq!(active.len(), 1);
     assert_eq!(active[0]["reason"], "второе");
     assert_eq!(active[0]["expires"], 220);
-    f.message(-1001, 10, 32, "/warnlist").await?;
+    let mut policy = f.app.store.config(-1001)?;
+    policy["hideUsers"] = json!(true);
+    f.app.store.save(-1001, &policy, 100)?;
+    f.message(-1001, 10, 32, "/ammoniti").await?;
     let list = f.events_in("sendMessage", 10).pop().unwrap();
     let data = text(&list["reply_markup"]["inline_keyboard"][0][0]["callback_data"]);
     assert_eq!(data, "s:-1001:warning_user.-882");

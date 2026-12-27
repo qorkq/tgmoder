@@ -665,8 +665,11 @@ impl App {
         } else if name == "pvtconfig" {
             if ctx.allowed("settings") {
                 self.private_panel(uid, id, now).await?;
-                ctx.send("📩 Настройки отправлены в личные сообщения.", json!({}))
-                    .await?;
+                ctx.send(
+                    "<i>Меню настроек отправлено в личный чат</i>",
+                    json!({"parse_mode":"HTML"}),
+                )
+                .await?;
             } else {
                 ctx.send(
                     "Настройки доступны только администраторам группы.",
@@ -748,6 +751,7 @@ pub(crate) fn public_error(error: &anyhow::Error) -> String {
         "Пробная проверка ",
         "Список администраторов недоступен.",
         "Список изменился.",
+        "Список предупреждений пуст.",
         "Список уже подключён",
         "Код списка ",
         "Название уже занято",

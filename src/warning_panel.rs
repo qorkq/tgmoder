@@ -167,59 +167,132 @@ impl App {
             rows.push(vec![go("warning_list", "🔙 Назад")]);
             return Ok(panel(body, rows));
         }
-        let offset = page
-            .strip_prefix("warning_list.")
-            .and_then(|v| v.parse::<usize>().ok())
+        const PAGE: i64 = 8;
+        let public = page.starts_with("warning_public.");
+        if public {
+            ensure!(
+                config["hideUsers"] != true,
+                "Откройте список предупреждений в личных сообщениях."
+            );
+        }
+        let mut offset = page
+            .split_once('.')
+            .and_then(|(_, v)| v.parse::<i64>().ok())
+            .filter(|n| (0..=100_000_000).contains(n) && n % PAGE == 0)
             .unwrap_or_default();
-        let mut members = self.store.list(group)?;
-        members.retain(|m| num(&m["warns"]) > 0);
-        members.sort_by_key(|m| std::cmp::Reverse(num(&m["warns"])));
-        let mut body = format!("<b>❗️ ПРЕДУПРЕЖДЕНИЯ ПОЛЬЗОВАТЕЛЯ (МАКС. {limit})</b>\n\n");
+        let mut members = self.store.warned_members(group, offset, PAGE)?;
+        if members.is_empty() && offset > 0 {
+            offset = 0;
+            members = self.store.warned_members(group, 0, PAGE)?;
+        }
+        let mut body = format!(
+            "<b>{}ПРЕДУПРЕЖДЕНИЯ ПОЛЬЗОВАТЕЛЯ (МАКС. {limit})</b>",
+            if public { "" } else { "❗️ " }
+        );
         let mut rows = Vec::new();
-        if members.is_empty() {
-            body.push_str("В группе нет активных предупреждений.");
-        } else {
-            body.push_str("Нажмите на участника, чтобы посмотреть причины и сроки предупреждений.");
-            let offset = if offset >= members.len() { 0 } else { offset };
-            for m in members.iter().skip(offset).take(8) {
-                let label = format!(
-                    "{} · {}/{}",
-                    if num(&m["id"]) < 0 {
-                        format!(
-                            "📢 {}",
-                            text(&self.sender_in_list(group, num(&m["id"]), now)?["title"])
-                        )
-                    } else {
-                        name(m)
-                    }
+        if !public {
+            body.push_str(if members.is_empty() {
+                "\n\nВ группе нет активных предупреждений."
+            } else {
+                "\n\nНажмите на участника, чтобы посмотреть причины и сроки предупреждений."
+            });
+        }
+        for m in members.iter().take(PAGE as usize) {
+            let uid = num(&m["id"]);
+            let title = if uid < 0 {
+                format!(
+                    "📢 {}",
+                    text(&self.sender_in_list(group, uid, now)?["title"])
+                )
+            } else {
+                name(m)
+            };
+            let label = format!(
+                "{} · {}/{}",
+                title
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
                     .chars()
                     .take(32)
                     .collect::<String>(),
-                    m["warns"],
-                    limit
-                );
-                rows.push(vec![go(&format!("warning_user.{}", m["id"]), &label)]);
+                m["warns"],
+                limit
+            );
+            rows.push(vec![if public {
+                btn(&label, format!("warnview:{group}:user.{uid}"))
+            } else {
+                go(&format!("warning_user.{uid}"), &label)
+            }]);
+        }
+        let navigate = |index: i64, title: &str| {
+            if public {
+                btn(title, format!("warnview:{group}:{index}"))
+            } else {
+                go(&format!("warning_list.{index}"), title)
             }
-            let mut nav = Vec::new();
-            if offset > 0 {
-                nav.push(go(
-                    &format!("warning_list.{}", offset.saturating_sub(8)),
-                    "⬅️",
-                ));
-            }
-            if members.len() > offset + 8 {
-                nav.push(go(&format!("warning_list.{}", offset + 8), "➡️"));
-            }
-            if !nav.is_empty() {
-                rows.push(nav);
-            }
+        };
+        let mut nav = Vec::new();
+        if offset > 0 {
+            nav.push(navigate(offset - PAGE, "⬅️"));
+        }
+        if members.len() > PAGE as usize {
+            nav.push(navigate(offset + PAGE, "➡️"));
+        }
+        if !nav.is_empty() {
+            rows.push(nav);
+        }
+        if public || !members.is_empty() {
+            let ask = if public { "ask_group" } else { "ask" };
             rows.push(vec![btn(
                 "☑️ Освободить всех",
-                format!("warnall:{group}:ask"),
+                format!("warnall:{group}:{ask}"),
             )]);
         }
-        rows.push(vec![go("warnings", "🔙 Назад")]);
+        if !public {
+            rows.push(vec![go("warnings", "🔙 Назад")]);
+        }
         Ok(panel(body, rows))
+    }
+
+    /// The group card lists counts. Reasons and the moderator's identity
+    /// must stay in the private conversation with an authorized administrator.
+    pub(crate) async fn public_warnings(
+        &self,
+        q: &Value,
+        group: i64,
+        key: &str,
+        now: i64,
+    ) -> Result<String> {
+        let m = &q["message"];
+        let actor = num(&q["from"]["id"]);
+        let cfg = self.config(group)?;
+        ensure!(
+            m["chat"]["id"] == group && cfg["hideUsers"] != true,
+            "Откройте список с помощью /ammoniti."
+        );
+        if let Some(value) = key.strip_prefix("user.") {
+            let uid = value.parse::<i64>().unwrap_or_default();
+            ensure!(
+                uid != 0 && uid != group && self.store.warning_snapshot(group, Some(uid))? > 0,
+                "Список изменился."
+            );
+            let mut card = self.warning_page(group, &cfg, &format!("warning_user.{uid}"), now)?;
+            card["protect_content"] = json!(true);
+            self.api
+                .send(actor, card)
+                .await
+                .map_err(|_| anyhow::anyhow!("Откройте личный чат с ботом и нажмите «Старт»."))?;
+            return Ok("Отправлено в личные сообщения.".into());
+        }
+        let offset = key.parse::<i64>().unwrap_or(-1);
+        ensure!(
+            (0..=100_000_000).contains(&offset) && offset % 8 == 0,
+            "Откройте список с помощью /ammoniti."
+        );
+        let p = self.warning_page(group, &cfg, &format!("warning_public.{offset}"), now)?;
+        self.edit(m, p).await?;
+        Ok(String::new())
     }
 
     pub(crate) async fn clear_group_warnings(
@@ -231,11 +304,13 @@ impl App {
     ) -> Result<String> {
         let actor = num(&q["from"]["id"]);
         let m = &q["message"];
-        let key = format!(
-            "warnall:{group}:{actor}:{}:{}",
-            m["chat"]["id"], m["message_id"]
-        );
-        if op == "ask" {
+        let key = format!("warnall:{group}:{}:{}", m["chat"]["id"], m["message_id"]);
+        if matches!(op, "ask" | "ask_group") {
+            let public = op == "ask_group";
+            ensure!(
+                !public || m["chat"]["id"] == group && self.config(group)?["hideUsers"] != true,
+                "Откройте список с помощью /ammoniti."
+            );
             let token = format!("{:024x}", rand::random::<u128>() >> 32);
             let through = self.store.warning_snapshot(group, None)?;
             ensure!(through > 0, "Список предупреждений пуст.");
@@ -245,30 +320,54 @@ impl App {
                     "Снять все предупреждения",
                     format!("warnall:{group}:{token}"),
                 )],
-                vec![btn("🔙 Назад", format!("s:{group}:warning_list"))],
+                vec![btn("🔙 Назад", format!("warnall:{group}:back.{token}"))],
             ];
-            self.store
-                .put(&key, &json!({"through":through,"token":token}), now + 60)?;
-            self.edit(m, panel(body.into(), rows)).await?;
+            let request = json!({"through":through,"token":token,"actor":actor,"public":public});
+            self.store.put(&key, &request, now + 60)?;
+            if let Err(error) = self.edit(m, panel(body.into(), rows)).await {
+                self.store.remove_state(&key, &request)?;
+                return Err(error);
+            }
             return Ok(String::new());
         }
         let saved = self.store.get(&key, now)?;
+        let back = op.strip_prefix("back.");
         ensure!(
-            saved["token"] == op && self.store.consume_preview(&key, &saved, now)?,
+            saved["actor"] == actor
+                && saved["token"] == back.unwrap_or(op)
+                && self.store.consume_preview(&key, &saved, now)?,
             "Кнопка устарела. Откройте список заново."
         );
+        let config = self.config(group)?;
+        let public = saved["public"] == true;
+        if public && config["hideUsers"] == true {
+            self.edit(m,json!({"text":"Список теперь доступен только в личных сообщениях. Отправьте /ammoniti."})).await?;
+            return Ok("Настройки изменились.".into());
+        }
+        let index = if public {
+            "warning_public.0"
+        } else {
+            "warning_list"
+        };
+        if back.is_some() {
+            self.edit(m, self.warning_page(group, &config, index, now)?)
+                .await?;
+            return Ok(String::new());
+        }
         let count = self
             .store
             .clear_warnings(group, None, num(&saved["through"]))?;
-        let config = self.config(group)?;
         let chat = json!({"id":group});
         self.context(&chat, &q["from"], m, &config, "admin", now)
             .log(&format!(
                 "Модератор {actor} снял предупреждения в группе · {count}"
             ))
             .await;
-        self.edit(m, self.warning_page(group, &config, "warning_list", now)?)
-            .await?;
+        self.edit(
+            m,
+            self.warning_page(group, &self.config(group)?, index, now)?,
+        )
+        .await?;
         Ok(format!("Снято предупреждений — {count}"))
     }
 }

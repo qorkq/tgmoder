@@ -3,6 +3,7 @@
 use super::{Result, Store, ensure, params};
 
 const SCHEMA: &str = "
+CREATE INDEX IF NOT EXISTS warned_members ON members(chat, warns DESC, id) WHERE warns>0;
 CREATE TABLE IF NOT EXISTS warnings (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     chat INTEGER NOT NULL, member INTEGER NOT NULL,
@@ -122,6 +123,26 @@ impl Store {
             params![chat, id],
             |r| r.get(0),
         )?)
+    }
+
+    /// Fetch one extra row to decide if another page exists. Avoid materializing
+    /// the entire group and sorting it for every press on a navigation button.
+    pub fn warned_members(
+        &self,
+        chat: i64,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<serde_json::Value>> {
+        ensure!(
+            offset >= 0 && (1..=100).contains(&limit),
+            "Укажите страницу списка."
+        );
+        let mut stmt = self.0.prepare_cached(
+            "SELECT * FROM members WHERE chat=?1 AND warns>0
+                ORDER BY warns DESC, id LIMIT ?2 OFFSET ?3",
+        )?;
+        let rows = stmt.query_map([chat, limit + 1, offset], super::decode_member)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn warning_list(&self, chat: i64, id: i64) -> Result<Vec<serde_json::Value>> {

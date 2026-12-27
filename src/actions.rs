@@ -360,6 +360,10 @@ impl Context<'_> {
         } else {
             target.parse().unwrap_or(0)
         };
+        if name == "warns" && id == self.actor() && !reply.is_null() {
+            self.operation_error(name, true).await?;
+            return Ok(None);
+        }
         if id <= 0 {
             self.operation_error(name, target.is_empty()).await?;
             return Ok(None);

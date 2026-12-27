@@ -2055,6 +2055,7 @@ async fn activity_reports_do_not_expose_a_hidden_roster_and_stop_after_demotion(
 #[tokio::test]
 async fn warning_list_shortcut_and_chat_id_preserve_the_right_scope() -> Result<()> {
     let f = Fixture::new()?;
+    f.app.store.save(-1001, &json!({"hideUsers":true}), 100)?;
     f.message(-1001, 10, 1, "/warn 42 тест").await?;
     f.message(-1001, 10, 2, "/ammoniti").await?;
     let report = f
@@ -7079,3 +7080,5 @@ async fn advanced_word_commands_match_once_and_can_remove_legacy_entries() -> Re
 mod notice_tests;
 #[path = "protection_tests.rs"]
 mod protection_tests;
+#[path = "warning_list_tests.rs"]
+mod warning_list_tests;

@@ -602,6 +602,7 @@ impl App {
                     .response_preview(key, m, user, &chat, &config, now)
                     .await;
             }
+            "warnview" => return self.public_warnings(q, group, key, now).await,
             "warnall" => return self.clear_group_warnings(q, group, key, now).await,
             "x" => {
                 self.store.remove(&state)?;
@@ -637,7 +638,17 @@ impl App {
                     || key.starts_with("warning_list.")
                     || key.starts_with("warning_user.")
                 {
-                    self.warning_page(group, &config, key, now)?
+                    let mut page = self.warning_page(group, &config, key, now)?;
+                    if id == group
+                        && (key.starts_with("warning_user.") || config["hideUsers"] == true)
+                    {
+                        page["protect_content"] = json!(true);
+                        self.api.send(uid, page).await.map_err(|_| {
+                            anyhow::anyhow!("Откройте личный чат с ботом и нажмите «Старт».")
+                        })?;
+                        return Ok("Отправлено в личные сообщения.".into());
+                    }
+                    page
                 } else {
                     view(&chat, &config, key)
                 };

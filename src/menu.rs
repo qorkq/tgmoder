@@ -79,7 +79,7 @@ const ADMIN_TOOLS: &[(&str, &str)] = &[
     ("delkick", "Удалить сообщение и исключить автора"),
     ("mutelist", "Список ограниченных участников"),
     ("banlist", "Список заблокированных участников"),
-    ("warnlist", "Участники с предупреждениями"),
+    ("ammoniti", "Участники с предупреждениями"),
     ("role", "Назначить роль участнику"),
     ("unrole", "Снять выбранную роль"),
     ("listroles", "Участники с особыми ролями"),
@@ -280,7 +280,7 @@ mod tests {
                     "graphic",
                     "protection",
                     "backup",
-                    "warnlist"
+                    "ammoniti"
                 ])));
             } else {
                 assert!(!seen.contains("ban"));

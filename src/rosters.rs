@@ -382,7 +382,7 @@ impl App {
             return ctx.request_counter().await;
         }
         if command == "chatid" {
-            let mut body = format!("🆔 <b>ID группы:</b> <code>{group}</code>");
+            let mut body = format!("ID этой группы: <code>{group}</code>");
             if ctx.message["is_topic_message"] == true
                 && let Some(id) = ctx.message["message_thread_id"].as_i64()
             {
@@ -395,7 +395,18 @@ impl App {
             "mutelist" | "banlist" => ctx.restrictions(command, 0)?,
             "ammoniti" => {
                 let chat = self.panel_chat(group, ctx.actor()).await?;
-                let mut p = self.warning_page(group, ctx.config, "warning_list", ctx.now)?;
+                let current = self.config(group)?;
+                if current["hideUsers"] != true {
+                    let mut page =
+                        self.warning_page(group, &current, "warning_public.0", ctx.now)?;
+                    if ctx.message["is_topic_message"] == true {
+                        page["message_thread_id"] = ctx.message["message_thread_id"].clone();
+                    }
+                    self.api.send(group, page).await?;
+                    return Ok(());
+                }
+                let mut p = self.warning_page(group, &current, "warning_list", ctx.now)?;
+                p["protect_content"] = json!(true);
                 p["text"] = json!(format!(
                     "👥 {}\n\n{}",
                     escape(text(&chat["title"])),
