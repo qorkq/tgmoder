@@ -1,5 +1,7 @@
 //! Group-local commands, exact phrase replies, aliases and media shortcuts.
 //! Expansions always return to the ordinary command parser and permission check.
+#[path = "response_options.rs"]
+pub mod responses;
 use crate::commands;
 use serde_json::{Value, json};
 use std::fmt::Write;
@@ -79,6 +81,17 @@ fn category_list(chat: i64, config: &Value, id: &str, title: &str, index: usize)
         }
         rows.push(nav);
     }
+    for (name, _) in entries.into_iter().flatten().skip(index * PAGE).take(PAGE) {
+        if let Some(key) = responses::path(config, id, name) {
+            let label = name.chars().take(48).collect::<String>();
+            rows.push(vec![button(
+                chat,
+                "s",
+                &key,
+                &format!("⚙️ {prefix}{label}"),
+            )]);
+        }
+    }
     rows.push(vec![button(chat, "s", &format!("bind_{id}"), "🔙 Назад")]);
     page(&output, rows)
 }
@@ -125,7 +138,10 @@ fn custom_menu(chat: i64, active: &str) -> Value {
 }
 
 pub fn render(chat: i64, config: &Value, screen: &str) -> Option<Value> {
-    if config["lang"] == "en" {
+    if screen.starts_with("resp.") {
+        return responses::render(chat, config, screen);
+    }
+    if config["lang"] == "en" && !screen.starts_with("bind_") {
         return None;
     }
     match screen {
@@ -218,14 +234,14 @@ fn reserved(name: &str) -> bool {
         || commands::allowed(&json!({"name":canonical,"role":"owner"})) == true
 }
 
-fn phrase(body: &str) -> String {
+pub fn phrase(body: &str) -> String {
     body.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
 }
 
-fn key_name(id: &str, input: &str) -> Result<String, String> {
+pub fn key_name(id: &str, input: &str) -> Result<String, String> {
     let value = input.trim();
     if id == "replies" {
         if value.is_empty() || value.starts_with(['/', '!', '.']) || value.chars().count() > 200 {
@@ -300,6 +316,9 @@ fn update(
         _ => return Err(BAD_FORM.into()),
     }
     let mut next = config.clone();
+    if let Some(previous) = next["responseOptions"][id].as_object_mut() {
+        previous.retain(|name, _| entries.get(name).is_some_and(|v| *v == config[id][name]));
+    }
     next[id] = Value::Object(entries);
     Ok((next, format!("bind_{id}")))
 }
@@ -310,6 +329,9 @@ pub fn change(
     key: &str,
     value: Option<&str>,
 ) -> Option<Result<(Value, String), String>> {
+    if key.starts_with("resp.") && value.is_none() {
+        return Some(responses::modify(config, key, None));
+    }
     if matches!(key, "magicOn.on" | "magicOn.off") {
         if !config.is_object() || value.is_some() {
             return Some(Err(BAD_FORM.into()));

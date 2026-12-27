@@ -21,7 +21,7 @@ fn change(
         settings::change(config, key, value)
     }
 }
-fn apply_input(
+pub(crate) fn apply_input(
     mut config: Value,
     state: &Value,
     m: &Value,
@@ -29,6 +29,11 @@ fn apply_input(
     let field = text(&state["key"]);
     let value = text(&m["text"]);
     let op = text(&state["op"]);
+    if op == "e"
+        && (field.starts_with("resp.") || matches!(field, "bind_custom_add" | "bind_replies_add"))
+    {
+        return crate::personal::input(&config, state, m);
+    }
     match op {
         "m" if template(field) => {
             config["attachments"][field] = if value.trim() == "-" {
@@ -76,7 +81,7 @@ use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use tgmoderator::{commands, settings};
 
-fn view(chat: &Value, config: &Value, page: &str) -> Value {
+pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
     repeat::render(id, config, page)
         .or_else(|| crate::admission_menu::render(id, config, page))
@@ -109,7 +114,7 @@ fn edit_page<'a>(field: &str, page: &'a str) -> &'a str {
     }
 }
 
-fn pending(chat: i64, user: i64) -> String {
+pub(crate) fn pending(chat: i64, user: i64) -> String {
     format!("edit:{chat}:{user}")
 }
 
@@ -177,7 +182,14 @@ impl App {
         let key = pending(id, uid);
         let state = self.store.get(&key, now)?;
         let value = text(&m["text"]);
-        if state.is_null() || (value.is_empty() && state["op"] != "m") {
+        let field = text(&state["key"]);
+        let accepts_media =
+            field.starts_with("resp.") || matches!(field, "bind_custom_add" | "bind_replies_add");
+        if state.is_null()
+            || (value.is_empty()
+                && state["op"] != "m"
+                && !(accepts_media && templates::attachment(m).is_some()))
+        {
             return Ok(false);
         }
         let command = commands::parse(&json!({"text":value,"username":self.bot["username"]}));
@@ -356,6 +368,7 @@ impl App {
         let chat = self.panel_chat(group, uid).await?;
         let state = pending(id, uid);
         match op {
+            "preview" => return self.response_preview(key, m, user, &chat, &config).await,
             "warnall" => return self.clear_group_warnings(q, group, key, now).await,
             "x" => {
                 self.store.remove(&state)?;
@@ -368,6 +381,15 @@ impl App {
             }
             "s" => {
                 self.store.remove(&state)?;
+                if key.starts_with("resp.")
+                    && tgmoderator::bindings::responses::resolve(
+                        &config,
+                        key.split(':').next().unwrap_or_default(),
+                    )
+                    .is_none()
+                {
+                    anyhow::bail!("Кнопка устарела. Снова откройте список команд.");
+                }
                 let payload = if key == "choose" {
                     choose(group, &self.bot)
                 } else if matches!(key, "guard_preview" | "cap_preview") {

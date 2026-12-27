@@ -1161,6 +1161,9 @@ fn parse_bindings(text: &str, magic: bool) -> Option<Value> {
 }
 
 pub fn prompt(key: &str, config: &Value) -> Option<String> {
+    if let Some(prompt) = crate::bindings::responses::prompt(config, key) {
+        return Some(prompt);
+    }
     if let Some(request) = penalties::prompt(key, config) {
         return Some(request);
     }

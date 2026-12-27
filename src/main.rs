@@ -18,6 +18,7 @@ mod multi;
 mod mute;
 mod panel;
 mod permissions;
+mod personal;
 mod reactions;
 mod repeat;
 mod reports;

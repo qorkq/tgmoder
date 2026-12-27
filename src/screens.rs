@@ -181,6 +181,9 @@ Reply to a message or include the user ID. For example, reply with <code>/mute 1
 ◻️ /me отправляет ваши данные и сведения о группе в личный чат.
 🕵🏻 /send публикует HTML от имени бота. Пример — <code>/send &lt;b&gt;Привет, мир!&lt;/b&gt;</code>
 🕵🏻 /intervention передаёт запрос в группу персонала, если её подключил администратор.
+🕵🏻 /personal создаёт команду, /reply — ответ на фразу. Пример — <code>/personal faq = Помощь для {MENTION}</code>.
+🕵🏻 /commands открывает список персональных команд. /alias добавляет другое имя команде.
+🕵🏻 /badd и /bdel меняют первый список слов, /b2add и /b2del — второй. /antiflood открывает настройки антифлуда.
 ◻️ /fileid в ответ на стикер или GIF показывает его ID.
 🕵🏻 <code>/magic !mute 15м</code> в ответ на стикер или GIF назначает ему команду. Снять привязку можно через /unmagic.
 🕵🏻 /topic_default выбирает текущую тему для уведомлений.

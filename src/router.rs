@@ -1,5 +1,5 @@
 use crate::{
-    app::{App, Context, admin, num, present, render, text},
+    app::{App, Context, admin, num, present, text},
     panel,
 };
 use anyhow::Result;
@@ -465,9 +465,13 @@ impl App {
             }
             if !edited
                 && !by_channel
-                && let Some(template) = bindings::reply(&config, text(&m["text"]))
+                && !text(&m["text"]).trim_start().starts_with(['/', '!', '.'])
+                && config["replies"].is_object()
             {
-                ctx.send(&render(template, user, chat), json!({})).await?;
+                let trigger = bindings::phrase(text(&m["text"]));
+                if !trigger.is_empty() && config["replies"][&trigger].is_string() {
+                    ctx.respond("replies", &trigger).await?;
+                }
             }
             return Ok(());
         }
@@ -478,7 +482,10 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if crate::rosters::handles(name) {
+        let handled = if crate::personal::handles(name) {
+            self.personal_command(&ctx, &cmd).await?;
+            true
+        } else if crate::rosters::handles(name) {
             self.roster_command(&ctx, &cmd).await?;
             true
         } else if crate::multi::action(name).is_some() {
@@ -696,11 +703,10 @@ impl Context<'_> {
                 if self.command(cmd).await? {
                     return Ok(true);
                 }
-                let Some(template) = self.config["custom"][name].as_str() else {
+                if !self.config["custom"][name].is_string() {
                     return Ok(false);
-                };
-                self.send(&render(template, self.user, self.chat), json!({}))
-                    .await?;
+                }
+                self.respond("custom", name).await?;
             }
         }
         Ok(true)

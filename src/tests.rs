@@ -2238,3 +2238,95 @@ async fn log_sends_a_copy_only_to_the_configured_destination_without_deleting() 
     assert!(f.requests("deleteMessage").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn personal_commands_deliver_media_variants_and_keep_scope_after_edits() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/personal привет = Привет, {MENTION}!")
+        .await?;
+    let entry = f.requests("sendMessage").pop().unwrap();
+    let private = callback_for(&entry, "👥 Куда · В группу");
+    f.click(-1001, 10, &private).await?;
+    let current = f.requests("editMessageText").pop().unwrap();
+    let add = callback_for(&current, "➕ Добавить ответ");
+    f.click(10, 10, &add).await?;
+    f.app.update(&json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":4,
+        "photo":[{"file_id":"file"}],"caption":"👋 Салют","caption_entities":[{"type":"bold","offset":3,"length":5}]}}),100).await?;
+    let edit = f.requests("sendMessage").pop().unwrap();
+    let preview = callback_for(&edit, "👁 Посмотреть");
+    f.click(10, 10, &preview).await?;
+    assert_eq!(f.requests("sendPhoto").last().unwrap()["chat_id"], 10);
+    let button = callback_for(&edit, "🔗 Кнопки");
+    f.click(10, 10, &button).await?;
+    f.message(10, 10, 5, "Сайт - https://example.org").await?;
+    f.message(-1001, 11, 6, "/привет").await?;
+    let caption = f.requests("sendPhoto").pop().unwrap();
+    assert_eq!(caption["chat_id"], 11);
+    assert_eq!(caption["caption_entities"][0]["type"], "bold");
+    assert_eq!(
+        caption["reply_markup"]["inline_keyboard"][0][0]["url"],
+        "https://example.org"
+    );
+    let body = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(body["entities"][0]["url"], "tg://user?id=11");
+    f.click(-1001, 10, &private).await?;
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    f.message(-1001, 10, 7, "/remove привет").await?;
+    assert!(f.app.config(-1001)?["responseOptions"]["custom"]["привет"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn custom_phrases_obey_visibility_and_do_not_replace_other_triggers() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/reply из какой группы = {GROUP}")
+        .await?;
+    let message = f.requests("sendMessage").pop().unwrap();
+    let restrict = callback_for(&message, "👤 Кто вызывает · Все");
+    f.click(-1001, 10, &restrict).await?;
+    let count = f.requests("sendMessage").len();
+    f.message(-1001, 11, 2, "Из   какой группы").await?;
+    assert_eq!(f.requests("sendMessage").len(), count);
+    f.message(-1001, 10, 3, "из какой группы").await?;
+    assert_eq!(f.requests("sendMessage").last().unwrap()["text"], "Test");
+    f.message(-1001, 10, 4, "/unreply из какой группы").await?;
+    assert!(f.app.config(-1001)?["replies"]["из какой группы"].is_null());
+    f.message(-1001, 10, 5, "/personal abc").await?;
+    f.message(-1001, 10, 6, "это не ответ").await?;
+    assert!(f.app.config(-1001)?["custom"]["abc"].is_null());
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"from":{"id":10},"message_id":7,
+        "reply_to_message":{"message_id":88},"text":"текст команды"}}),
+            100,
+        )
+        .await?;
+    assert_eq!(f.app.config(-1001)?["custom"]["abc"], "текст команды");
+    Ok(())
+}
+
+#[tokio::test]
+async fn word_and_alias_shortcuts_share_validation_and_prevent_privilege_escalation() -> Result<()>
+{
+    let f = Fixture::new()?;
+    f.message(-1001, 11, 1, "/badd тест").await?;
+    assert_eq!(f.app.config(-1001)?["bannedWords"], json!([]));
+    f.message(-1001, 10, 2, "/badd тест, спам").await?;
+    f.message(-1001, 10, 3, "/badd реклама").await?;
+    f.message(-1001, 10, 4, "/bdel тест").await?;
+    f.message(-1001, 10, 5, "/b2add второй список").await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["bannedWords"], json!(["спам", "реклама"]));
+    assert_eq!(cfg["bannedWords2"], json!(["второй список"]));
+    f.message(-1001, 10, 6, "/alias выдать = /mute").await?;
+    f.message(-1001, 11, 7, "/выдать 12 2ч").await?;
+    assert!(f.requests("restrictChatMember").is_empty());
+    f.message(-1001, 10, 8, "/выдать 12 2ч").await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    f.message(-1001, 10, 9, "/unalias выдать").await?;
+    assert!(f.app.config(-1001)?["aliases"]["выдать"].is_null());
+    Ok(())
+}

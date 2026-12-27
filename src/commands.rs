@@ -44,6 +44,9 @@ pub fn canonical(name: &str) -> &str {
         "делмут" | "дмут" => "delmute",
         "делкик" | "дкик" => "delkick",
         "удалить" | "дел" => "del",
+        "remove" | "удалитькоманду" => "unpersonal",
+        "создатькоманду" => "personal",
+        "антифлуд" => "antiflood",
         "логдел" => "logdel",
         "лог" => "log",
         "открепитьвсе" => "unpinall",
@@ -247,6 +250,8 @@ pub fn allowed(input: &Value) -> Value {
         "log" => admin || matches!(role, "moderator" | "manager" | "cleaner"),
         "npin" | "spin" | "unpinall" => admin,
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
+        "personal" | "alias" | "unalias" | "unpersonal" | "reply" | "unreply" | "commands"
+        | "antiflood" | "badd" | "bdel" | "b2add" | "b2del" => admin,
         "mutelist" => admin || matches!(role, "moderator" | "muter"),
         "banlist" => admin || role == "moderator",
         "ammoniti" | "top10" | "views" | "addviews" | "chatid" => admin,
