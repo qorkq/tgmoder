@@ -8412,3 +8412,104 @@ mod edit_policy_tests;
 
 #[path = "service_cleanup_tests.rs"]
 mod service_cleanup_tests;
+
+#[tokio::test]
+async fn group_status_is_private_and_rechecks_permissions_on_every_refresh() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let bot = f.bot_admin();
+    f.app.store.save(
+        -1001,
+        &json!({"captcha":true, "botGuard":true, "flood":"off"}),
+        100,
+    )?;
+    bot.borrow_mut()["can_invite_users"] = json!(false);
+    f.message(-1001, 10, 201, "/статус").await?;
+    let private = f.events_in("sendMessage", 10).pop().unwrap();
+    assert_eq!(private["protect_content"], true);
+    assert!(text(&private["text"]).contains("принимать или отклонять заявки"));
+    assert!(!text(&private["text"]).contains("до прохождения капчи"));
+    assert!(!text(&private["text"]).contains("Управлять темами"));
+    assert_eq!(
+        callback_for(&private, "🛡 Проверить стража"),
+        "s:-1001:guard_diagnostics"
+    );
+    let refresh = callback_for(&private, "🔄 Проверить ещё раз");
+    assert_eq!(refresh, "s:-1001:diagnostics");
+    assert!(
+        !f.events_in("sendMessage", -1001)
+            .iter()
+            .any(|m| text(&m["text"]).contains("Cloudflare"))
+    );
+    bot.borrow_mut()["can_invite_users"] = json!(true);
+    bot.borrow_mut()["can_restrict_members"] = json!(false);
+    f.click(10, 10, &refresh).await?;
+    let again = f.requests("editMessageText").pop().unwrap();
+    assert!(!text(&again["text"]).contains("принимать или отклонять заявки"));
+    assert!(text(&again["text"]).contains("до прохождения капчи"));
+    f.click(-1001, 10, &refresh).await?;
+    f.admin.set(false);
+    f.click(10, 10, &refresh).await?;
+    f.message(-1001, 10, 202, "/status").await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    assert_eq!(f.events_in("sendMessage", 10).len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_status_never_trusts_a_different_member_and_escapes_the_group_name() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let bot = f.bot_admin();
+    bot.borrow_mut()["user"]["id"] = json!(55);
+    let chat = json!({"title":"<Test & friends>","type":"group","id":-1001});
+    let card = f
+        .app
+        .group_status(&chat, &json!({"captcha":true}), 10, 100)
+        .await?;
+    let body = text(&card["text"]);
+    assert!(body.contains("&lt;Test &amp; friends&gt;"));
+    assert!(body.contains("не подтвердил мои права"));
+    assert!(body.contains("только в супергруппе"));
+    assert!(!body.contains("✅"));
+    f.app.store.put("language:10", &json!("en"), 0)?;
+    f.app.store.remember_group(-1001, 10)?;
+    f.message(10, 10, 44, "/status").await?;
+    let directory = f.events_in("sendMessage", 10).pop().unwrap();
+    f.click(10, 10, &callback_for(&directory, "🩺 Check"))
+        .await?;
+    let card = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&card["text"]).contains("Bot permissions"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_current_owners_see_groups_in_the_owner_filter_and_pro_never_changes_settings()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.track_target(20);
+    owner.borrow_mut()["status"] = json!("creator");
+    for id in -1008..=-1001 {
+        f.app.store.remember_group(id, 20)?;
+    }
+    f.message(20, 20, 1, "/groupspro").await?;
+    let first = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(callback_for(&first, "›"), "h:owned.1");
+    assert!(first.to_string().contains("s:-1008:main"));
+    f.click(20, 20, "h:owned.1").await?;
+    let last = f.requests("editMessageText").pop().unwrap();
+    assert!(last.to_string().contains("s:-1001:main"));
+    owner.borrow_mut()["status"] = json!("administrator");
+    owner.borrow_mut()["can_change_info"] = json!(true);
+    f.click(20, 20, "h:owned.1").await?;
+    let hidden = f.requests("editMessageText").pop().unwrap();
+    assert!(!hidden.to_string().contains("-1001"));
+    assert_eq!(callback_for(&hidden, "Все мои группы"), "h:groups.0");
+    let before = f.app.config(-1001)?;
+    for (i, name) in ["/umh", "/pro", "/unpro"].iter().enumerate() {
+        f.message(-1001, 20, 10 + i as i64, name).await?;
+        let msg = f.events_in("sendMessage", 20).pop().unwrap();
+        assert!(text(&msg["text"]).contains("нет платных тарифов"));
+        assert!(text(&msg["text"]).contains("Права бота"));
+    }
+    assert_eq!(before, f.app.config(-1001)?);
+    Ok(())
+}

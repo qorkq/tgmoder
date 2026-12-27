@@ -39,6 +39,16 @@ impl App {
     }
 
     pub(crate) async fn my_groups(&self, user: i64, page: i64, now: i64) -> Result<Value> {
+        self.group_directory(user, page, now, false).await
+    }
+
+    pub(crate) async fn group_directory(
+        &self,
+        user: i64,
+        page: i64,
+        now: i64,
+        owned: bool,
+    ) -> Result<Value> {
         ensure!(
             user > 0 && (0..=100_000).contains(&page),
             "Откройте /settings заново."
@@ -47,9 +57,12 @@ impl App {
         let ids = self.store.management_groups(user, PAGE + 1, page * PAGE)?;
         let mut rows = Vec::<Vec<Value>>::new();
         for chat in ids.iter().take(PAGE as usize) {
-            let Ok(group) = self.panel_chat(*chat, user).await else {
+            let Ok((group, member)) = self.panel_access(*chat, user).await else {
                 continue;
             };
+            if owned && member["status"] != "creator" {
+                continue;
+            }
             let title = text(&group["title"])
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -61,32 +74,56 @@ impl App {
             };
             rows.push(vec![
                 json!({"text":title,"callback_data":format!("s:{chat}:main")}),
+                json!({"text":if en {"🩺 Check"}else{"🩺 Проверить"},"callback_data":format!("s:{chat}:diagnostics")}),
             ]);
         }
-        let body = match (en, rows.is_empty()) {
-            (false, true) => {
-                "<b>Мои группы</b>\n\nЗдесь появятся чаты, в которых вы можете менять настройки.\n\nДобавьте меня в группу и назначьте администратором. Если я уже там, отправьте в группе /reload и снова откройте /settings. Можно также выбрать чат вручную."
+        let body = if owned {
+            match (en, rows.is_empty()) {
+                (false, false) => {
+                    "<b>Мои группы · владелец</b>\n\nTelegram подтвердил, что вы владелец этих групп. Нажмите на название, чтобы открыть настройки, или на «Проверить», чтобы увидеть права бота."
+                }
+                (false, true) => {
+                    "<b>Мои группы · владелец</b>\n\nНа этой странице нет групп, где Telegram подтвердил ваши права владельца. Чтобы добавить группу в список, отправьте в ней /reload."
+                }
+                (true, false) => {
+                    "<b>Groups I own</b>\n\nTelegram confirmed that you own these groups. Tap a group to open its settings or Check to see my permissions."
+                }
+                (true, true) => {
+                    "<b>Groups I own</b>\n\nNo verified groups on this page. Send /reload in a group you own to add it to the list."
+                }
             }
-            (false, false) => {
-                "<b>Мои группы</b>\n\nВыберите чат. Изменения будут действовать только в нём.\n\n<i>Не хватает группы? Отправьте в ней /reload или выберите её вручную.</i>"
-            }
-            (true, true) => {
-                "<b>My groups</b>\n\nGroups you can manage will appear here.\n\nAdd me as an administrator. If I’m already in the group, send /reload there and reopen /settings. You can also select a group manually."
-            }
-            (true, false) => {
-                "<b>My groups</b>\n\nChoose a chat. Any changes will apply to that group only.\n\n<i>Missing a group? Send /reload there or select it manually.</i>"
+        } else {
+            match (en, rows.is_empty()) {
+                (false, true) => {
+                    "<b>Мои группы</b>\n\nЗдесь появятся чаты, в которых вы можете менять настройки.\n\nДобавьте меня в группу и назначьте администратором. Если я уже там, отправьте в группе /reload и снова откройте /settings. Можно также выбрать чат вручную."
+                }
+                (false, false) => {
+                    "<b>Мои группы</b>\n\nВыберите чат, чтобы открыть настройки. Кнопка «Проверить» покажет мои права и доступные проверки.\n\n<i>Не хватает группы? Отправьте в ней /reload или выберите её вручную.</i>"
+                }
+                (true, true) => {
+                    "<b>My groups</b>\n\nGroups you can manage will appear here.\n\nAdd me as an administrator. If I’m already in the group, send /reload there and reopen /settings. You can also select a group manually."
+                }
+                (true, false) => {
+                    "<b>My groups</b>\n\nChoose a chat to open its settings. Tap Check to see my permissions and available checks.\n\n<i>Missing a group? Send /reload there or select it manually.</i>"
+                }
             }
         };
+        let directory = if owned { "owned" } else { "groups" };
         let mut nav = Vec::new();
         if page > 0 {
-            nav.push(json!({"text":"‹","callback_data":format!("h:groups.{}",page-1)}));
+            nav.push(json!({"text":"‹","callback_data":format!("h:{directory}.{}",page-1)}));
         }
         if ids.len() > PAGE as usize {
-            nav.push(json!({"text":"›","callback_data":format!("h:groups.{}",page+1)}));
+            nav.push(json!({"text":"›","callback_data":format!("h:{directory}.{}",page+1)}));
         }
         if !nav.is_empty() {
             rows.push(nav);
         }
+        rows.push(vec![if owned {
+            json!({"text":if en{"All my groups"}else{"Все мои группы"},"callback_data":"h:groups.0"})
+        }else{
+            json!({"text":if en{"Groups I own"}else{"Где я владелец"},"callback_data":"h:owned.0"})
+        }]);
         rows.push(vec![json!({"text":if en{"🔎 Choose a group"}else{"🔎 Выбрать группу"},"callback_data":"h:pick_group"})]);
         rows.push(vec![json!({"text":if en{"🔙 Back"}else{"🔙 Назад"},"callback_data":if en{"h:home_en"}else{"h:home"}})]);
         Ok(json!({"text":body,"parse_mode":"HTML","reply_markup":{"inline_keyboard":rows}}))

@@ -244,6 +244,8 @@ const EXPERT: &str = "<b>Инструменты группы</b>
 /settings — настроить группу в чате или в личке
 /pvtconfig — сразу открыть настройки в личке
 /reload — обновить список администраторов
+/status — проверить права бота и подключение проверок
+/ownedgroups — показать в личке группы, где вы владелец
 /lang — выбрать язык
 /whosettings — определить, кто меняет настройки
 /admin и /unadmin — дать или снять права администратора Telegram с подтверждением владельца
@@ -287,6 +289,7 @@ const EXPERT_EN: &str = "<b>Group tools</b>
 <b>Setup</b>
 /settings opens group settings here or in private. /pvtconfig goes straight to private settings.
 /reload refreshes the admin list. /lang changes the language.
+/status checks my permissions and connections. /ownedgroups lists the groups you own in private.
 /whosettings controls who can edit settings.
 /admin and /unadmin change Telegram admin rights after the owner confirms.
 /backup and /restore transfer settings. /blacklist manages shared lists in private.
@@ -318,8 +321,8 @@ pub fn help(page: &str) -> Value {
     let back = || l.go("‹ К разделам", "‹ All topics", "main");
     let text = match page {
         "support"=>return screen(l.pick(
-            "<b>Помощь с настройкой</b>\n\nЕсли команда не сработала, проверьте права бота и отправьте /reload в группе. Для проверки входа откройте инструкцию по капче и стражу.\n\n<b>Нашли ошибку?</b>\nВ описании укажите команду и что произошло. Обращения на GitHub открыты всем. Уберите из примеров токены, личные сообщения и ссылки на закрытые чаты.",
-            "<b>Setup help</b>\n\nIf a command fails, check my permissions and send /reload in the group. For problems with new members, see the guide to join checks.\n\n<b>Found a bug?</b>\nInclude the command and what happened. GitHub issues are public. Remove tokens, private messages and invite links."),
+            "<b>Помощь с настройкой</b>\n\nЕсли команда не сработала, отправьте /status в группе. Я пришлю в личку список прав. После изменения прав отправьте /reload. Для проверки входа откройте инструкцию по капче и стражу.\n\n<b>Нашли ошибку?</b>\nВ описании укажите команду и что произошло. Обращения на GitHub открыты всем. Уберите из примеров токены, личные сообщения и ссылки на закрытые чаты.",
+            "<b>Setup help</b>\n\nIf a command fails, send /status in the group. I’ll send my permissions in private. Use /reload after changing permissions. For problems with new members, see the guide to join checks.\n\n<b>Found a bug?</b>\nInclude the command and what happened. GitHub issues are public. Remove tokens, private messages and invite links."),
             vec![
                 vec![l.go("🛠 Права бота","🛠 Bot permissions","rights_help"),l.go("🛡 Проверка входа","🛡 Join checks","admission_help")],
                 vec![l.go("📖 Все команды","📖 Commands","main"),button(l.pick("⚙️ Мои группы","⚙️ My groups"),"h:groups.0")],

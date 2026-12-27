@@ -199,12 +199,18 @@ pub async fn initialize(api: &Api) -> Result<()> {
         if kind != "all_group_chats" {
             items.push(json!({"command":"blacklist","description":"Общие чёрные списки"}));
         }
+        let with_lists = matches_tools(existing, &items);
+        if kind == "all_private_chats" {
+            items.push(json!({"command":"status","description":"Проверить права бота в группе"}));
+            items.push(json!({"command":"ownedgroups","description":"Группы, которыми я владею"}));
+        }
         if *existing == items
             || (!existing.is_empty()
                 && !original
                 && !previous
                 && !prior
                 && !previous_tools
+                && !with_lists
                 && !matches_tools(existing, &items))
         {
             continue;
@@ -262,6 +268,16 @@ mod tests {
         initialize(&api).await?;
         initialize(&api).await?;
         assert_eq!(count.get(), 3);
+        let private = "all_private_chats";
+        let latest_private = scopes.borrow()[private].clone();
+        let mut previous_private = latest_private.clone();
+        let old = previous_private.as_array_mut().unwrap();
+        assert_eq!(old.pop().unwrap()["command"], "ownedgroups");
+        assert_eq!(old.pop().unwrap()["command"], "status");
+        scopes.borrow_mut().insert(private.into(), previous_private);
+        initialize(&api).await?;
+        assert_eq!(scopes.borrow()[private], latest_private);
+        assert_eq!(count.get(), 4);
         let scope = "all_chat_administrators";
         let latest = scopes.borrow()[scope].clone();
         let mut previous = latest.clone();
@@ -274,12 +290,12 @@ mod tests {
         scopes.borrow_mut().insert(scope.into(), previous.clone());
         initialize(&api).await?;
         assert_eq!(scopes.borrow()[scope], latest);
-        assert_eq!(count.get(), 4);
+        assert_eq!(count.get(), 5);
         previous[0]["description"] = json!("Мой вариант");
         scopes.borrow_mut().insert(scope.into(), previous.clone());
         initialize(&api).await?;
         assert_eq!(scopes.borrow()[scope], previous);
-        assert_eq!(count.get(), 4);
+        assert_eq!(count.get(), 5);
         scopes.borrow_mut().insert(scope.into(), latest);
         for (scope, menu) in scopes.borrow().iter() {
             let list = menu.as_array().unwrap();

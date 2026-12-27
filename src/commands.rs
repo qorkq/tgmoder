@@ -26,6 +26,9 @@ pub fn canonical(name: &str) -> &str {
         "роли" => "listroles",
         "настройки" | "параметры" | "config" => "settings",
         "обновить" => "reload",
+        "статус" | "диагностика" => "status",
+        "группы" => "groups",
+        "владелец" | "groupspro" => "ownedgroups",
         "рассылка" => "multisend",
         "чс" | "bl" => "blacklist",
         "копия" | "бэкап" => "backup",
@@ -308,6 +311,7 @@ pub fn allowed(input: &Value) -> Value {
         "cofounder" | "uncofounder" | "admin" | "unadmin" => role == "owner",
         "whosettings" | "backup" => matches!(role, "owner" | "cofounder"),
         "restore" | "multisend" | "blacklist" => admin,
+        "status" | "umh" | "pro" | "unpro" | "groups" | "ownedgroups" => admin,
         "lang" | "unlink" => admin,
         _ if role_shortcut(name).is_some() => admin,
         "role" | "unrole" | "listroles" | "settings" | "pvtconfig" | "delwarn" | "delban"
@@ -325,6 +329,30 @@ mod tests {
     use super::*;
     fn cmd(text: &str) -> Value {
         parse(&json!({"text": text, "username": "OurBot"}))
+    }
+
+    #[test]
+    fn management_shortcuts_preserve_admin_access() {
+        for (command, expected) in [
+            ("диагностика", "status"),
+            ("статус", "status"),
+            ("группы", "groups"),
+            ("groupspro", "ownedgroups"),
+            ("umh", "umh"),
+            ("pro", "pro"),
+            ("unpro", "unpro"),
+        ] {
+            let name = &cmd(&format!("/{command}@OurBot"))["name"];
+            assert_eq!(name, expected);
+            for (role, granted) in [
+                ("admin", true),
+                ("owner", true),
+                ("moderator", false),
+                ("user", false),
+            ] {
+                assert_eq!(allowed(&json!({"name": name, "role": role})), granted);
+            }
+        }
     }
 
     #[test]

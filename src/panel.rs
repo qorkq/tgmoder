@@ -282,7 +282,7 @@ impl App {
         self.panel_access(group, user).await.map(|(chat, _)| chat)
     }
 
-    async fn panel_access(&self, group: i64, user: i64) -> Result<(Value, Value)> {
+    pub(crate) async fn panel_access(&self, group: i64, user: i64) -> Result<(Value, Value)> {
         ensure!(
             group < 0 && user > 0,
             "Настройки доступны только администраторам этой группы."
@@ -347,7 +347,18 @@ impl App {
         let name = text(&command["name"]);
         if matches!(
             name,
-            "cancel" | "start" | "settings" | "help" | "support" | "lang"
+            "cancel"
+                | "start"
+                | "settings"
+                | "help"
+                | "support"
+                | "lang"
+                | "status"
+                | "groups"
+                | "ownedgroups"
+                | "umh"
+                | "pro"
+                | "unpro"
         ) {
             self.store.remove(&key)?;
             if field == "timezone" && id == uid && id > 0 {
@@ -574,7 +585,7 @@ impl App {
             return self.resolve_report(q, now).await;
         }
         if let Some(page) = data.strip_prefix("h:") {
-            if page.starts_with("groups.") || page == "pick_group" {
+            if page.starts_with("groups.") || page.starts_with("owned.") || page == "pick_group" {
                 ensure!(
                     id == uid && m["chat"]["type"] == "private",
                     "Откройте /settings в личном чате."
@@ -583,8 +594,13 @@ impl App {
                 if page == "pick_group" {
                     self.pick_group(uid, now).await?;
                 } else {
-                    let n = page.trim_start_matches("groups.").parse::<i64>()?;
-                    self.edit(m, self.my_groups(uid, n, now).await?).await?;
+                    let (kind, number) = page.split_once('.').unwrap();
+                    self.edit(
+                        m,
+                        self.group_directory(uid, number.parse()?, now, kind == "owned")
+                            .await?,
+                    )
+                    .await?;
                 }
                 return Ok(String::new());
             }
@@ -756,6 +772,12 @@ impl App {
                     choose(group, &self.bot)
                 } else if let Some(page) = crate::group_modes::render(group, &config, key, now) {
                     page
+                } else if key == "diagnostics" {
+                    ensure!(
+                        id == uid && m["chat"]["type"] == "private",
+                        "Откройте /status в личном чате."
+                    );
+                    self.group_status(&chat, &config, uid, now).await?
                 } else if key == "guard_diagnostics" {
                     self.guard_health(group, &config, now).await?
                 } else if let Some(period) = key.strip_prefix("guard_stats.") {

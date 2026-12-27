@@ -548,7 +548,13 @@ impl App {
                 "cancel" => {
                     json!({"text":if en {"There is no pending input."} else {"Сейчас я не жду ввода."},"reply_markup":{"remove_keyboard":true}})
                 }
-                "settings" | "pvtconfig" => self.my_groups(uid, 0, now).await?,
+                "settings" | "pvtconfig" | "groups" | "status" => {
+                    self.my_groups(uid, 0, now).await?
+                }
+                "ownedgroups" => self.group_directory(uid, 0, now, true).await?,
+                "umh" | "pro" | "unpro" => {
+                    crate::group_status::free_access(self.my_groups(uid, 0, now).await?, en)
+                }
                 _ => settings::home(&self.bot, en),
             };
             self.api.send(id, payload).await?;
@@ -642,6 +648,12 @@ impl App {
                 self.open_group_lists(id, uid, now).await?;
                 ctx.sent_privately().await?;
             }
+            true
+        } else if matches!(
+            name,
+            "groups" | "ownedgroups" | "status" | "umh" | "pro" | "unpro"
+        ) {
+            self.send_group_status(&ctx, name).await?;
             true
         } else if name == "reload" {
             self.reload_group(&ctx).await?;

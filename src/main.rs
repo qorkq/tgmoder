@@ -18,6 +18,7 @@ mod entry_limits;
 mod entry_policy;
 mod games;
 mod group_modes;
+mod group_status;
 mod groups;
 mod guard_status;
 mod image_challenge;
