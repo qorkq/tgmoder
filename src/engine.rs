@@ -420,7 +420,12 @@ fn blocked_attachment(msg: &Value, config: &Value) -> bool {
     })
 }
 
-fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
+fn message_checks(
+    input: &Value,
+    msg: &Value,
+    forwarded: bool,
+    mut hit: impl FnMut(&'static str, &'static str),
+) {
     let config = &input["config"];
     let raw = msg["text"]
         .as_str()
@@ -493,7 +498,7 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
     {
         hit("night", "Действует ночной режим");
     }
-    if !msg["forward_origin"].is_null() || !msg["forward_date"].is_null() {
+    if forwarded {
         hit("forward", "Пересланное сообщение");
     }
     if !raw.is_empty() && (active("length") || config["lengthDelete"] == true) {
@@ -781,7 +786,14 @@ impl<'a> Decision<'a> {
 pub fn evaluate(input: &Value) -> Value {
     let config = &input["config"];
     let mut best = Decision::default();
+    let source = crate::settings::forwarding::origin(&input["message"]);
     let mut hit = |rule: &'static str, reason: &'static str| {
+        if rule == "forward" {
+            let (action, delete) =
+                crate::settings::forwarding::policy(config, source.unwrap_or_default());
+            best.add(rule, action, reason, delete);
+            return;
+        }
         if matches!(rule, "length" | "words" | "words2" | "channel") {
             let (action, delete) = filter_action(config, rule);
             best.add(rule, action, reason, delete);
@@ -811,7 +823,7 @@ pub fn evaluate(input: &Value) -> Value {
     }
     if !join {
         let visible = crate::article::projected(msg);
-        message_checks(input, &visible, &mut hit);
+        message_checks(input, &visible, source.is_some(), &mut hit);
         best.content(&visible, config);
         for attachment in items(&visible["article_media"]) {
             best.content(attachment, config);
@@ -828,7 +840,12 @@ pub fn evaluate(input: &Value) -> Value {
         return Value::Null;
     }
     let mut hit = json!({"rule":rule,"action":action,"reason":reason,"delete":delete});
-    crate::settings::penalties::apply(config, &mut hit, best.kind);
+    let kind = if rule == "forward" {
+        source.unwrap_or_default()
+    } else {
+        best.kind
+    };
+    crate::settings::penalties::apply(config, &mut hit, kind);
     hit
 }
 

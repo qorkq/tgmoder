@@ -4,6 +4,8 @@
 mod content_panels;
 #[path = "extra_panels.rs"]
 mod extra_panels;
+#[path = "forwarding.rs"]
+pub(crate) mod forwarding;
 #[path = "penalties.rs"]
 pub(crate) mod penalties;
 #[path = "report_panels.rs"]
@@ -1304,7 +1306,8 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     }
     const BAD: &str = "Параметр недоступен. Откройте /settings заново.";
     if value.is_none()
-        && let Some(data) = content_panels::change(config, key)
+        && let Some(data) =
+            forwarding::change(config, key).or_else(|| content_panels::change(config, key))
     {
         return Ok(data);
     }
@@ -1408,7 +1411,15 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         }
         result.insert("floodDelete".into(), Value::Bool(delete));
     }
-    Ok((Value::Object(result), f.page.into()))
+    Ok((
+        Value::Object(result),
+        if id == "forward" {
+            "action_forward"
+        } else {
+            f.page
+        }
+        .into(),
+    ))
 }
 
 fn description(page: &str, l: Lang) -> &'static str {
@@ -1710,7 +1721,11 @@ impl Menu<'_> {
                     .iter()
                     .find(|o| current == o.0)
                     .unwrap_or(&options[0]);
-                let state = l.pick(ru, en);
+                let state = if f.key == "forward" && forwarding::has_overrides(self.config) {
+                    l.pick("По источнику", "By source")
+                } else {
+                    l.pick(ru, en)
+                };
                 if nested {
                     rows.push(vec![
                         self.go(&format!("{label} · {state}"), &format!("action_{}", f.key)),
@@ -1747,6 +1762,9 @@ impl Menu<'_> {
 
     fn render(&self, page: &str) -> Value {
         let l = self.lang;
+        if let Some(view) = self.forwarding(page) {
+            return view;
+        }
         for show in [
             report_panels::render,
             content_panels::render,

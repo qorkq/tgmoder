@@ -4278,3 +4278,29 @@ async fn articles_can_be_used_as_personal_replies_and_recurring_announcements() 
     assert_eq!(sent[0]["rich_message"]["blocks"][1]["text"], "👋 Test");
     Ok(())
 }
+
+#[tokio::test]
+async fn forwarding_rules_respect_private_editor_access_and_spam_exemptions() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "t:-1001:forward:channel.delete").await?;
+    f.click(42, 42, "t:-1001:forward:channel.ban").await?;
+    assert_eq!(
+        f.app.store.config(-1001)?["forwardRules"]["channel"]["action"],
+        "delete"
+    );
+    f.message(-1001, 10, 1, "/free 42").await?;
+    let check = callback_for(
+        f.requests("sendMessage").last().unwrap(),
+        "📋 Слова и проверки",
+    );
+    f.click(-1001, 10, &check).await?;
+    for user in [42, 43] {
+        f.app.update(&json!({"message":{"chat":chat_info(-1001),"from":{"id":user},"date":100,
+            "forward_origin":{"type":"channel","chat":{"id":-1002}},"message_id":user,"text":"новости"}}),100).await?;
+    }
+    let removed = f.requests("deleteMessage");
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0]["message_id"], 43);
+    assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}

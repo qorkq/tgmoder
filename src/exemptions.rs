@@ -76,6 +76,7 @@ impl Context<'_> {
         }
         if exempt(&state, "spam") {
             policy["channelDelete"] = json!(false);
+            policy["forwardRules"] = Value::Null;
         }
         if exempt(&state, "checks") {
             for rule in [

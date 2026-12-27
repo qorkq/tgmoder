@@ -79,6 +79,7 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "formatting"
                 | "mediaRules"
                 | "alphabetRules"
+                | "forwardRules"
                 | "blockedMedia"
                 | "penalties"
                 | "captchaMode"
