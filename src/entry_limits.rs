@@ -187,6 +187,15 @@ pub(crate) fn decorate(rows: &mut Vec<Value>, group: i64, cfg: &Value) {
     let lang = |ru, eng| if en { eng } else { ru };
     rows.retain(|row| row[0]["callback_data"] != format!("e:{group}:massLimit"));
     for row in rows {
+        if row[0]["callback_data"] == format!("t:{group}:blockBots") {
+            let status = if cfg["blockBots"] == true {
+                "✅"
+            } else {
+                "❌"
+            };
+            let title = lang("Добавление ботов", "Adding bots");
+            *row = json!([{"text":format!("🤖 {title} · {status}"),"callback_data":format!("s:{group}:botGate")}]);
+        }
         if row[0]["callback_data"] == format!("t:{group}:lockMass") {
             let status = match mass_action(cfg) {
                 "kick" => "👞",

@@ -20,6 +20,8 @@ fn change(
             fields.remove("joinBlock");
         }
         Ok((next, page))
+    } else if crate::bot_additions::handles(key) {
+        crate::bot_additions::change(config, key, value)
     } else if crate::entry_limits::handles(key) {
         crate::entry_limits::change(config, key, value)
     } else if crate::entry_policy::handles(key) {
@@ -138,6 +140,7 @@ use tgmoderator::{commands, settings};
 pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
     let view = crate::named_roles::render(id, config, page)
+        .or_else(|| crate::bot_additions::render(id, config, page))
         .or_else(|| crate::entry_limits::render(id, config, page))
         .or_else(|| crate::entry_policy::render(id, config, page))
         .or_else(|| crate::subscriptions::render(id, config, page))
@@ -774,6 +777,12 @@ impl App {
                     self.entry_rights(&chat, &live, crate::entry_limits::mass_action(&next))
                         .await?;
                 }
+                if (key == "botGate.on" || key == "blockBots" || key.starts_with("botPenalty."))
+                    && next["blockBots"] == true
+                {
+                    self.entry_rights(&chat, &live, text(&next["botPenalty"]))
+                        .await?;
+                }
                 if key == "checkInvite.gate" {
                     self.check_invite_rights(&chat).await?;
                 }
@@ -843,7 +852,7 @@ impl App {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
                     "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(if op=="a" {"Пришлите слова и фразы через запятую или с новой строки.\n\nрек(*)ма — пропустить часть слова без пробелов\nприз && перевод — найти все слова в любом порядке\n\"добрый день\" — проверить всё сообщение целиком\n\nДля отмены — /cancel."} else {"Пришлите через запятую записи, которые нужно удалить. Сохраните кавычки, (*) и && как в списке. Для отмены — /cancel."}.to_string()),
-                    "e"=>crate::entry_limits::prompt(key,&config).or_else(||crate::entry_policy::prompt(key)).or_else(||crate::named_roles::prompt(key)).or_else(||crate::subscriptions::prompt(key)).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
+                    "e"=>crate::bot_additions::prompt(key,&config).or_else(||crate::entry_limits::prompt(key,&config)).or_else(||crate::entry_policy::prompt(key)).or_else(||crate::named_roles::prompt(key)).or_else(||crate::subscriptions::prompt(key)).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
                     _=>None,
                 };
                 let Some(prompt) = prompt else {

@@ -134,6 +134,9 @@ pub(crate) fn quiet(cfg: &Value, now: i64) -> bool {
 
 pub(crate) fn admission_policy(mut config: Value, now: i64) -> Value {
     if Mode::Protection.active(&config, now) {
+        if config["blockBots"] != true {
+            config["botPenalty"] = json!("off");
+        }
         config["blockBots"] = json!(true);
         if config["lockMass"] != true {
             config["massAction"] = json!("kick");

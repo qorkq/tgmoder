@@ -96,6 +96,9 @@ impl App {
                     base.insert("nightNotices".into(), json!(false));
                 }
             }
+            if !other.is_empty() && !other.contains_key("blockBots") {
+                base.insert("blockBots".to_owned(), json!(false));
+            }
             // Previous versions always counted arrivals within a minute.
             if !other.contains_key("massWindow")
                 && (other.contains_key("massLimit")

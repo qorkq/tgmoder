@@ -764,7 +764,7 @@ const FIELDS: &[Field] = &[
         "blockBots",
         "Запретить добавление ботов",
         "Block adding bots",
-        Toggle(false),
+        Toggle(true),
     ),
     field(
         "block",
@@ -2494,8 +2494,10 @@ mod tests {
         for key in ["guardCaptcha", "guardRules", "guardWelcome", "botGuard"] {
             cfg = change(&cfg, key, None).unwrap().0;
             assert_eq!(cfg[key], true);
-            assert_eq!(cfg["blockBots"], false);
+            assert_eq!(cfg["blockBots"], true);
         }
+        cfg = change(&cfg, "blockBots", None).unwrap().0;
+        assert_eq!(cfg["blockBots"], false);
         for key in [
             "lockJoin",
             "lockLeave",

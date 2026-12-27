@@ -115,6 +115,10 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "quickClean"
                 | "massAction"
                 | "massDuration"
+                | "botPenalty"
+                | "botWarnTime"
+                | "botMuteTime"
+                | "botBanTime"
                 | "guardPenalty"
         )
 }
@@ -403,6 +407,11 @@ impl App {
                     "massDuration",
                     "massLimit",
                     "massWindow",
+                    "blockBots",
+                    "botPenalty",
+                    "botWarnTime",
+                    "botMuteTime",
+                    "botBanTime",
                     "captcha",
                     "captchaMode",
                     "botGuard",

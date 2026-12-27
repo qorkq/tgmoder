@@ -9,6 +9,7 @@ mod authority;
 mod backup;
 mod blacklists;
 mod blocked_media;
+mod bot_additions;
 mod challenges;
 mod channel_roles;
 mod cleanup;

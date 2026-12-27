@@ -174,3 +174,151 @@ async fn mass_mute_is_cancelled_when_rule_is_disabled_while_captcha_is_pending()
     assert!(f.app.store.get("sanction:-1001:42", 0)?.is_null());
     Ok(())
 }
+
+fn bot_service(from: i64, bot: i64, at: i64) -> Value {
+    json!({"message":{"chat":chat_info(G),"from":{"id":from,"is_bot":false},"message_id":50,
+        "new_chat_members":[{"id":bot,"is_bot":true,"first_name":"Помощник"}],"date":at}})
+}
+
+#[tokio::test]
+async fn bot_protection_excludes_unapproved_bots_but_spares_admins_and_legacy_groups() -> Result<()>
+{
+    let f = Fixture::new()?;
+    assert_eq!(f.app.config(G)?["blockBots"], true);
+    f.app.store.save(-1002, &json!({"welcomeOn":true}), 90)?;
+    assert_eq!(f.app.config(-1002)?["blockBots"], false);
+    f.app
+        .update(&member_arrival(G, 81, 10, 95, "bot"), 95)
+        .await?;
+    f.app
+        .update(&member_arrival(G, 82, 42, 96, "bot"), 96)
+        .await?;
+    f.app
+        .update(&member_arrival(-1002, 83, 42, 97, "bot"), 97)
+        .await?;
+    assert_eq!(
+        f.requests("unbanChatMember"),
+        [json!({"chat_id":G,"user_id":82,"only_if_banned":false})]
+    );
+    assert!(f.requests("sendMessage").is_empty());
+    assert_eq!(f.app.store.warning_snapshot(G, None)?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_matching_membership_event_can_warn_the_verified_bot_inviter_once() -> Result<()> {
+    for first in [true, false] {
+        let f = Fixture::new()?;
+        f.app.store.save(
+            G,
+            &json!({"blockBots":true,"botPenalty":"warn","botWarnTime":7200}),
+            90,
+        )?;
+        let service = bot_service(42, 81, 96);
+        let full = member_arrival(G, 81, 42, 96, "bot");
+        if first {
+            f.app.update(&service, 96).await?;
+            assert_eq!(f.app.store.warning_snapshot(G, None)?, 0);
+        }
+        f.app.update(&full, 96).await?;
+        f.app.update(&service, 97).await?;
+        f.app.update(&full, 99).await?;
+        assert_eq!(f.requests("unbanChatMember").len(), 1);
+        assert_eq!(f.requests("unbanChatMember")[0]["user_id"], 81);
+        let warns = f.app.store.warning_list(G, 42)?;
+        assert_eq!(warns.len(), 1);
+        assert_eq!(warns[0]["expires"], 7296);
+        assert_eq!(warns[0]["moderator"], 42);
+        assert_eq!(f.app.store.warning_snapshot(G, Some(81))?, 0);
+        let notices = f.events_in("sendMessage", G);
+        assert_eq!(notices.len(), 1);
+        assert!(text(&notices[0]["text"]).contains("Добавление бота без разрешения"));
+        assert!(text(&notices[0]["text"]).contains("id=42"));
+        assert_eq!(f.app.store.member(G, 42)?["invited"], 0);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn staff_exemptions_failed_proofs_and_protection_mode_do_not_punish_the_inviter() -> Result<()>
+{
+    let f = Fixture::new()?;
+    f.app
+        .store
+        .save(G, &json!({"blockBots":true,"botPenalty":"ban"}), 90)?;
+    f.app.update(&bot_service(42, 81, 91), 91).await?;
+    f.app
+        .update(&member_arrival(G, 81, 43, 91, "bot"), 92)
+        .await?;
+    f.app.update(&bot_service(42, 82, 93), 93).await?;
+    let mut link = member_arrival(G, 82, 42, 93, "bot");
+    link["chat_member"]["invite_link"] = json!({"invite_link":"https://t.me/+example"});
+    f.app.update(&link, 93).await?;
+    for (who, role) in [(45, "free"), (46, "moderator")] {
+        f.app.store.observe(G, &json!({"id":who}), 94, "seen")?;
+        f.app.store.set_role(G, who, role)?;
+        f.app
+            .update(&member_arrival(G, who + 100, who, 95, "bot"), 95)
+            .await?;
+    }
+    f.app.store.save(
+        G,
+        &json!({"blockBots":false,"botPenalty":"ban","protectionUntil":300}),
+        96,
+    )?;
+    f.app
+        .update(&member_arrival(G, 90, 42, 97, "bot"), 97)
+        .await?;
+    assert_eq!(f.requests("unbanChatMember").len(), 5);
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert_eq!(f.app.store.warning_snapshot(G, None)?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn action_for_adding_bots_has_independent_durations_and_verified_rights() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let rights = f.bot_admin();
+    f.track_target(42);
+    f.click(10, 10, "s:-1001:block").await?;
+    let menu = f.requests("editMessageText").pop().unwrap();
+    f.click(10, 10, &callback_for(&menu, "🤖 Добавление ботов · ✅"))
+        .await?;
+    let page = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(
+        callback_for(&page, "Без наказания"),
+        "t:-1001:botPenalty.off"
+    );
+    rights.borrow_mut()["can_restrict_members"] = json!(false);
+    f.click(10, 10, &callback_for(&page, "🚫 Бан")).await?;
+    assert!(f.app.config(G)?["botPenalty"].is_null());
+    rights.borrow_mut()["can_restrict_members"] = json!(true);
+    for (id, op, field, t) in [
+        (1, "ban", "botBanTime", "7д"),
+        (2, "warn", "botWarnTime", "2ч"),
+        (3, "mute", "botMuteTime", "10м"),
+    ] {
+        f.click(10, 10, &format!("t:-1001:botPenalty.{op}")).await?;
+        f.click(10, 10, &format!("e:-1001:{field}")).await?;
+        f.message(10, 10, id, t).await?;
+    }
+    let cfg = f.app.config(G)?;
+    assert_eq!(cfg["botBanTime"], 604800);
+    assert_eq!(cfg["botWarnTime"], 7200);
+    assert_eq!(cfg["botMuteTime"], 600);
+    let at = Utc::now().timestamp();
+    f.app
+        .update(&member_arrival(G, 81, 42, 110, "bot"), 110)
+        .await?;
+    let mute = f.requests("restrictChatMember").pop().unwrap();
+    assert_eq!(mute["user_id"], 42);
+    assert!(num(&mute["until_date"]) >= at + 600);
+    assert!(f.requests("banChatMember").is_empty());
+    f.click(10, 10, "t:-1001:botGate.off").await?;
+    f.app
+        .update(&member_arrival(G, 82, 42, 111, "bot"), 111)
+        .await?;
+    assert_eq!(f.requests("unbanChatMember").len(), 1);
+    Ok(())
+}

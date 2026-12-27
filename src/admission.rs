@@ -369,6 +369,7 @@ impl Context<'_> {
                 self.store
                     .confirm_invitation(chat, uid, self.event_time(), direct, self.now)?;
                 self.invite_gate_event(direct).await?;
+                self.confirm_bot_inviter(direct).await?;
                 self.complete_join_log().await;
             }
             return Ok(());
@@ -408,12 +409,7 @@ impl Context<'_> {
                 "Вступление закрыто",
             ))
         } else if bot && cfg["blockBots"] == true {
-            let by_admin = inviter_id > 0
-                && matches!(
-                    self.admission_member(inviter_id).await?["status"].as_str(),
-                    Some("creator" | "administrator")
-                );
-            (!by_admin).then_some(("kick", 0, "Добавлять ботов могут только администраторы"))
+            return self.remove_added_bot(inviter, direct).await;
         } else {
             self.mass_sanction()?
         };
@@ -480,6 +476,7 @@ impl Context<'_> {
         self.clear_join_log();
         self.store.remove(&self.admission_key("invite-gate"))?;
         self.store.remove(&self.admission_key("mass-mute"))?;
+        self.store.remove(&self.admission_key("bot-added"))?;
         self.store
             .remove(&format!("reminder:{}:{uid}:entryInvites", self.group()))?;
         self.event(

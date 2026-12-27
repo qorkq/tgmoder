@@ -478,6 +478,17 @@ impl Store {
                 [format!("mass-mute:{chat}:*")],
             )?;
         }
+        if config["blockBots"] != true
+            || !matches!(
+                config["botPenalty"].as_str(),
+                Some("warn" | "mute" | "kick" | "ban")
+            )
+        {
+            tx.execute(
+                "DELETE FROM state WHERE key GLOB ?1",
+                [format!("bot-added:{chat}:*")],
+            )?;
+        }
         if config["quickClean"] != true {
             for prefix in ["quick-posts", "quick-left"] {
                 tx.execute(

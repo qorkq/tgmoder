@@ -480,6 +480,9 @@ impl App {
                         "Блокировки → Быстрый выход"
                     }
                     "massAction" | "massWindow" | "massDuration" => "Блокировки → Массовый вход",
+                    "botGate" | "botPenalty" | "botWarnTime" | "botMuteTime" | "botBanTime" => {
+                        "Блокировки → Добавление ботов"
+                    }
                     "period" => "Настройки наказания",
                     _ if key.starts_with("captcha") => "Капча",
                     _ if key.starts_with("guard") => "Бот-страж",
