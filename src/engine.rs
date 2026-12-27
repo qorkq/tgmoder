@@ -2,7 +2,7 @@
 //! side effects. One update produces at most one sanction, even for many matches.
 use serde_json::{Value, json};
 
-fn items(value: &Value) -> &[Value] {
+pub(crate) fn items(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
@@ -37,214 +37,6 @@ fn script(c: char) -> &'static str {
         0x900..=0x97f | 0xa8e0..=0xa8ff => "devanagari",
         0x980..=0x9ff => "bengali",
         _ => "",
-    }
-}
-
-fn same_or_subdomain(host: &str, domain: &str) -> bool {
-    !domain.is_empty()
-        && (host == domain || host.strip_suffix(domain).is_some_and(|p| p.ends_with('.')))
-}
-
-struct Link<'a> {
-    host: String,
-    path: &'a str,
-    telegram: bool,
-}
-
-impl<'a> Link<'a> {
-    fn parse(raw: &'a str, entity: bool) -> Option<Self> {
-        let raw = raw
-            .trim()
-            .trim_end_matches(['.', '!', '?', ':', ')', ']', '}', '»']);
-        let (scheme, address) = raw
-            .split_once("://")
-            .filter(|(scheme, _)| scheme.chars().all(|c| c.is_ascii_alphabetic()))
-            .unwrap_or(("", raw));
-        if scheme.eq_ignore_ascii_case("tg") {
-            if let Some(domain) = address.strip_prefix("resolve?domain=") {
-                return Some(Self {
-                    host: "t.me".into(),
-                    path: domain.split('&').next()?,
-                    telegram: true,
-                });
-            }
-            return Some(Self {
-                host: "tg:".into(),
-                path: address,
-                telegram: true,
-            });
-        }
-        let end = address.find(['/', '?', '#', '\\']).unwrap_or(address.len());
-        let authority = &address[..end];
-        let path = address[end..].trim_start_matches('/').trim_end_matches('/');
-        if !entity && scheme.is_empty() && authority.contains('@') {
-            return None; // plain email
-        }
-        let host_port = authority.rsplit('@').next()?;
-        let host = match host_port.rsplit_once(':') {
-            Some((h, p)) if p.parse::<u16>().is_ok() => h,
-            _ => host_port,
-        };
-        let host = host.trim_end_matches('.').to_lowercase();
-        if !entity && scheme.is_empty() {
-            let (before, suffix) = host.rsplit_once('.')?;
-            if before.is_empty()
-                || suffix.chars().count() < 2
-                || !suffix.chars().all(char::is_alphabetic)
-                || !before
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '.'))
-            {
-                return None;
-            }
-        }
-        let telegram = ["t.me", "telegram.me", "telegram.dog"]
-            .iter()
-            .any(|d| same_or_subdomain(&host, d));
-        Some(Self {
-            host,
-            path,
-            telegram,
-        })
-    }
-
-    fn allowed(&self, exceptions: &[Value]) -> bool {
-        exceptions.iter().filter_map(Value::as_str).any(|s| {
-            let Some(other) = Link::parse(s, true) else {
-                return false;
-            };
-            if other.path.is_empty() {
-                return same_or_subdomain(&self.host, &other.host);
-            }
-            // A path exception belongs to that host only. In particular,
-            // channel.t.me/name and t.me/name can open different channels.
-            if self.host != other.host
-                || self.path.split('/').any(|p| {
-                    matches!(
-                        p.to_ascii_lowercase().as_str(),
-                        ".." | "%2e%2e" | ".%2e" | "%2e."
-                    )
-                })
-            {
-                return false;
-            }
-            if self.telegram
-                && other
-                    .path
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            {
-                return self
-                    .path
-                    .split(['/', '?', '#'])
-                    .next()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(other.path));
-            }
-            self.path == other.path
-                || self
-                    .path
-                    .strip_prefix(other.path)
-                    .is_some_and(|p| p.starts_with(['/', '?', '#']))
-        })
-    }
-}
-
-#[derive(Default)]
-struct TextFlags {
-    telegram: bool,
-    external: bool,
-    mentions: u64,
-    foreign_bot: bool,
-}
-
-impl TextFlags {
-    fn link(&mut self, s: &str, entity: bool, exceptions: &[Value]) {
-        let Some(url) = Link::parse(s, entity) else {
-            return;
-        };
-        if url.allowed(exceptions) {
-            return;
-        }
-        if url.telegram {
-            self.telegram = true;
-        } else {
-            self.external = true;
-        }
-    }
-
-    fn command(&mut self, token: &str, username: &str) {
-        if let Some((cmd, other)) = token
-            .strip_prefix(['/', '.', '!'])
-            .and_then(|v| v.split_once('@'))
-        {
-            let name = other
-                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-                .next()
-                .unwrap_or("");
-            if !cmd.is_empty()
-                && cmd.chars().all(|c| c == '_' || c.is_alphanumeric())
-                && !name.is_empty()
-                && !name.eq_ignore_ascii_case(username)
-            {
-                self.foreign_bot = true;
-            }
-        }
-    }
-
-    fn inspect(
-        raw: &str,
-        clean: &str,
-        entities: &Value,
-        username: &str,
-        exceptions: &[Value],
-    ) -> Self {
-        let mut flags = Self::default();
-        let mut mentions = 0;
-        let mut named = 0;
-        // Telegram counts entity offsets and lengths in UTF-16, not UTF-8 bytes.
-        let mut units = None;
-        for entity in items(entities) {
-            match entity["type"].as_str().unwrap_or("") {
-                "text_mention" => named += 1,
-                "mention" => mentions += 1,
-                "text_link" => {
-                    if let Some(url) = entity["url"].as_str() {
-                        flags.link(url, true, exceptions);
-                    }
-                }
-                ty @ ("url" | "bot_command") => {
-                    let content =
-                        units.get_or_insert_with(|| raw.encode_utf16().collect::<Vec<_>>());
-                    let extract = || {
-                        let pos = usize::try_from(entity["offset"].as_u64()?).ok()?;
-                        let len = usize::try_from(entity["length"].as_u64()?).ok()?;
-                        String::from_utf16(content.get(pos..pos.checked_add(len)?)?).ok()
-                    };
-                    if let Some(text) = extract() {
-                        if ty == "url" {
-                            flags.link(&text, true, exceptions);
-                        } else {
-                            flags.command(&text, username);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut plain = 0;
-        for token in clean.split(|c: char| c.is_whitespace() || "()[]{}<>\"'«»,;".contains(c)) {
-            if token.starts_with(['/', '.', '!']) && token.contains('@') {
-                flags.command(token, username);
-            } else if let Some(after) = token.strip_prefix('@') {
-                if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
-                    plain += 1;
-                }
-            } else if token.contains('.') || token.contains("://") {
-                flags.link(token, false, exceptions);
-            }
-        }
-        flags.mentions = (named + mentions).max(plain);
-        flags
     }
 }
 
@@ -358,6 +150,9 @@ pub(crate) fn filter_action<'a>(cfg: &'a Value, rule: &str) -> (&'a str, bool) {
         "words2" => cfg["words2Delete"] != false,
         "length" => cfg["lengthDelete"] == true,
         "channel" => cfg["channelDelete"] == true,
+        "links" | "telegram" => cfg[format!("{rule}Delete")]
+            .as_bool()
+            .unwrap_or(action != "off" && cfg["keepMessages"] != true),
         _ => false,
     };
     (action, delete)
@@ -511,12 +306,10 @@ fn message_checks(
     if ["links", "telegram", "mentions", "block"]
         .iter()
         .any(|r| active(r))
+        || config["linksDelete"] == true
+        || config["telegramDelete"] == true
     {
-        let bot = input["username"]
-            .as_str()
-            .unwrap_or("")
-            .trim_start_matches('@');
-        let flags = TextFlags::inspect(raw, &clean, entities, bot, items(&config["allowedLinks"]));
+        let flags = crate::link_policy::scan(input, msg);
         if flags.telegram {
             hit("telegram", "Ссылка Telegram");
         }
@@ -779,7 +572,10 @@ pub fn evaluate(input: &Value) -> Value {
             best.add(rule, action, reason, delete);
             return;
         }
-        if matches!(rule, "length" | "words" | "words2" | "channel") {
+        if matches!(
+            rule,
+            "length" | "words" | "words2" | "channel" | "links" | "telegram"
+        ) {
             let (action, delete) = filter_action(config, rule);
             best.add(rule, action, reason, delete);
             return;

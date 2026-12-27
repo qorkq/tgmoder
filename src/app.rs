@@ -96,6 +96,20 @@ impl App {
                     base.insert("nightNotices".into(), json!(false));
                 }
             }
+            for rule in ["links", "telegram"] {
+                let delete = format!("{rule}Delete");
+                if saved[rule].as_str().is_some_and(|s| s != "off") {
+                    if !other.contains_key(&delete) {
+                        base.insert(
+                            delete,
+                            json!(saved[rule] == "delete" || saved["keepMessages"] != true),
+                        );
+                    }
+                    if rule == "telegram" && !other.contains_key("telegramBots") {
+                        base.insert("telegramBots".into(), json!(true));
+                    }
+                }
+            }
             // Retain the broader scope of an already enabled quote filter.
             if saved["quote"]
                 .as_str()
@@ -225,6 +239,9 @@ impl Context<'_> {
         };
         let mut input = json!({"message":data,"config":self.config,"username":self.bot["username"],
             "now":self.now,"floodCount":count,"duplicate":duplicate,"edited":edited,"join":join,"isDiscussion":discussion});
+        if !join {
+            self.link_context(&mut input).await?;
+        }
         if data["sender_chat"].is_null() && (!join || self.config["checkJoin"] != false) {
             let enabled = |name: &str| !matches!(text(&self.config[name]), "" | "off");
             let required = |name: &str| check == Check::Request && self.config[name] != "delete";

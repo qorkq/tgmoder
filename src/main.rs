@@ -22,6 +22,7 @@ mod image_challenge;
 mod instant_worker;
 mod invites;
 mod join_deadline;
+mod link_lookup;
 mod local_models;
 mod media_scan;
 mod member_cards;

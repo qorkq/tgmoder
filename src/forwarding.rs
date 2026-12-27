@@ -64,6 +64,14 @@ pub fn channel_source(message: &Value) -> Option<&Value> {
 }
 
 pub(crate) fn trusted(cfg: &Value, message: &Value) -> bool {
+    if cfg["sharedTelegram"] == true
+        && let Some(origin) = channel_source(message)
+        && crate::link_policy::SHARED
+            .iter()
+            .any(|&(id, _)| origin["id"] == id)
+    {
+        return true;
+    }
     let Some(channels) = cfg["trustedForwards"].as_object() else {
         return false;
     };

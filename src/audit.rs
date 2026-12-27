@@ -466,6 +466,7 @@ impl App {
             let key = field.split(['.', ':']).next().unwrap_or_default();
             let field = tgmoderator::settings::field_label(key).unwrap_or_else(|| {
                 match key {
+                    _ if key.starts_with("allow_") => "Антиспам → Исключения",
                     "trustedForwards" => "Антиспам → Разрешённые каналы",
                     "nightPair" | "nightDay" | "nightSet" => "Ночной режим → Расписание",
                     "resp" => "Команды и автоответы",

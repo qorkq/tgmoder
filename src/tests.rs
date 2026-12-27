@@ -7508,3 +7508,159 @@ async fn forwarded_moderation_commands_cannot_use_the_senders_permissions() -> R
     assert_eq!(f.requests("banChatMember").len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn spam_checks_only_confirmed_public_handles_and_reuses_telegram_answers() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, b| {
+        let result = base(method, b)?;
+        if method == "getChat" {
+            return match text(&b["chat_id"]) {
+                "@news" => Ok(json!({"type":"channel","id":-100611,"username":"News"})),
+                "@alias" => Ok(
+                    json!({"type":"supergroup","id":-1001,"username":"Example","active_usernames":["alias"]}),
+                ),
+                "@friend" => Api::decode(method, json!({"ok":false,"error_code":400})),
+                "@private" => Ok(json!({"type":"private","id":66,"username":"private"})),
+                "@renamed" => Ok(json!({"type":"channel","id":-100700,"username":"Other"})),
+                "@telegram" => {
+                    Ok(json!({"type":"channel","id":-1001005640892_i64,"username":"Telegram"}))
+                }
+                "@botnews" => {
+                    Ok(json!({"type":"channel","id":-1009999999_i64,"username":"BotNews"}))
+                }
+                _ => Ok(result),
+            };
+        }
+        Ok(result)
+    }));
+    let config = json!({"telegram":"off","telegramDelete":true,"telegramNames":true,"sharedTelegram":true,"allowedLinks":["t.me/SafeChannel"],"flood":"off"});
+    f.app.store.save(-1001, &config, 90)?;
+    for (i, t) in [
+        "@Friend",
+        "@alias",
+        "@Private",
+        "@Renamed",
+        "@SafeChannel",
+        "@NEWS",
+        "@news",
+        "t.me/telegram/28",
+        "@Telegram",
+        "t.me/BotNews/1",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.message(-1001, 42, 10 + i as i64, t).await?;
+    }
+    let ids = f
+        .requests("deleteMessage")
+        .iter()
+        .map(|m| num(&m["message_id"]))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [15, 16, 19]);
+    let lookups = f.requests("getChat");
+    assert_eq!(
+        lookups.iter().filter(|e| e["chat_id"] == "@news").count(),
+        1
+    );
+    assert_eq!(
+        lookups
+            .iter()
+            .filter(|e| e["chat_id"] == "@telegram")
+            .count(),
+        1
+    );
+    assert!(!lookups.iter().any(|e| e["chat_id"] == "@safechannel"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn own_invitations_are_group_local_and_expired_links_are_rechecked() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, b| {
+        let mut result = base(method, b)?;
+        if method == "getChat" && b["chat_id"] == -1001 {
+            result["invite_link"] = json!("https://t.me/+PrimaryKey");
+        }
+        Ok(result)
+    }));
+    for group in [-1001, -1002] {
+        f.app
+            .store
+            .save(group, &json!({"telegram":"delete","flood":"off"}), 50)?;
+    }
+    let invite = json!({"phase":"live","url":"https://t.me/+GroupSecret"});
+    f.app.store.put("invite:-1001:49", &invite, 101)?;
+    for (i, t) in [
+        "t.me/+GroupSecret",
+        "t.me/joinchat/GroupSecret",
+        "tg://join?invite=PrimaryKey",
+        "t.me/+PrimaryKey",
+        "t.me/+primarykey",
+        "t.me/+OtherInvite",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.message(-1001, 42, i as i64 + 10, t).await?;
+    }
+    f.message(-1002, 42, 21, "t.me/+GroupSecret").await?;
+    assert_eq!(f.events_in("getChat", -1001).len(), 1);
+    assert!(
+        !f.app
+            .store
+            .get("primary-invite:-1001", 100)?
+            .to_string()
+            .contains("PrimaryKey")
+    );
+    assert_eq!(f.events_in("deleteMessage", -1002).len(), 1);
+    f.app.update(&json!({"edited_message":{"chat":chat_info(-1001),"from":{"id":42},"message_id":60,"date":100,"text":"t.me/+GroupSecret"}}),102).await?;
+    assert_eq!(
+        f.events_in("deleteMessage", -1001)
+            .iter()
+            .map(|b| num(&b["message_id"]))
+            .collect::<Vec<_>>(),
+        [14, 15, 60]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_link_editor_keeps_private_exceptions_out_of_the_group_and_rechecks_access()
+-> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(-1001,&json!({"allowedLinks":["t.me/+KeepPrivate"],"links":"warn","telegram":"mute","keepMessages":false}),90)?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["linksDelete"], true);
+    assert_eq!(cfg["telegramDelete"], true);
+    assert_eq!(cfg["telegramBots"], true);
+    f.click(-1001, 10, "s:-1001:allow_telegram").await?;
+    let list = f.events_in("sendMessage", 10).pop().unwrap();
+    assert_eq!(list["protect_content"], true);
+    assert!(text(&list["text"]).contains("KeepPrivate"));
+    assert!(f.events_in("sendMessage", -1001).is_empty());
+    let add = callback_for(&list, "＋ Добавить");
+    f.click(10, 10, &add).await?;
+    f.admin.set(false);
+    let m = json!({"chat":chat_info(10),"from":{"id":10},"text":"@Foreign","message_id":3});
+    assert!(f.app.editing(&m, 101).await.is_err());
+    assert_eq!(
+        f.app.config(-1001)?["allowedLinks"],
+        json!(["t.me/+KeepPrivate"])
+    );
+    f.admin.set(true);
+    f.message(10, 10, 4, "@Foreign").await?;
+    assert_eq!(
+        f.app.config(-1001)?["allowedLinks"],
+        json!(["t.me/+KeepPrivate", "t.me/foreign"])
+    );
+    f.click(10, 10, "t:-1001:sharedTelegram.on").await?;
+    assert_eq!(f.app.config(-1001)?["sharedTelegram"], true);
+    f.click(10, 10, "t:-1001:telegramDelete").await?;
+    assert_eq!(f.app.config(-1001)?["telegramDelete"], false);
+    assert_eq!(f.app.config(-1001)?["telegram"], "mute");
+    Ok(())
+}

@@ -7,6 +7,8 @@ mod extra_panels;
 #[path = "forwarding.rs"]
 pub(crate) mod forwarding;
 pub use forwarding::{channel_source, is_forwarded};
+#[path = "link_panels.rs"]
+mod link_panels;
 #[path = "night_panel.rs"]
 mod night_panel;
 #[path = "penalties.rs"]
@@ -460,6 +462,41 @@ const FIELDS: &[Field] = &[
         "Ссылки Telegram",
         "Telegram links",
         PENALTY,
+    ),
+    field(
+        "action_telegram",
+        "telegramBots",
+        "Ссылки на ботов",
+        "Bot links",
+        Toggle(false),
+    ),
+    field(
+        "action_telegram",
+        "telegramNames",
+        "Проверять @имена каналов и групп",
+        "Check public @names",
+        Toggle(false),
+    ),
+    field(
+        "action_telegram",
+        "telegramDelete",
+        "Удалять сообщения со ссылками Telegram",
+        "Remove Telegram links",
+        Toggle(false),
+    ),
+    field(
+        "action_links",
+        "linksDelete",
+        "Удалять сообщения со ссылками на сайты",
+        "Remove web links",
+        Toggle(false),
+    ),
+    field(
+        "shared_telegram",
+        "sharedTelegram",
+        "Общий список каналов",
+        "Shared channel list",
+        Toggle(false),
     ),
     field("spam", "forward", "Пересылки", "Forwards", PENALTY),
     field("spam", "quote", "Цитаты", "Quotes", PENALTY),
@@ -1236,7 +1273,7 @@ impl Field {
                 };
                 for token in parts {
                     let s = if matches!(self.kind, Domains) {
-                        token.to_owned()
+                        crate::link_policy::normalize_exception(token)?
                     } else {
                         token.to_lowercase()
                     };
@@ -1314,6 +1351,9 @@ fn parse_bindings(text: &str, magic: bool) -> Option<Value> {
 }
 
 pub fn prompt(key: &str, config: &Value) -> Option<String> {
+    if let Some(prompt) = link_panels::prompt(key, config) {
+        return Some(prompt);
+    }
     if key == "timezone" {
         return Some(Lang(config["lang"]=="en").pick(
             "Пришлите город, например Казань, название часового пояса (Europe/Rome) или смещение от UTC (от −12 до +14, например +5:30).\n\nВ личном чате можно выбрать точку на карте. В настройках сохраню только часовой пояс.\n\nДля отмены — /cancel.",
@@ -1369,6 +1409,11 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
             []=>Err(l.pick("Не нашёл этот часовой пояс. Попробуйте другой город или смещение, например UTC+3.","I couldn't identify that time zone. Try another city or an offset such as UTC+3.").into()),
             _=>Err(l.pick("Такое название встречается в нескольких поясах. Пришлите название нужного пояса или точку на карте в личном чате.","There is more than one match. Send the time zone name or a map pin in private.").into())
         };
+    }
+    if let Some(raw) = value
+        && let Some(changed) = link_panels::adjust(config, key, raw)
+    {
+        return changed;
     }
     if value.is_none()
         && let Some(changed) = night_panel::change(config, key)
@@ -1484,6 +1529,23 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     if matches!(id, "nightStart" | "nightEnd") && result.get("nightStart") == result.get("nightEnd")
     {
         return Err(Lang(config["lang"]=="en").pick("Начало и конец должны отличаться. Чтобы снять ограничения, выключите ночной режим.", "Start and end must differ. Turn off night mode to remove restrictions.").into());
+    }
+    if matches!(id, "links" | "telegram" | "linksDelete" | "telegramDelete") {
+        let rule = id.strip_suffix("Delete").unwrap_or(id);
+        let k = format!("{rule}Delete");
+        let remove = if id == k {
+            item.map_or_else(
+                || !crate::engine::filter_action(config, rule).1,
+                |s| s == "on",
+            )
+        } else {
+            next == "delete" || crate::engine::filter_action(config, rule).1
+        };
+        if result.get(rule).is_some_and(|v| v == "delete") {
+            result.insert(rule.into(), json!("off"));
+        }
+        result.insert(k, json!(remove));
+        return Ok((Value::Object(result), format!("action_{rule}")));
     }
     if id == "reportTo" {
         result.insert("reports".into(), json!(next != "off"));
@@ -1888,6 +1950,9 @@ impl Menu<'_> {
 
     fn render(&self, page: &str) -> Value {
         let l = self.lang;
+        if let Some(view) = self.anti_spam(page) {
+            return view;
+        }
         if let Some(view) = self.forwarding(page) {
             return view;
         }
@@ -2117,6 +2182,8 @@ mod tests {
             "staffChat" | "logChat" | "requiredChannel" => "-1001234567890",
             "link" => "https://t.me/+fufu2343",
             "nightStart" | "nightEnd" => "19:30",
+            "allow_telegram_add" => "@Example",
+            "allow_links_add" => "example.org",
             "allowedLinks" => "example.org, t.me/Example",
             "exceptChannels" => "-10012345, -10098765",
             "topicIds" | "blacklist" => "1, 23",

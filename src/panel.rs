@@ -445,9 +445,11 @@ impl App {
         self.settings_note(&chat, &m["from"], &config, field, now)
             .await;
         self.store.remove(&key)?;
-        self.api
-            .send(id, view(&chat, &config, edit_page(field, &page)))
-            .await?;
+        let mut saved = view(&chat, &config, edit_page(field, &page));
+        if page.starts_with("allow_") {
+            saved["protect_content"] = json!(true);
+        }
+        self.api.send(id, saved).await?;
         Ok(true)
     }
 
@@ -603,6 +605,32 @@ impl App {
         let chat = self.panel_chat(group, uid).await?;
         let config = self.config(group)?;
         let state = pending(id, uid);
+        if id == group
+            && (key.starts_with("allow_")
+                || key == "allowedLinks"
+                || key == "shared_telegram"
+                || key.starts_with("sharedTelegram."))
+        {
+            let page = if key.starts_with("allow_telegram")
+                || key == "shared_telegram"
+                || key.starts_with("sharedTelegram.")
+            {
+                "allow_telegram"
+            } else {
+                "allow_links"
+            };
+            let mut list = view(&chat, &config, page);
+            list["protect_content"] = json!(true);
+            self.api.send(uid, list).await.map_err(|_| {
+                anyhow::anyhow!("Сначала откройте личный чат с ботом и нажмите «Старт».")
+            })?;
+            return Ok(if config["lang"] == "en" {
+                "I sent the exceptions in private."
+            } else {
+                "Исключения отправлены в личные сообщения."
+            }
+            .into());
+        }
         if id == uid
             && matches!(op, "s" | "x" | "t" | "m" | "b" | "a" | "d" | "e")
             && key != "timezone"
