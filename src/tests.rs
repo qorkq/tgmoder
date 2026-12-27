@@ -3687,3 +3687,153 @@ async fn info_card_does_not_assign_a_role_if_the_definition_or_grant_has_changed
     }
     Ok(())
 }
+
+impl Fixture {
+    fn mock_invites(&mut self, fail_edit: bool) -> Rc<RefCell<Value>> {
+        self.bot_admin();
+        let admin = self.track_target(20);
+        *admin.borrow_mut() =
+            json!({"user":{"id":20},"status":"administrator","can_invite_users":true});
+        let base = self.app.api.mock.take().unwrap();
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let response = base(method, body)?;
+            match method {
+                "createChatInviteLink" => Ok(
+                    json!({"creator":{"id":999},"invite_link":"https://t.me/+Demo-ABC",
+                    "is_revoked":false,"is_primary":false,"member_limit":body["member_limit"],
+                    "creates_join_request":body["creates_join_request"],"expire_date":body["expire_date"]}),
+                ),
+                "revokeChatInviteLink" => {
+                    Ok(json!({"invite_link":body["invite_link"],"is_revoked":true}))
+                }
+                "editMessageText" if fail_edit => anyhow::bail!("Не удалось обновить карточку"),
+                _ => Ok(response),
+            }
+        }));
+        admin
+    }
+}
+
+#[tokio::test]
+async fn invite_editor_binds_the_creator_group_and_message_and_confirms_revoke() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let admin = f.mock_invites(false);
+    f.app.update(&json!({"message":{"chat":chat_info(-1001),"from":{"id":20},"message_id":1,"text":"/link 2ч 5","is_topic_message":true,"message_thread_id":77}}),100).await?;
+    let preview = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(preview["message_thread_id"], 77);
+    let issue = callback_for(&preview, "✅ Создать ссылку");
+    assert!(f.requests("createChatInviteLink").is_empty());
+    f.click(-1002, 20, &issue).await?;
+    f.click(-1001, 10, &issue).await?;
+    f.app.update(&json!({"callback_query":{"from":{"id":20},"id":"wrong","data":issue,"message":{"from":{"id":999},"message_id":89,"chat":chat_info(-1001)}}}),100).await?;
+    admin.borrow_mut()["can_invite_users"] = json!(false);
+    f.click(-1001, 20, &issue).await?;
+    assert!(f.requests("createChatInviteLink").is_empty());
+    admin.borrow_mut()["can_invite_users"] = json!(true);
+    f.click(-1001, 20, &issue).await?;
+    f.click(-1001, 20, &issue).await?;
+    let created = f.requests("createChatInviteLink");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["expire_date"], 7300);
+    assert_eq!(created[0]["member_limit"], 5);
+    assert_eq!(created[0]["creates_join_request"], false);
+    assert!(f.requests("exportChatInviteLink").is_empty());
+    let live = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(
+        live["reply_markup"]["inline_keyboard"][0][0]["copy_text"]["text"],
+        "https://t.me/+Demo-ABC"
+    );
+    let ask = callback_for(&live, "🚫 Отозвать ссылку");
+    f.click(-1001, 20, &ask).await?;
+    let confirm = callback_for(&f.requests("editMessageText").pop().unwrap(), "Отозвать");
+    f.click(-1001, 10, &confirm).await?;
+    assert!(f.requests("revokeChatInviteLink").is_empty());
+    f.click(-1001, 20, &confirm).await?;
+    f.click(-1001, 20, &confirm).await?;
+    assert_eq!(
+        f.requests("revokeChatInviteLink"),
+        [json!({"chat_id":-1001,"invite_link":"https://t.me/+Demo-ABC"})]
+    );
+    assert!(f.app.store.get("invite:-1001:88", 100)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn invite_approval_removes_the_limit_and_invalidates_old_buttons_and_prompts() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.mock_invites(false);
+    f.message(-1001, 20, 1, "/link").await?;
+    let first = f.requests("sendMessage").pop().unwrap();
+    f.click(-1001, 20, &callback_for(&first, "📋 Приглашения"))
+        .await?;
+    let after = || f.requests("editMessageText").pop().unwrap();
+    f.click(-1001, 20, &callback_for(&after(), "✏️ Указать число"))
+        .await?;
+    let input = |user: i64, id: i64, msg: &str| {
+        json!({"message":{"chat":chat_info(-1001),"from":{"id":user},
+        "message_id":12,"reply_to_message":{"message_id":id,"from":{"id":999}},"text":msg}})
+    };
+    f.app.update(&input(21, 88, "3"), 101).await?;
+    f.app.update(&input(20, 89, "3"), 101).await?;
+    f.app.update(&input(20, 88, "100000"), 101).await?;
+    assert_eq!(f.app.store.get("invite:-1001:88", 101)?["limit"], 0);
+    f.app.update(&input(20, 88, "12"), 102).await?;
+    assert_eq!(f.app.store.get("invite:-1001:88", 102)?["limit"], 12);
+    f.click(-1001, 20, &callback_for(&after(), "📬 Режим одобрения ✖️"))
+        .await?;
+    f.click(-1001, 20, &callback_for(&after(), "⏱ До")).await?;
+    f.click(-1001, 20, &callback_for(&after(), "7 дней"))
+        .await?;
+    f.click(-1001, 20, &callback_for(&first, "✅ Создать ссылку"))
+        .await?;
+    assert!(f.requests("createChatInviteLink").is_empty());
+    f.click(-1001, 20, &callback_for(&after(), "✅ Создать ссылку"))
+        .await?;
+    let created = f.requests("createChatInviteLink");
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["creates_join_request"], true);
+    assert_eq!(created[0]["expire_date"], 604900);
+    assert!(created[0].get("member_limit").is_none());
+    assert!(f.app.store.get("invite:-1001:88", 604900)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn invite_is_revoked_when_publishing_fails_and_a_member_gets_only_the_configured_link()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    f.mock_invites(true);
+    f.app
+        .store
+        .save(-1001, &json!({"link":"https://t.me/example"}), 99)?;
+    f.message(-1001, 42, 1, "/link").await?;
+    f.message(-1001, 43, 2, "/link").await?;
+    assert_eq!(f.requests("sendMessage").len(), 1);
+    assert_eq!(f.requests("sendMessage")[0]["text"], "https://t.me/example");
+    f.message(-1001, 42, 3, "/link 2ч").await?;
+    assert!(f.requests("createChatInviteLink").is_empty());
+    f.message(-1001, 20, 4, "/link").await?;
+    let create = callback_for(
+        &f.requests("sendMessage").pop().unwrap(),
+        "✅ Создать ссылку",
+    );
+    f.click(-1001, 20, &create).await?;
+    f.click(-1001, 20, &create).await?;
+    assert_eq!(f.requests("createChatInviteLink").len(), 1);
+    assert_eq!(f.requests("revokeChatInviteLink").len(), 1);
+    assert_eq!(f.app.config(-1001)?["link"], "https://t.me/example");
+    Ok(())
+}
+
+#[tokio::test]
+async fn group_help_opens_the_bots_own_private_command_reference() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 22, 1, "/help").await?;
+    f.message(22, 22, 2, "/start help").await?;
+    f.message(22, 22, 3, "/help").await?;
+    let sent = f.requests("sendMessage");
+    assert!(text(&sent[0]["text"]).contains("https://t.me/ExampleBot?start=help"));
+    assert!(text(&sent[0]["text"]).contains("Объяснение команд"));
+    assert_eq!(sent[1], sent[2]);
+    Ok(())
+}

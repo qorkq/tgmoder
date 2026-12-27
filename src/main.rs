@@ -15,6 +15,7 @@ mod group_modes;
 mod groups;
 mod guard_status;
 mod image_challenge;
+mod invites;
 mod local_models;
 mod media_scan;
 mod member_cards;

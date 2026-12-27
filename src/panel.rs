@@ -352,6 +352,9 @@ impl App {
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
         );
+        if data.starts_with("invite:") {
+            return self.invite_callback(q, now).await;
+        }
         if data.starts_with("play:") {
             return self.play(q, now).await;
         }

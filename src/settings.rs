@@ -1385,7 +1385,7 @@ fn description(page: &str, l: Lang) -> &'static str {
             "Limit mentions per message.",
         ),
         "link" => (
-            "Участники смогут получить ссылку по команде /link. Для закрытой группы используйте ссылку-приглашение.",
+            "Участники получат эту ссылку по команде /link. Для закрытой группы укажите приглашение. Администратор с правом приглашать участников по команде /link откроет редактор дополнительной ссылки.",
             "Members can use /link to get this URL. Use an invite link for a private group.",
         ),
         "guard" => (

@@ -397,7 +397,10 @@ impl App {
                 return Ok(());
             }
         }
-        if !edited && !by_channel && self.editing(m, now).await? {
+        if !edited
+            && !by_channel
+            && (self.invite_input(m, now).await? || self.editing(m, now).await?)
+        {
             return Ok(());
         }
         let config = self.config(id)?;
@@ -434,6 +437,13 @@ impl App {
             }
             let en = self.store.get(&format!("language:{uid}"), now)? == "en";
             let payload = match name {
+                "start" if cmd["args"] == "help" || cmd["args"] == "help_en" => {
+                    settings::help(if cmd["args"] == "help_en" || en {
+                        "main_en"
+                    } else {
+                        "main"
+                    })
+                }
                 "help" => settings::help(if en { "main_en" } else { "main" }),
                 "lang" => match text(&cmd["args"]).trim().to_lowercase().as_str() {
                     language @ ("ru" | "en") => {
@@ -676,9 +686,19 @@ impl Context<'_> {
                 self.api.send(chat, panel::intro(chat)).await?;
             }
             "help" => {
-                self.api
-                    .send(chat, settings::help(if en { "main_en" } else { "main" }))
-                    .await?;
+                let (label, page) = if en {
+                    ("Command reference", "help_en")
+                } else {
+                    ("Объяснение команд", "help")
+                };
+                self.send(
+                    &format!(
+                        r#"<a href="https://t.me/{}?start={page}">{label}</a>"#,
+                        text(&self.bot["username"])
+                    ),
+                    json!({"parse_mode":"HTML","link_preview_options":{"is_disabled":true}}),
+                )
+                .await?;
             }
             "translate" => self.translate(text(&cmd["args"])).await?,
             "topic_default" | "topic_captcha" => {
@@ -735,16 +755,7 @@ impl Context<'_> {
                 )
                 .await?;
             }
-            "link" => {
-                let value = text(&self.config[name]);
-                let fallback = if let Some(handle) = self.chat["username"].as_str() {
-                    format!("https://t.me/{handle}")
-                } else {
-                    "Ссылка не задана. Укажите её в /settings.".to_owned()
-                };
-                self.send(if value.is_empty() { &fallback } else { value }, json!({}))
-                    .await?;
-            }
+            "link" => self.link_command(text(&cmd["args"])).await?,
             "magic" | "unmagic" => {
                 let response = if !self.allowed(name) {
                     "У вас нет прав на эту команду.".to_owned()
