@@ -1003,7 +1003,7 @@ impl Field {
             Chat if self.key == "requiredChannel" => l.pick("Пришлите ID канала, например -1001234567890. Для проверки подписки назначьте бота администратором канала.", "Send the channel ID, e.g. -1001234567890. Make the bot a channel administrator to check subscriptions."),
             Chat => l.pick("Пришлите ID группы или канала, например -1001234567890. Боту нужны права отправлять сообщения.", "Send a group or channel ID, e.g. -1001234567890. Allow the bot to post there."),
             Link => l.pick("Пришлите ссылку https://t.me/… на группу или приглашение.", "Send a group URL or an invite link starting with https://t.me/."),
-            Text if matches!(self.key, "welcome"|"goodbye") => l.pick("Пришлите текст. Подстановки — {name}, {username}, {id}, {group}.", "Send the text. Placeholders — {name}, {username}, {id}, {group}."),
+            Text if matches!(self.key, "welcome"|"goodbye"|"rules"|"commentText") => l.pick("Пришлите сообщение с оформлением Telegram. Доступны {MENTION}, {NAME}, {SURNAME}, {FULLNAME}, {USERNAME}, {ID}, {GROUP} и {CHATID}.", "Send a message with Telegram formatting. Use {MENTION}, {NAME}, {SURNAME}, {FULLNAME}, {USERNAME}, {ID}, {GROUP} and {CHATID}."),
             Text => l.pick("Пришлите текст одним сообщением.", "Send the text in one message."),
             Domains => l.pick("Пришлите домены или ссылки через запятую, например example.org, t.me/example.", "Send domains or links separated by commas, e.g. example.org, t.me/example."),
             Words => l.pick("До 100 слов или фраз по 100 символов. Разделяйте запятыми или переносами строк.", "Up to 100 words or phrases, 100 characters each. Use commas or new lines."),

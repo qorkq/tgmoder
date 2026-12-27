@@ -2060,3 +2060,77 @@ async fn warning_list_shortcut_and_chat_id_preserve_the_right_scope() -> Result<
     assert_eq!(sent["message_thread_id"], 22);
     Ok(())
 }
+
+#[tokio::test]
+async fn rich_rules_keep_telegram_entities_in_text_captions_and_previews() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "t:-1001:accessRules.private").await?;
+    f.click(10, 10, "e:-1001:rules").await?;
+    let value = "  👋 {MENTION}, привет!  ";
+    f.app.update(&json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":1,
+        "text":value,"entities":[{"type":"bold","offset":5,"length":9},{"type":"italic","offset":16,"length":7}]}}),100).await?;
+    f.message(-1001, 11, 2, "/rules").await?;
+    let sent = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(sent["chat_id"], 11);
+    assert_eq!(sent["text"], "👋 Test, привет!");
+    assert_eq!(
+        sent["entities"][0],
+        json!({"type":"bold","offset":3,"length":4})
+    );
+    assert_eq!(sent["entities"][1]["url"], "tg://user?id=11");
+    assert_eq!(
+        sent["entities"][2],
+        json!({"type":"italic","offset":9,"length":7})
+    );
+    f.click(10, 10, "m:-1001:rules").await?;
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":3,
+        "photo":[{"file_id":"original"}]}}),
+            100,
+        )
+        .await?;
+    f.message(-1001, 11, 4, "/rules").await?;
+    let caption = f.requests("sendPhoto").pop().unwrap();
+    assert_eq!(caption["caption"], sent["text"]);
+    assert_eq!(caption["caption_entities"], sent["entities"]);
+    f.click(10, 10, "v:-1001:rules.all").await?;
+    let preview = f.requests("sendPhoto").pop().unwrap();
+    assert_eq!(preview["chat_id"], 10);
+    assert_eq!(preview["caption_entities"][1]["url"], "tg://user?id=10");
+    f.click(10, 10, "e:-1001:rules").await?;
+    f.message(10, 10, 5, "Новый текст").await?;
+    f.message(-1001, 11, 6, "/rules").await?;
+    assert!(f.requests("sendPhoto").last().unwrap()["caption_entities"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn emoji_fallback_is_only_used_after_an_explicit_bad_request() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let result = base(method, body)?;
+        if body["entities"][0]["type"] == "custom_emoji" {
+            if body["text"] == "🚀" {
+                anyhow::bail!("Telegram отклонил действие. (sendMessage, 400)");
+            }
+            anyhow::bail!("timeout");
+        }
+        Ok(result)
+    }));
+    let body = json!({"text":"🚀","entities":[{"type":"custom_emoji","offset":0,"length":2,"custom_emoji_id":"123"},
+        {"type":"bold","offset":0,"length":2}]});
+    f.app.api.send(10, body.clone()).await?;
+    let sent = f.requests("sendMessage");
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        sent[1]["entities"],
+        json!([{"type":"bold","offset":0,"length":2}])
+    );
+    let mut other = body;
+    other["text"] = json!("💬");
+    assert!(f.app.api.send(10, other).await.is_err());
+    assert_eq!(f.requests("sendMessage").len(), 3);
+    Ok(())
+}

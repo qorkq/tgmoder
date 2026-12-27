@@ -1,6 +1,6 @@
 //! Group membership, join requests, and short-lived challenges. Telegram can
 //! report one change through both a service message and a chat_member update.
-use crate::app::{Context, permissions, render};
+use crate::app::{Context, permissions};
 use crate::challenges;
 use crate::templates;
 use anyhow::{Context as _, Result};
@@ -123,13 +123,19 @@ impl Context<'_> {
         } else {
             fallback
         };
-        let content = render(label(self.config, key, fallback), self.user, self.chat);
+        let content = crate::rich_text::configured_or(
+            self.config,
+            key,
+            label(self.config, key, fallback),
+            self.user,
+            self.chat,
+        );
         let topic = if target == self.group() {
             self.config["defaultTopic"].as_i64()
         } else {
             None
         };
-        templates::send(self.api, target, self.config, key, &content, "all", topic).await
+        templates::send(self.api, target, self.config, key, content, "all", topic).await
     }
 
     async fn member_notice(&self, target: i64, key: &str, fallback: &str) -> Result<()> {
@@ -500,21 +506,24 @@ impl Context<'_> {
         }
         let mut extra = vec![];
         if mode == "rules" && !guard {
-            let rules = render(
+            let rules = crate::rich_text::configured_or(
+                self.config,
+                "rules",
                 label(self.config, "rules", "Правила группы пока не опубликованы."),
                 self.user,
                 self.chat,
             );
             if self.config["attachments"]["rules"].is_object()
                 || self.config["buttons"]["rules"].is_array()
-                || rules.encode_utf16().count() + question.body.encode_utf16().count() > 3800
+                || !rules.entities.is_empty()
+                || rules.body.encode_utf16().count() + question.body.encode_utf16().count() > 3800
             {
                 extra = templates::send(
                     self.api,
                     target,
                     self.config,
                     "rules",
-                    &rules,
+                    rules,
                     "all",
                     payload["message_thread_id"].as_i64(),
                 )
@@ -523,7 +532,7 @@ impl Context<'_> {
                 payload["text"] = json!(format!(
                     "{}\n\n{}",
                     question.body,
-                    crate::moderation::escape(&rules)
+                    crate::moderation::escape(&rules.body)
                 ));
             }
         }

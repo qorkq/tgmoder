@@ -147,9 +147,30 @@ impl Api {
         }
         Ok(v["result"].take())
     }
+    // Custom emoji depend on Telegram account capabilities. Retry only after
+    // an explicit rejection, never when the delivery result is uncertain.
+    pub(crate) async fn formatted(&self, method: &str, mut payload: Value) -> Result<Value> {
+        let Some(field) = ["entities", "caption_entities"].into_iter().find(|field| {
+            payload[*field]
+                .as_array()
+                .is_some_and(|entities| entities.iter().any(|e| e["type"] == "custom_emoji"))
+        }) else {
+            return self.call(method, payload).await;
+        };
+        match self.call(method, payload.clone()).await {
+            Err(e) if e.to_string().ends_with(&format!("({method}, 400)")) => {
+                if let Some(entities) = payload[field].as_array_mut() {
+                    entities.retain(|e| e["type"] != "custom_emoji");
+                }
+                self.call(method, payload).await
+            }
+            outcome => outcome,
+        }
+    }
+
     pub async fn send(&self, chat: i64, mut payload: Value) -> Result<Value> {
         payload["chat_id"] = json!(chat);
-        self.call("sendMessage", payload).await
+        self.formatted("sendMessage", payload).await
     }
 }
 

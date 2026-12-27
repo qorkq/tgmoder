@@ -97,7 +97,7 @@ fn interval(cfg: &Value, n: usize) -> i64 {
 
 fn clear(cfg: &mut Value, n: usize) {
     let key = field(n);
-    for map in ["attachments", "buttons"] {
+    for map in ["attachments", "buttons", "formatting"] {
         if let Some(values) = cfg[map].as_object_mut() {
             values.remove(&key);
         }
@@ -393,12 +393,21 @@ impl App {
                 continue;
             }
             let name = field(n);
+            let source = text(&cfg[&name]).to_ascii_lowercase();
+            let context = if source.contains("{group}") || source.contains("{title}") {
+                self.api
+                    .call("getChat", json!({"chat_id":chat}))
+                    .await
+                    .unwrap_or_else(|_| json!({"id":chat}))
+            } else {
+                json!({"id":chat})
+            };
             let outcome = templates::send(
                 &self.api,
                 chat,
                 &cfg,
                 &name,
-                text(&cfg[&name]),
+                crate::rich_text::configured(&cfg, &name, &Value::Null, &context),
                 "all",
                 cfg["defaultTopic"].as_i64(),
             )

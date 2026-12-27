@@ -40,35 +40,12 @@ pub fn present(member: &Value) -> bool {
 }
 
 pub fn render(template: &str, user: &Value, chat: &Value) -> String {
-    let name = text(&user["first_name"]);
-    let username = user["username"]
-        .as_str()
-        .map(|u| format!("@{u}"))
-        .unwrap_or_else(|| name.to_owned());
-    let id = user["id"].to_string();
-    let mut out = String::new();
-    let mut rest = template;
-    // Do not interpret braces supplied by users as new substitutions.
-    while let Some((head, tail)) = rest.split_once('{') {
-        out.push_str(head);
-        let replacement = [
-            ("name}", name),
-            ("username}", username.as_str()),
-            ("id}", &id),
-            ("group}", text(&chat["title"])),
-        ]
-        .into_iter()
-        .find(|(k, _)| tail.starts_with(k));
-        if let Some((k, val)) = replacement {
-            out.push_str(val);
-            rest = &tail[k.len()..]
-        } else {
-            out.push('{');
-            rest = tail
-        }
-    }
-    out.push_str(rest);
-    out.chars().take(4096).collect()
+    crate::rich_text::RichText::from(template)
+        .expand(user, chat)
+        .body
+        .chars()
+        .take(4096)
+        .collect()
 }
 
 pub fn permissions(enabled: bool) -> Value {

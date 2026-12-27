@@ -1,5 +1,5 @@
 //! Reusable Telegram messages. Store the bot's file_id, never file paths or bytes.
-use crate::api::Api;
+use crate::{api::Api, rich_text::RichText};
 use anyhow::{Context, Result, ensure};
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -110,34 +110,12 @@ fn button_heading(key: &str) -> &'static str {
     }
 }
 
-// Use UTF-16 for Telegram text limits and keep each Unicode scalar intact.
-fn split_text(mut content: &str) -> Vec<&str> {
-    let mut parts = vec![];
-    while !content.is_empty() {
-        let mut units = 0;
-        let mut end = content.len();
-        for (i, ch) in content.char_indices() {
-            units += ch.len_utf16();
-            if units > 4096 {
-                end = i;
-                break;
-            }
-        }
-        let (part, rest) = content.split_at(end);
-        if !part.trim().is_empty() {
-            parts.push(part);
-        }
-        content = rest;
-    }
-    parts
-}
-
 pub async fn send(
     api: &Api,
     target: i64,
     config: &Value,
     key: &str,
-    content: &str,
+    content: impl Into<RichText>,
     part: &str,
     thread: Option<i64>,
 ) -> Result<Vec<i64>> {
@@ -168,11 +146,11 @@ pub async fn send(
             body["reply_markup"] = json!({"inline_keyboard":keyboard});
         }
     };
-    let content = if matches!(part, "text" | "all") && !content.trim().is_empty() {
-        content
-    } else {
-        ""
-    };
+    let mut rich = content.into();
+    if !matches!(part, "text" | "all") || rich.body.trim().is_empty() {
+        rich = RichText::from("");
+    }
+    let content = rich.body.as_str();
     let media = &config["attachments"][key];
     if matches!(part, "media" | "all")
         && let Some(id) = file_id(media)
@@ -185,10 +163,10 @@ pub async fn send(
         body[kind] = json!(id);
         if content.encode_utf16().count() <= 1024 {
             if !content.is_empty() {
-                body["caption"] = json!(content);
+                rich.apply_to(&mut body, true);
             }
             last(&mut body);
-            remember(api.call(method, body).await?);
+            remember(api.formatted(method, body).await?);
             return Ok(ids);
         }
         // If Telegram rejects the file, do not send a misleading partial post.
@@ -200,14 +178,18 @@ pub async fn send(
         ("", false, _) => empty_message(part, key),
         _ => content,
     };
-    let pieces = split_text(body_text);
+    let pieces = if content.is_empty() {
+        RichText::from(body_text).pieces(4096)
+    } else {
+        rich.pieces(4096)
+    };
     for (i, piece) in pieces.iter().enumerate() {
         let mut body = base.clone();
-        body["text"] = json!(piece);
+        piece.apply_to(&mut body, false);
         if i + 1 == pieces.len() {
             last(&mut body);
         }
-        remember(api.call("sendMessage", body).await?);
+        remember(api.formatted("sendMessage", body).await?);
     }
     Ok(ids)
 }

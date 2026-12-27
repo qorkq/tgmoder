@@ -253,7 +253,7 @@ impl App {
                 id,
                 &config,
                 "commentText",
-                &render(text(&config["commentText"]), &m["sender_chat"], chat),
+                crate::rich_text::configured(&config, "commentText", &m["sender_chat"], chat),
                 "all",
                 Some(mid),
             )
@@ -646,7 +646,7 @@ impl Context<'_> {
                     if private { self.actor() } else { chat },
                     self.config,
                     "rules",
-                    &render(text(&self.config["rules"]), self.user, self.chat),
+                    crate::rich_text::configured(self.config, "rules", self.user, self.chat),
                     "all",
                     topic,
                 )

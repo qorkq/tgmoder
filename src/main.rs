@@ -21,6 +21,7 @@ mod permissions;
 mod reactions;
 mod repeat;
 mod reports;
+mod rich_text;
 mod rosters;
 mod router;
 mod templates;

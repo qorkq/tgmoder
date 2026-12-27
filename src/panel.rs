@@ -1,7 +1,7 @@
 //! Admin panels may live in the group or a private chat. A callback is only
 //! a navigation hint. We re-fetch the user's current rights on every mutation.
 use crate::{
-    app::{App, admin, num, present, render, text},
+    app::{App, admin, num, present, text},
     repeat, templates,
 };
 
@@ -58,7 +58,11 @@ fn apply_input(
             return Ok((config, page));
         }
         "e" | "" => {
-            let (updated, page) = change(&config, field, Some(value))?;
+            let (mut updated, page) = change(&config, field, Some(value))?;
+            if template(field) {
+                let rich = crate::rich_text::excerpt(m, text(&updated[field]));
+                updated["formatting"][field] = json!(rich.entities);
+            }
             if !template(field) || config["lang"] == "en" {
                 return Ok((updated, page));
             }
@@ -414,7 +418,7 @@ impl App {
                     id,
                     &config,
                     field,
-                    &render(text(&config[field]), user, &chat),
+                    crate::rich_text::configured(&config, field, user, &chat),
                     part,
                     topic,
                 )
