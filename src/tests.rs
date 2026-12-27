@@ -7045,3 +7045,32 @@ async fn the_guard_clock_drains_independent_requests_before_shutdown_and_keeps_r
     assert!(f.requests("banChatMember").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn advanced_word_commands_match_once_and_can_remove_legacy_entries() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"words":"warn","words2":"warn","flood":"off","bannedWords":["цена &&"]}),
+        90,
+    )?;
+    f.message(-1001, 10, 1, "/bdel цена &&").await?;
+    assert_eq!(f.app.config(-1001)?["bannedWords"], json!([]));
+    f.message(-1001, 10, 2, "/badd \"Привет, бот\", приз && бонус")
+        .await?;
+    f.message(-1001, 10, 3, "/b2add вы(*)рыш").await?;
+    f.message(-1001, 42, 4, "Ну привет, бот").await?;
+    f.message(-1001, 42, 5, "приз").await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 0);
+    f.message(-1001, 42, 6, "бонус за выигрыш и приз").await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    f.message(-1001, 42, 7, "Привет, БОТ").await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 2);
+    f.message(-1001, 10, 8, "/bdel \"привет, бот\", приз && бонус")
+        .await?;
+    f.message(-1001, 10, 9, "/b2del Вы(*)рыш").await?;
+    for field in ["bannedWords", "bannedWords2"] {
+        assert_eq!(f.app.config(-1001)?[field], json!([]));
+    }
+    Ok(())
+}

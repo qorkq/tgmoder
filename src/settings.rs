@@ -1121,7 +1121,7 @@ impl Field {
             Text if matches!(self.key, "welcome"|"goodbye"|"rules"|"commentText") => l.pick("Пришлите текст с оформлением или статью Telegram. Доступны {MENTION}, {NAME}, {SURNAME}, {FULLNAME}, {USERNAME}, {ID}, {GROUP} и {CHATID}.", "Send formatted text or a Telegram rich message. Use {MENTION}, {NAME}, {SURNAME}, {FULLNAME}, {USERNAME}, {ID}, {GROUP} and {CHATID}."),
             Text => l.pick("Пришлите текст одним сообщением.", "Send the text in one message."),
             Domains => l.pick("Пришлите домены или ссылки через запятую, например example.org, t.me/example.", "Send domains or links separated by commas, e.g. example.org, t.me/example."),
-            Words => l.pick("До 100 слов или фраз по 100 символов. Разделяйте запятыми или переносами строк.", "Up to 100 words or phrases, 100 characters each. Use commas or new lines."),
+            Words => l.pick("До 100 фраз по 100 символов. Разделяйте запятыми или переносами строк. Для точного совпадения возьмите фразу в двойные кавычки. Между частями слова можно вставить (*), а между обязательными словами — &&.", "Up to 100 words or phrases, 100 characters each. Use commas or new lines."),
             Commands => l.pick("Укажите команды без слэша через запятую, например staff, link, admin.", "List command names without the slash, separated by commas, e.g. staff, link, admin."),
             Ids if self.key=="exceptChannels" => l.pick("Пришлите отрицательные ID каналов через запятую.","Enter negative channel IDs separated by commas."),
             Ids => l.pick("Отправьте до 100 числовых ID через запятую.", "Send up to 100 numeric IDs separated by commas."),
@@ -1192,11 +1192,15 @@ impl Field {
             }
             Domains | Commands | Words | Multi(_) => {
                 let mut values = Vec::new();
-                for token in text
-                    .split([',', '\n'])
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
+                let parts: Vec<_> = if matches!(self.kind, Words) {
+                    crate::word_rules::entries(text)
+                } else {
+                    text.split([',', '\n'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                };
+                for token in parts {
                     let s = if matches!(self.kind, Domains) {
                         token.to_owned()
                     } else {
@@ -1205,7 +1209,7 @@ impl Field {
                     let valid = match self.kind {
                         Domains => s.len() <= 255 && DOMAIN.is_match(&s),
                         Commands => valid_name(&s),
-                        Words => s.chars().count() <= 100,
+                        Words => crate::word_rules::valid(&s),
                         Multi(options) => options.iter().any(|o| o.0 == s),
                         _ => false,
                     };

@@ -64,8 +64,27 @@ pub(crate) fn apply_input(
             config["buttons"][field] = templates::buttons(value).map_err(|e| e.to_string())?
         }
         "a" | "d" if matches!(field, "bannedWords" | "bannedWords2") => {
-            let (incoming, page) = settings::change(&config, field, Some(value))?;
             let mut list = config[field].as_array().cloned().unwrap_or_default();
+            if op == "d" {
+                // Older versions accepted unmatched quotes and incomplete
+                // expressions as plain text. The exact entry must be removable
+                // even if the new parser would refuse to add it.
+                let spelling = value.trim().to_lowercase();
+                if list.iter().any(|entry| entry == &spelling) {
+                    list.retain(|entry| entry != &spelling);
+                    config[field] = json!(list);
+                    return Ok((
+                        config,
+                        if field == "bannedWords" {
+                            "words"
+                        } else {
+                            "words2"
+                        }
+                        .into(),
+                    ));
+                }
+            }
+            let (incoming, page) = settings::change(&config, field, Some(value))?;
             for item in incoming[field].as_array().into_iter().flatten() {
                 if op == "d" {
                     list.retain(|v| v != item);
@@ -702,7 +721,7 @@ impl App {
                 let prompt=match op {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
-                    "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(format!("Пришлите через запятую слова и фразы, которые нужно {}. Для отмены — /cancel.",if op=="a" {"добавить"} else {"удалить"})),
+                    "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(if op=="a" {"Пришлите слова и фразы через запятую или с новой строки.\n\nрек(*)ма — пропустить часть слова без пробелов\nприз && перевод — найти все слова в любом порядке\n\"добрый день\" — проверить всё сообщение целиком\n\nДля отмены — /cancel."} else {"Пришлите через запятую записи, которые нужно удалить. Сохраните кавычки, (*) и && как в списке. Для отмены — /cancel."}.to_string()),
                     "e"=>crate::entry_policy::prompt(key).or_else(||crate::named_roles::prompt(key)).or_else(||crate::subscriptions::prompt(key)).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
                     _=>None,
                 };

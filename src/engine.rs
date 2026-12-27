@@ -6,7 +6,7 @@ fn items(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-fn visible(text: &str) -> String {
+pub(crate) fn visible(text: &str) -> String {
     text.chars()
         .filter(|c| {
             !matches!(c,
@@ -277,14 +277,7 @@ fn blocked_script(text: &str, alphabets: &Value) -> bool {
     })
 }
 
-fn blocked_word(text: &str, banned: &Value) -> bool {
-    let lower = text.to_lowercase();
-    items(banned)
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|w| visible(w.trim()).to_lowercase())
-        .any(|w| !w.is_empty() && lower.contains(&w))
-}
+use crate::word_rules::blocked as blocked_word;
 
 // Only inspect textual labels available to the bot. This is not a vision model.
 fn adult_label(text: &str) -> bool {

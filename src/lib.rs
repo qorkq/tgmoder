@@ -5,3 +5,4 @@ pub mod commands;
 pub mod engine;
 pub mod settings;
 pub mod storage;
+mod word_rules;
