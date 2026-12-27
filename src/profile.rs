@@ -222,15 +222,18 @@ impl Context<'_> {
                     .map(|r| label(r))
                     .collect::<Vec<_>>()
                     .join(", ");
-                self.log(&format!(
-                    "Модератор {} изменил роли участника {id} · {}",
-                    self.actor(),
-                    if names.is_empty() {
-                        "Участник"
-                    } else {
-                        &names
-                    }
-                ))
+                self.event(
+                    crate::audit::Event::Permissions,
+                    &format!(
+                        "Модератор {} изменил роли участника {id} · {}",
+                        self.actor(),
+                        if names.is_empty() {
+                            "Участник"
+                        } else {
+                            &names
+                        }
+                    ),
+                )
                 .await;
                 self.roles_card(user, dest).await?;
             }

@@ -254,6 +254,14 @@ impl Context<'_> {
             return Ok(());
         }
         self.cancel_challenge().await?;
+        self.event(
+            crate::audit::Event::Join,
+            &format!(
+                "📥 Вступление · {} [{uid}]",
+                crate::moderation::name(self.user)
+            ),
+        )
+        .await;
         self.store.put(
             &self.admission_key("recentJoin"),
             &Value::Bool(true),
@@ -332,6 +340,11 @@ impl Context<'_> {
             return Ok(());
         }
         self.cancel_challenge().await?;
+        self.event(
+            crate::audit::Event::Leave,
+            &format!("📤 Выход · {} [{uid}]", crate::moderation::name(self.user)),
+        )
+        .await;
         self.store.remove(&self.admission_key("verified"))?;
         self.store.remove(&self.admission_key("joinmsg"))?;
         self.store.remove(&self.admission_key("guard-greeted"))?;
@@ -690,8 +703,11 @@ impl Context<'_> {
             } else if let Some(query) = challenge["query"].as_str() {
                 self.answer_join_query(query, "queue").await?;
             }
-            self.log(&format!("Проверка заявки не пройдена · {}", self.actor()))
-                .await;
+            self.event(
+                crate::audit::Event::Admission,
+                &format!("Проверка заявки не пройдена · {}", self.actor()),
+            )
+            .await;
         } else {
             // If another moderator changed the restriction or approved a
             // different user state in the meantime, that decision takes priority.
@@ -878,10 +894,13 @@ impl Context<'_> {
                     self.store.remove_state(&key, &proof)?;
                     return Err(e);
                 }
-                self.log(&format!(
-                    "Заявка проверена · {}. Ожидает решения администратора.",
-                    self.actor()
-                ))
+                self.event(
+                    crate::audit::Event::Admission,
+                    &format!(
+                        "Заявка проверена · {}. Ожидает решения администратора.",
+                        self.actor()
+                    ),
+                )
                 .await;
                 return Ok("Проверка пройдена. Заявка ожидает решения администратора.".into());
             }
@@ -906,6 +925,11 @@ impl Context<'_> {
                 self.store.remove_state(&key, &proof)?;
                 return Err(e);
             }
+            self.event(
+                crate::audit::Event::Admission,
+                &format!("✅ Заявка одобрена после проверки · {}", self.actor()),
+            )
+            .await;
             Ok("Заявка одобрена! Добро пожаловать!".into())
         } else {
             let live = self.admission_member(self.actor()).await?;
@@ -929,6 +953,11 @@ impl Context<'_> {
             if let Err(error) = group.welcome_member().await {
                 eprintln!("Не удалось отправить приветствие: {error}");
             }
+            self.event(
+                crate::audit::Event::Admission,
+                &format!("✅ Капча пройдена · {}", self.actor()),
+            )
+            .await;
             Ok("Проверка пройдена! Теперь можно писать.".into())
         }
     }

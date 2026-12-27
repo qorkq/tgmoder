@@ -311,7 +311,10 @@ impl App {
                 let chat = json!({"id":group,"title":draft["title"]});
                 let cfg = self.config(group)?;
                 self.context(&chat, &q["from"], m, &cfg, "owner", now)
-                    .log(&format!("{status} · участник {target} · владелец {actor}"))
+                    .event(
+                        crate::audit::Event::Permissions,
+                        &format!("{status} · участник {target} · владелец {actor}"),
+                    )
                     .await;
                 self.edit(m,json!({"text":format!("✅ {status}.\n{}\nГруппа «{}»",mention(&live["user"]),escape(text(&draft["title"]))),
                     "parse_mode":"HTML","reply_markup":{"inline_keyboard":[]}})).await?;

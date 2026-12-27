@@ -226,6 +226,11 @@ impl Context<'_> {
         self.store.put(&key, &ticket, self.now + REPORT_TTL)?;
         self.store
             .put(&cooldown, &json!(true), self.now + COOLDOWN)?;
+        self.event(
+            crate::audit::Event::Ticket,
+            &format!("🆘 Жалоба на сообщение {original} · отправитель {reporter}"),
+        )
+        .await;
         let mut receipt = local(
             en,
             "✅ Жалоба передана модераторам.",
@@ -350,6 +355,22 @@ impl App {
                 )
                 .await;
         }
+        self.context(
+            &json!({"id":group}),
+            &q["from"],
+            message,
+            &config,
+            "admin",
+            now,
+        )
+        .event(
+            crate::audit::Event::Ticket,
+            &format!(
+                "✅ Жалоба от {} обработана · модератор {user}",
+                ticket["reporter"]
+            ),
+        )
+        .await;
         Ok(done.into())
     }
 }

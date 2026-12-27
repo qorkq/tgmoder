@@ -196,23 +196,26 @@ impl Context<'_> {
         } else {
             format!("\n• <b>Причина:</b> {}", escape(&note))
         };
-        self.log(&format!(
-            "{title} · {} ({})\nИзменил {} ({}){}{}",
-            display_name(&target.person),
-            target.id,
-            display_name(self.user),
-            self.actor(),
-            if until > 0 {
-                format!("\nСрок в секундах — {}", edit.seconds)
-            } else {
-                String::new()
-            },
-            if note.is_empty() {
-                String::new()
-            } else {
-                format!("\n{note}")
-            }
-        ))
+        self.event(
+            crate::audit::Event::Permissions,
+            &format!(
+                "{title} · {} ({})\nИзменил {} ({}){}{}",
+                display_name(&target.person),
+                target.id,
+                display_name(self.user),
+                self.actor(),
+                if until > 0 {
+                    format!("\nСрок в секундах — {}", edit.seconds)
+                } else {
+                    String::new()
+                },
+                if note.is_empty() {
+                    String::new()
+                } else {
+                    format!("\n{note}")
+                }
+            ),
+        )
         .await;
         if edit.desired == ["free"] && edit.role == "free" && !edit.revoke {
             return self.free_card(&target.person, group, false).await;

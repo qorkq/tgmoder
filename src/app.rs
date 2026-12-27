@@ -178,23 +178,6 @@ impl Context<'_> {
         self.api.send(dest, extra).await
     }
 
-    pub async fn log(&self, body: &str) {
-        let dest = num(&self.config["logChat"]);
-        if dest < 0 && dest != self.group() {
-            let msg = format!("{} · {}\n{body}", text(&self.chat["title"]), self.group());
-            if let Err(e) = self
-                .api
-                .send(
-                    dest,
-                    json!({"text":msg.chars().take(4096).collect::<String>()}),
-                )
-                .await
-            {
-                eprintln!("Не удалось записать событие: {e}");
-            }
-        }
-    }
-
     async fn decision(
         &self,
         check: Check,
@@ -280,11 +263,14 @@ impl Context<'_> {
         if hit.is_null() || hit["action"] == "delete" {
             return Ok(true);
         }
-        self.log(&format!(
-            "Заявка участника {} не прошла проверку · {}",
-            self.actor(),
-            text(&hit["reason"])
-        ))
+        self.event(
+            crate::audit::Event::Admission,
+            &format!(
+                "Заявка участника {} не прошла проверку · {}",
+                self.actor(),
+                text(&hit["reason"])
+            ),
+        )
         .await;
         Ok(false)
     }
@@ -402,6 +388,9 @@ impl Context<'_> {
         // Deleting content and restricting its sender require different rights.
         // Failure of one operation must not suppress the other.
         let deletion = if hit["delete"] == true {
+            if hit["rule"] != "silence" {
+                self.copy_violation(mid).await;
+            }
             self.api
                 .call("deleteMessage", json!({"chat_id":chat,"message_id":mid}))
                 .await
@@ -428,19 +417,22 @@ impl Context<'_> {
                         .await?;
                 }
             }
-            self.log(&format!(
-                "Сообщение канала {sender} · {}",
-                text(&hit["reason"])
-            ))
+            self.event(
+                crate::audit::Event::Deletion,
+                &format!("Сообщение канала {sender} · {}", text(&hit["reason"])),
+            )
             .await;
         } else if hit["action"] != "delete" {
             self.automatic(hit).await?;
         } else if deletion.is_ok() {
-            self.log(&format!(
-                "Удалено сообщение {mid} · {} · {}",
-                self.actor(),
-                text(&hit["reason"])
-            ))
+            self.event(
+                crate::audit::Event::Deletion,
+                &format!(
+                    "Удалено сообщение {mid} · {} · {}",
+                    self.actor(),
+                    text(&hit["reason"])
+                ),
+            )
             .await;
         }
         deletion?;

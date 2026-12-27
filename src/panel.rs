@@ -83,7 +83,8 @@ use tgmoderator::{commands, settings};
 
 pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
-    crate::group_modes::render(id, config, page, chrono::Utc::now().timestamp())
+    crate::audit::render(id, config, page)
+        .or_else(|| crate::group_modes::render(id, config, page, chrono::Utc::now().timestamp()))
         .or_else(|| crate::blocked_media::render(id, config, page))
         .or_else(|| repeat::render(id, config, page))
         .or_else(|| crate::admission_menu::render(id, config, page))
@@ -255,7 +256,7 @@ impl App {
         if field == "requireChangeInfo" {
             self.require_founder(group, uid).await?;
         }
-        let (config, page) = match apply_input(self.config(group)?, &state, m) {
+        let (mut config, page) = match apply_input(self.config(group)?, &state, m) {
             Ok(data) => data,
             Err(error) => {
                 self.api.send(id, json!({"text":error})).await?;
@@ -274,7 +275,8 @@ impl App {
                 .call("getChatMember", json!({"chat_id":target,"user_id":uid}))
                 .await?;
             ensure!(
-                matches!(text(&member["status"]), "creator" | "administrator"),
+                member["user"]["id"] == uid
+                    && matches!(text(&member["status"]), "creator" | "administrator"),
                 "Укажите группу или канал, где у вас есть права администратора."
             );
             if field == "logChat" {
@@ -283,7 +285,10 @@ impl App {
                     "Укажите канал, которым вы владеете."
                 );
                 let dest = self.api.call("getChat", json!({"chat_id":target})).await?;
-                ensure!(dest["type"] == "channel", "Укажите ID канала событий.");
+                ensure!(
+                    dest["type"] == "channel" && dest["id"] == target,
+                    "Укажите ID канала событий."
+                );
             }
             let me = self
                 .api
@@ -293,13 +298,20 @@ impl App {
                 )
                 .await?;
             ensure!(
-                me["status"] == "administrator"
-                    && (field == "requiredChannel" || me["can_post_messages"] != false),
+                me["user"]["id"] == self.bot["id"]
+                    && me["status"] == "administrator"
+                    && (field != "logChat" || me["can_post_messages"] == true),
                 "Добавьте бота в указанный чат как администратора и проверьте его права."
             );
         }
+        if field == "logChat" {
+            config["logEvents"] = Value::Null;
+            config["logOwner"] = Value::Null;
+        }
         self.store.save(group, &config, now)?;
         self.schedule_repeats(group, &config, now)?;
+        self.settings_note(&chat, &m["from"], &config, field, now)
+            .await;
         self.store.remove(&key)?;
         self.api
             .send(id, view(&chat, &config, edit_page(field, &page)))
@@ -428,6 +440,7 @@ impl App {
             self.require_founder(group, uid).await?;
         }
         match op {
+            "audit" => return self.audit_callback(q, &chat, key, now).await,
             "mode" => return self.mode_callback(q, &chat, key, now).await,
             "files" => return self.blocked_file(q, group, key, now).await,
             "preview" => return self.response_preview(key, m, user, &chat, &config).await,
@@ -490,6 +503,7 @@ impl App {
                 }
                 self.store.save(group, &next, now)?;
                 self.schedule_repeats(group, &next, now)?;
+                self.settings_note(&chat, user, &next, key, now).await;
                 self.store.remove(&state)?;
                 self.edit(m, view(&chat, &next, edit_page(key, &page)))
                     .await?;

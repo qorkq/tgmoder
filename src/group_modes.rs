@@ -227,11 +227,14 @@ impl App {
         } else {
             String::new()
         };
-        ctx.log(&format!(
-            "Администратор {} {action} режим «{}»{period}",
-            ctx.actor(),
-            mode.title(false)
-        ))
+        ctx.event(
+            crate::audit::Event::Settings,
+            &format!(
+                "Администратор {} {action} режим «{}»{period}",
+                ctx.actor(),
+                mode.title(false)
+            ),
+        )
         .await;
         Ok(cfg)
     }

@@ -966,6 +966,21 @@ fn find(key: &str) -> Option<&'static Field> {
     FIELDS.iter().find(|f| f.key == key)
 }
 
+pub fn field_label(key: &str) -> Option<String> {
+    let field = find(key)?;
+    let parent = MAIN
+        .iter()
+        .chain(MORE.iter())
+        .flat_map(|row| row.iter())
+        .find(|(page, _, _)| *page == field.page)
+        .map(|(_, title, _)| *title);
+    Some(if let Some(page) = parent {
+        format!("{page} → {}", field.ru)
+    } else {
+        field.ru.to_owned()
+    })
+}
+
 fn short(text: &str, max: usize) -> String {
     if text.chars().count() > max {
         let mut result: String = text.chars().take(max - 1).collect();

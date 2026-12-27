@@ -155,11 +155,14 @@ impl Context<'_> {
                 .map(|(_, label)| *label)
                 .collect::<Vec<_>>()
                 .join(", ");
-            self.log(&format!(
-                "Администратор {} изменил исключения для {id} · {}",
-                self.actor(),
-                if labels.is_empty() { "нет" } else { &labels }
-            ))
+            self.event(
+                crate::audit::Event::Permissions,
+                &format!(
+                    "Администратор {} изменил исключения для {id} · {}",
+                    self.actor(),
+                    if labels.is_empty() { "нет" } else { &labels }
+                ),
+            )
             .await;
         }
         self.free_card(&member["user"], dest, true).await

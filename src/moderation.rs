@@ -319,10 +319,14 @@ impl Context<'_> {
         } else {
             format!("Модератор {}", self.actor())
         };
-        self.log(&format!(
-            "{source}\n{} [{id}] · {summary}",
-            name(&live["user"])
-        ))
+        self.event(
+            if self.actor() == id {
+                crate::audit::Event::Automatic
+            } else {
+                crate::audit::Event::Manual
+            },
+            &format!("{source}\n{} [{id}] · {summary}", name(&live["user"])),
+        )
         .await;
         Ok(Some(Notice {
             body,

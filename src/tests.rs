@@ -2977,3 +2977,92 @@ async fn demotion_needs_an_editable_admin_and_rechecks_owner_bot_and_target_on_c
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn the_log_channel_filters_event_classes_and_deduplicates_joins() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app
+        .store
+        .save(-1001, &json!({"logChat":-1009,"checkJoin":false}), 90)?;
+    f.click(10, 10, "s:-1001:log").await?;
+    let root = f.requests("editMessageText").pop().unwrap();
+    let joins = callback_for(&root, "📥 Вступления ❌");
+    let manual = callback_for(&root, "👮 Действия модераторов ✅");
+    f.click(10, 10, &joins).await?;
+    f.click(10, 10, &manual).await?;
+    f.join(-1001, 42, 1).await?;
+    f.message(-1001, 10, 2, "/warn 42 спам").await?;
+    let logs = f
+        .requests("sendMessage")
+        .into_iter()
+        .filter(|x| x["chat_id"] == -1009)
+        .collect::<Vec<_>>();
+    assert_eq!(logs.len(), 1);
+    assert!(text(&logs[0]["text"]).contains("Вступление"));
+    assert_eq!(logs[0]["disable_notification"], true);
+    f.click(10, 10, "audit:-1001:-1009.settings.on").await?;
+    f.click(10, 10, "t:-1001:welcomeOn").await?;
+    assert!(
+        f.requests("sendMessage")
+            .iter()
+            .any(|m| m["chat_id"] == -1009 && text(&m["text"]).contains("Приветствие"))
+    );
+    f.click(10, 10, "audit:-1001:-1009.ask").await?;
+    let confirm = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(f.app.config(-1001)?["logChat"], -1009);
+    f.click(10, 10, &callback_for(&confirm, "Отключить"))
+        .await?;
+    f.click(10, 10, &joins).await?;
+    assert!(f.app.config(-1001)?["logChat"].is_null());
+    assert!(f.app.config(-1001)?["logEvents"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn evidence_needs_consent_and_the_channel_must_still_be_private_when_copying() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let founder = f.track_target(20);
+    founder.borrow_mut()["status"] = json!("creator");
+    let public = Rc::new(Cell::new(false));
+    let changed = public.clone();
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let mut out = base(method, body)?;
+        if method == "getChat" && body["chat_id"] == -1009 {
+            out["type"] = json!("channel");
+            if changed.get() {
+                out["username"] = json!("now_public");
+            }
+        }
+        Ok(out)
+    }));
+    f.app
+        .store
+        .save(-1001, &json!({"logChat":-1009,"links":"delete"}), 90)?;
+    let toggle = "audit:-1001:-1009.evidence.on";
+    f.click(10, 10, toggle).await?;
+    f.message(-1001, 42, 1, "https://example.org").await?;
+    assert!(f.requests("copyMessage").is_empty());
+    f.click(20, 20, toggle).await?;
+    f.message(-1001, 42, 2, "https://example.org").await?;
+    public.set(true);
+    f.message(-1001, 42, 3, "https://example.org").await?;
+    public.set(false);
+    founder.borrow_mut()["status"] = json!("administrator");
+    f.message(-1001, 42, 4, "https://example.org").await?;
+    assert_eq!(
+        f.requests("copyMessage"),
+        [json!({"chat_id":-1009,"from_chat_id":-1001,"message_id":2,
+       "disable_notification":true,"protect_content":true})]
+    );
+    assert_eq!(f.requests("deleteMessage").len(), 4);
+    let calls = f.calls.borrow();
+    let ix = |method: &str| {
+        calls
+            .iter()
+            .position(|(m, b)| m == method && b["message_id"] == 2)
+            .unwrap()
+    };
+    assert!(ix("copyMessage") < ix("deleteMessage"));
+    Ok(())
+}

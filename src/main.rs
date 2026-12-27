@@ -3,6 +3,7 @@ mod admission;
 mod admission_menu;
 mod api;
 mod app;
+mod audit;
 mod authority;
 mod backup;
 mod blocked_media;

@@ -413,14 +413,17 @@ impl App {
             }
         }
         self.context(&chat, &q["from"], msg, &cfg, "admin", now)
-            .log(&format!(
-                "Администратор {actor} {}.",
-                if undo {
-                    "отменил восстановление настроек"
-                } else {
-                    "восстановил настройки группы из копии"
-                }
-            ))
+            .event(
+                crate::audit::Event::Settings,
+                &format!(
+                    "Администратор {actor} {}.",
+                    if undo {
+                        "отменил восстановление настроек"
+                    } else {
+                        "восстановил настройки группы из копии"
+                    }
+                ),
+            )
             .await;
         Ok(String::new())
     }

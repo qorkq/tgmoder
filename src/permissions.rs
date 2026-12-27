@@ -193,9 +193,10 @@ impl App {
                 let chat = json!({"id":group,"title":fresh["title"]});
                 let cfg = self.config(group)?;
                 self.context(&chat, &q["from"], m, &cfg, "admin", now)
-                    .log(&format!(
-                        "Администратор {actor} изменил разрешения участника {id}"
-                    ))
+                    .event(
+                        crate::audit::Event::Permissions,
+                        &format!("Администратор {actor} изменил разрешения участника {id}"),
+                    )
                     .await;
             }
             self.store.remove(&key)?;

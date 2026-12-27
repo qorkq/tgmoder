@@ -421,11 +421,14 @@ impl Context<'_> {
                 }
             }
             self.api.call("deleteMessage", deletion).await?;
-            self.log(&format!(
-                "🗑 {} удалил сообщение {msg} от {} ({id})",
-                display_name(self.user),
-                display_name(&target.person)
-            ))
+            self.event(
+                crate::audit::Event::Deletion,
+                &format!(
+                    "🗑 {} удалил сообщение {msg} от {} ({id})",
+                    display_name(self.user),
+                    display_name(&target.person)
+                ),
+            )
             .await;
             return Ok(());
         }
