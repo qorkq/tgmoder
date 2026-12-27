@@ -216,6 +216,9 @@ Send /start in a private chat first to receive private replies."
 
 <b>Закреплённые сообщения</b>
 🕵🏻 /pin закрепляет сообщение в ответе или публикует и закрепляет ваш текст.
+🕵🏻 /npin публикует закреп с уведомлением, /spin — тихо.
+🕵🏻 /unpinall снимает все закрепления в текущей теме или группе после подтверждения.
+👷🏻 /log отправляет копию сообщения в журнал.
 🕵🏻 /editpin меняет текст закреплённого сообщения бота.
 🕵🏻 /delpin удаляет закреплённое сообщение.
 🕵🏻 /repin повторно закрепляет сообщение с уведомлением.
@@ -234,6 +237,9 @@ Send /start in a private chat first to receive private replies."
 <code>/inactives 30</code> lists users inactive for 30 days.
 
 /pin pins a reply or posts and pins your text.
+/npin notifies members. /spin pins silently.
+/unpinall clears the current topic or group after confirmation.
+/log copies a message to the event log.
 /editpin edits a pinned bot message.
 /delpin deletes the pinned message.
 /repin pins it again with a notification.

@@ -281,7 +281,7 @@ impl App {
                 config["anonBan"] == true && config["anonDelete"] == true
             }
             "del" | "logdel" | "rdel" | "rdelall" => config["anonDelete"] == true,
-            "pin" | "editpin" | "unpin" | "repin" => config["anonPin"] == true,
+            "pin" | "npin" | "spin" | "editpin" | "unpin" | "repin" => config["anonPin"] == true,
             "delpin" => config["anonPin"] == true && config["anonDelete"] == true,
             name if name == "role" || commands::role_shortcut(name).is_some() => {
                 config["anonPromote"] == true

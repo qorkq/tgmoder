@@ -2134,3 +2134,107 @@ async fn emoji_fallback_is_only_used_after_an_explicit_bad_request() -> Result<(
     assert_eq!(f.requests("sendMessage").len(), 3);
     Ok(())
 }
+
+#[tokio::test]
+async fn pin_commands_preserve_notification_choice_and_native_formatting() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        Ok(if method == "copyMessage" {
+            json!({"message_id":77})
+        } else {
+            v
+        })
+    }));
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"message_id":1,"date":100,
+        "message_thread_id":22,"is_topic_message":true,"from":{"id":10},"text":"/spin 👋 Важно",
+        "entities":[{"type":"bold","offset":9,"length":5}]}}),
+            100,
+        )
+        .await?;
+    let sent = f.requests("sendMessage");
+    assert_eq!(sent[0]["text"], "👋 Важно");
+    assert_eq!(sent[0]["entities"][0]["offset"], 3);
+    assert_eq!(sent[0]["disable_notification"], true);
+    assert_eq!(sent[0]["message_thread_id"], 22);
+    let mut reply = json!({"message":{"chat":chat_info(-1001),"message_id":2,"date":100,"from":{"id":10},
+        "text":"/npin","reply_to_message":{"message_id":42,"from":{"id":11}}}});
+    f.app.update(&reply, 100).await?;
+    reply["message"]["text"] = json!("/pin");
+    reply["message"]["message_id"] = json!(3);
+    f.app.update(&reply, 100).await?;
+    assert_eq!(f.requests("copyMessage").len(), 1);
+    let pins = f.requests("pinChatMessage");
+    assert_eq!(pins[0]["disable_notification"], true);
+    assert_eq!(pins[1]["message_id"], 77);
+    assert_eq!(pins[1]["disable_notification"], false);
+    assert_eq!(pins[2]["message_id"], 42);
+    Ok(())
+}
+
+#[tokio::test]
+async fn clear_pins_binds_the_actor_message_topic_and_current_permissions() -> Result<()> {
+    for (forum, topic, method) in [
+        (false, 0, "unpinAllChatMessages"),
+        (true, 0, "unpinAllGeneralForumTopicMessages"),
+        (true, 27, "unpinAllForumTopicMessages"),
+    ] {
+        let f = Fixture::new()?;
+        let mut group = chat_info(-1001);
+        group["is_forum"] = json!(forum);
+        let mut message = json!({"chat":group,"from":{"id":10},"message_id":17,"text":"/unpinall","date":100,
+            "is_topic_message":topic>0,"message_thread_id":topic});
+        f.app.update(&json!({"message":message}), 100).await?;
+        let sent = f.requests("sendMessage").pop().unwrap();
+        let data = callback_for(&sent, "✅ Снять все");
+        message["from"]["id"] = json!(999);
+        message["message_id"] = json!(88);
+        let mut click =
+            json!({"callback_query":{"id":"q","message":message,"data":data,"from":{"id":11}}});
+        f.app.update(&click, 101).await?;
+        click["callback_query"]["from"]["id"] = json!(10);
+        f.admin.set(false);
+        f.app.update(&click, 102).await?;
+        f.admin.set(true);
+        let mut other = click.clone();
+        other["callback_query"]["message"]["message_id"] = json!(89);
+        f.app.update(&other, 103).await?;
+        other["callback_query"]["message"]["message_id"] = json!(88);
+        other["callback_query"]["message"]["is_topic_message"] = json!(true);
+        other["callback_query"]["message"]["message_thread_id"] = json!(99);
+        f.app.update(&other, 104).await?;
+        assert!(f.requests(method).is_empty());
+        f.app.update(&click, 105).await?;
+        f.app.update(&click, 106).await?;
+        assert_eq!(f.requests(method).len(), 1);
+        assert!(f.requests("deleteMessage").is_empty());
+        if topic > 0 {
+            assert_eq!(f.requests(method)[0]["message_thread_id"], topic);
+        }
+        if forum {
+            assert!(f.requests("unpinAllChatMessages").is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn log_sends_a_copy_only_to_the_configured_destination_without_deleting() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(-1001, &json!({"logChat":-1009}), 99)?;
+    let mut event = json!({"message":{"chat":chat_info(-1001),"message_id":7,"from":{"id":11},"text":"/log для проверки",
+        "reply_to_message":{"message_id":5,"from":{"id":44}}}});
+    f.app.update(&event, 100).await?;
+    assert!(f.requests("copyMessage").is_empty());
+    event["message"]["from"]["id"] = json!(10);
+    f.app.update(&event, 100).await?;
+    assert_eq!(
+        f.requests("copyMessage"),
+        [json!({"chat_id":-1009,"from_chat_id":-1001,"message_id":5})]
+    );
+    assert!(f.requests("deleteMessage").is_empty());
+    Ok(())
+}

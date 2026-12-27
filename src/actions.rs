@@ -132,6 +132,8 @@ struct Target {
     status: String,
 }
 
+#[path = "pins.rs"]
+mod pins;
 #[path = "role_commands.rs"]
 mod role_commands;
 
@@ -447,84 +449,6 @@ impl Context<'_> {
         self.send_notice(result, false).await
     }
 
-    async fn pinned_command(&self, name: &str, args: &str) -> Result<()> {
-        let chat = num(&self.chat["id"]);
-        if name == "pin" {
-            let message_id =
-                if let Some(id) = self.message["reply_to_message"]["message_id"].as_i64() {
-                    id
-                } else if !args.is_empty() {
-                    num(&self.send(args, json!({})).await?["message_id"])
-                } else {
-                    return self
-                        .action_reply("Ответьте на сообщение или напишите текст после /pin.")
-                        .await;
-                };
-            self.api
-                .call(
-                    "pinChatMessage",
-                    json!({"chat_id":chat, "message_id":message_id}),
-                )
-                .await?;
-            return Ok(());
-        }
-        let info = self.api.call("getChat", json!({"chat_id":chat})).await?;
-        let pinned = &info["pinned_message"];
-        let Some(id) = pinned["message_id"].as_i64() else {
-            return self
-                .action_reply("В группе нет закреплённых сообщений.")
-                .await;
-        };
-        let mut body = json!({"chat_id":chat, "message_id":id});
-        match name {
-            "pinned" => {
-                let link =
-                    message_url(self.chat, id).unwrap_or_else(|| "Закреплённое сообщение".into());
-                self.send(
-                    &format!("📌 {link}"),
-                    json!({"reply_parameters":{"message_id":id}}),
-                )
-                .await?;
-            }
-            "editpin" => {
-                if args.is_empty() {
-                    return self
-                        .action_reply("Напишите новый текст после /editpin.")
-                        .await;
-                }
-                if pinned["from"]["id"] != self.bot["id"] {
-                    return self
-                        .action_reply("Я могу редактировать только свои сообщения.")
-                        .await;
-                }
-                if pinned["text"].is_string() {
-                    body["text"] = json!(args);
-                    self.api.call("editMessageText", body).await?;
-                } else {
-                    body["caption"] = json!(args);
-                    self.api.call("editMessageCaption", body).await?;
-                }
-            }
-            "delpin" => {
-                self.api.call("deleteMessage", body).await?;
-            }
-            _ => {
-                self.api.call("unpinChatMessage", body.clone()).await?;
-                if name == "repin" {
-                    body["disable_notification"] = json!(false);
-                    if self.api.call("pinChatMessage", body).await.is_err() {
-                        self.send(
-                            "Сообщение откреплено, но повторно закрепить его не удалось.",
-                            json!({"reply_parameters":{"message_id":id}}),
-                        )
-                        .await?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     async fn live_admins(&self) -> Result<Vec<Value>> {
         let result = self
             .api
@@ -729,6 +653,10 @@ impl Context<'_> {
                     | "role"
                     | "listroles"
                     | "pin"
+                    | "npin"
+                    | "spin"
+                    | "unpinall"
+                    | "log"
                     | "editpin"
                     | "delpin"
                     | "repin"
@@ -759,9 +687,8 @@ impl Context<'_> {
         }
         self.require_authority(name).await?;
         match name {
-            "pin" | "editpin" | "delpin" | "repin" | "pinned" | "unpin" => {
-                self.pinned_command(name, args).await?
-            }
+            "pin" | "npin" | "spin" | "editpin" | "delpin" | "repin" | "pinned" | "unpin"
+            | "unpinall" => self.pinned_command(name, args).await?,
             "listroles" => self.roster_command("list", "roles").await?,
             "reload" | "staff" | "list" => self.roster_command(name, args).await?,
             "me" => {
@@ -787,16 +714,39 @@ impl Context<'_> {
                 )
                 .await?;
             }
-            "send" if args.is_empty() => {
-                self.action_reply("Напишите текст после /send. Можно использовать HTML.")
-                    .await?
-            }
-            "send" => {
-                let mut extra = json!({"parse_mode":"HTML"});
-                if let Some(id) = reply["message_id"].as_i64() {
-                    extra["reply_parameters"] = json!({"message_id":id});
+            "send" => self.send_as_bot(args).await?,
+            "log" => {
+                let dest = &self.config["logChat"];
+                if !destination(dest) || num(dest) == group {
+                    self.action_reply("Сначала настройте канал событий в /settings.")
+                        .await?;
+                } else if let Some(mid) = reply["message_id"].as_i64().filter(|n| *n > 0) {
+                    self.api
+                        .call(
+                            "copyMessage",
+                            json!({"chat_id":dest,"from_chat_id":group,"message_id":mid}),
+                        )
+                        .await?;
+                    let comment = args.chars().take(700).collect::<String>();
+                    self.log(&format!(
+                        "📎 Сообщение {mid} отправил в журнал {} ({}){}",
+                        display_name(self.user),
+                        self.actor(),
+                        if comment.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\n{comment}")
+                        }
+                    ))
+                    .await;
+                    self.action_reply("✅ Копия отправлена в канал событий.")
+                        .await?;
+                } else {
+                    self.action_reply(
+                        "Ответьте командой /log на сообщение, которое нужно сохранить.",
+                    )
+                    .await?;
                 }
-                self.send(args, extra).await?;
             }
             "intervention" => {
                 let staff = &self.config["staffChat"];
