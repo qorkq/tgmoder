@@ -8,3 +8,6 @@
 *.db-wal
 *.log
 .DS_Store
+*.env
+*.pem
+*.key
