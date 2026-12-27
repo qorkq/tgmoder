@@ -1,72 +1,99 @@
 //! Per-content actions. A page or a selection lives in the
 //! keyboard callback; merely browsing the panel never rewrites the group.
-use super::{Rows, button, escape, screen};
+use super::{Lang, Rows, button, escape, screen};
 use crate::engine::{content_rule, filter_action};
 use serde_json::{Value, json};
 use std::fmt::Write;
 
-type Item = (&'static str, &'static str, &'static str);
+type Item = (&'static str, &'static str, &'static str, &'static str);
 const ALPHABETS: &[Item] = &[
-    ("arabic", "☪️", "Арабский"),
-    ("cyrillic", "🇷🇺", "Кириллица"),
-    ("chinese", "🇨🇳", "Китайский"),
-    ("latin", "🔤", "Латинский"),
-    ("devanagari", "🇮🇳", "Хинди"),
-    ("bengali", "🇧🇩", "Бенгальские"),
+    ("arabic", "☪️", "Арабский", "Arabic"),
+    ("cyrillic", "🇷🇺", "Кириллица", "Cyrillic"),
+    ("chinese", "🇨🇳", "Китайский", "Chinese"),
+    ("latin", "🔤", "Латинский", "Latin"),
+    ("devanagari", "🇮🇳", "Хинди", "Hindi"),
+    ("bengali", "🇧🇩", "Бенгальские", "Bengali"),
 ];
+// Earlier group-wide menus also supported these two categories. Keep them
+// visible for groups with saved settings so their sanctions can be disabled.
+const HEBREW: Item = ("hebrew", "🇮🇱", "Иврит", "Hebrew");
+const VENUE: Item = ("venue", "🏛", "Места", "Venues");
+
+fn legacy_item(config: &Value, rule: &str, item: Item) -> Option<Item> {
+    let (keys, overrides) = if rule == "alphabet" {
+        ("alphabets", "alphabetRules")
+    } else {
+        ("mediaTypes", "mediaRules")
+    };
+    (config[keys]
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|key| key == item.0))
+        || config[overrides][item.0].is_object())
+    .then_some(item)
+}
 const MEDIA: &[(&str, &[Item])] = &[
     (
         "media",
         &[
-            ("story", "📲", "История"),
-            ("widget", "🧩", "Виджет"),
-            ("guest_bot", "🛸", "Гостевой Бот"),
-            ("via_bot", "🤖", "Встроенный Бот"),
-            ("giveaway", "🎁", "Розыгрыши"),
-            ("contact", "☎️", "Контакты"),
-            ("location", "📍", "Геопозиция"),
-            ("payment", "💶", "Платежи"),
-            ("rich_message", "🔣", "Расширенное сообщение"),
+            ("story", "📲", "История", "Stories"),
+            ("widget", "🧩", "Виджет", "Widgets"),
+            ("guest_bot", "🛸", "Гостевой Бот", "Guest bots"),
+            ("via_bot", "🤖", "Встроенный Бот", "Inline bots"),
+            ("giveaway", "🎁", "Розыгрыши", "Giveaways"),
+            ("contact", "☎️", "Контакты", "Contacts"),
+            ("location", "📍", "Геопозиция", "Locations"),
+            ("payment", "💶", "Платежи", "Payments"),
+            (
+                "rich_message",
+                "🔣",
+                "Расширенное сообщение",
+                "Rich messages",
+            ),
         ],
     ),
     (
         "media2",
         &[
-            ("photo", "📸", "Фото"),
-            ("video", "🎞", "Видео"),
-            ("album", "🖼", "Альбомы"),
-            ("live_photo", "✨", "Живое фото"),
-            ("animation", "🎥", "GIF"),
-            ("sticker", "🃏", "Стикеры"),
-            ("animated_sticker", "🎭", "Анимированные стикеры"),
-            ("document", "💾", "Файл"),
-            ("voice", "🎤", "Голосовое"),
-            ("audio", "🎧", "Музыка"),
+            ("photo", "📸", "Фото", "Photos"),
+            ("video", "🎞", "Видео", "Videos"),
+            ("album", "🖼", "Альбомы", "Albums"),
+            ("live_photo", "✨", "Живое фото", "Live Photos"),
+            ("animation", "🎥", "GIF", "GIFs"),
+            ("sticker", "🃏", "Стикеры", "Stickers"),
+            (
+                "animated_sticker",
+                "🎭",
+                "Анимированные стикеры",
+                "Animated stickers",
+            ),
+            ("document", "💾", "Файл", "Files"),
+            ("voice", "🎤", "Голосовое", "Voice messages"),
+            ("audio", "🎧", "Музыка", "Music"),
         ],
     ),
     (
         "media3",
         &[
-            ("video_note", "👁‍🗨", "Видеосообщение"),
-            ("dice", "🎲", "Анимированные игры"),
-            ("emoji", "😀", "Анимированные эмодзи"),
-            ("custom_emoji", "👾", "Премиум эмодзи"),
-            ("poll", "📊", "Опросы"),
-            ("checklist", "📋", "Список задач"),
-            ("caps", "🆎", "Заглавные буквы"),
-            ("game", "🎮", "Игры"),
-            ("spoiler", "🗯", "Спойлер"),
-            ("media_spoiler", "🌌", "Спойлер Медиа"),
+            ("video_note", "👁‍🗨", "Видеосообщение", "Video messages"),
+            ("dice", "🎲", "Анимированные игры", "Animated games"),
+            ("emoji", "😀", "Анимированные эмодзи", "Animated emoji"),
+            ("custom_emoji", "👾", "Премиум эмодзи", "Premium emoji"),
+            ("poll", "📊", "Опросы", "Polls"),
+            ("checklist", "📋", "Список задач", "Checklists"),
+            ("caps", "🆎", "Заглавные буквы", "All caps"),
+            ("game", "🎮", "Игры", "Games"),
+            ("spoiler", "🗯", "Спойлер", "Text spoilers"),
+            ("media_spoiler", "🌌", "Спойлер Медиа", "Media spoilers"),
         ],
     ),
 ];
 const ACTIONS: &[Item] = &[
-    ("off", "☑️", "Выкл"),
-    ("warn", "❕", "Предупреждение"),
-    ("kick", "❗️", "Исключить"),
-    ("mute", "🔇", "Ограничить"),
-    ("ban", "🚷", "Заблокировать"),
-    ("delete", "🗑", "Удаление"),
+    ("off", "☑️", "Выкл", "Off"),
+    ("warn", "❕", "Предупреждение", "Warn"),
+    ("kick", "❗️", "Исключить", "Kick"),
+    ("mute", "🔇", "Ограничить", "Mute"),
+    ("ban", "🚷", "Заблокировать", "Ban"),
+    ("delete", "🗑", "Удаление", "Delete"),
 ];
 
 fn styled(mut b: Value, style: &str) -> Value {
@@ -78,37 +105,49 @@ fn mark(b: Value, on: bool) -> Value {
     if on { styled(b, "success") } else { b }
 }
 
-fn status(action: &str, delete: bool, alphabet: bool) -> String {
-    let (_, emoji, title) = ACTIONS
+fn status(lang: Lang, action: &str, delete: bool, alphabet: bool) -> String {
+    let (_, emoji, ru, en) = ACTIONS
         .iter()
         .find(|a| a.0 == action)
         .unwrap_or(&ACTIONS[0]);
+    let title = lang.pick(ru, en);
+    let removal = lang.pick("🗑 Удаление", "🗑 Delete");
     match (action, delete, alphabet) {
-        ("off", false, true) => "Выкл".into(),
-        ("off", true, _) => "🗑 Удаление".into(),
-        (_, true, _) => format!("{emoji} {title} + 🗑 Удаление"),
+        ("off", false, true) => title.into(),
+        ("off", true, _) => removal.into(),
+        (_, true, _) => format!("{emoji} {title} + {removal}"),
         _ => format!("{emoji} {title}"),
     }
 }
 
-fn delete_button(chat: i64, key: &str, delete: bool) -> Value {
+fn delete_button(lang: Lang, chat: i64, key: &str, delete: bool) -> Value {
     let sign = if delete { "✅" } else { "✖️" };
     mark(
         button(
-            &format!("🗑 Удалять сообщения {sign}"),
+            &format!(
+                "🗑 {} {sign}",
+                lang.pick("Удалять сообщения", "Delete messages")
+            ),
             format!("t:{chat}:{key}"),
         ),
         delete,
     )
 }
 
-fn sanction_rows(chat: i64, action: &str, delete: bool, key: impl Fn(&str) -> String) -> Rows {
+fn sanction_rows(
+    lang: Lang,
+    chat: i64,
+    action: &str,
+    delete: bool,
+    key: impl Fn(&str) -> String,
+) -> Rows {
     let mut rows = Rows::new();
     for choices in ACTIONS[..5].chunks(3) {
         rows.push(
             choices
                 .iter()
-                .map(|&(entry, icon, title)| {
+                .map(|&(entry, icon, ru, en)| {
+                    let title = lang.pick(ru, en);
                     let emoji = match entry {
                         "off" => "❌",
                         "kick" => "❗",
@@ -125,23 +164,29 @@ fn sanction_rows(chat: i64, action: &str, delete: bool, key: impl Fn(&str) -> St
                 .collect(),
         );
     }
-    rows.push(vec![delete_button(chat, &key("delete"), delete)]);
+    rows.push(vec![delete_button(lang, chat, &key("delete"), delete)]);
     rows
 }
 
 fn alphabet(chat: i64, config: &Value, selected: &str) -> Value {
-    let mut text = String::from(
+    let lang = Lang(config["lang"] == "en");
+    let mut text = String::from(lang.pick(
         "🕉 <b>Алфавиты</b>\n\nВыберите наказание для любого пользователя, отправляющего сообщения, написанные определенными алфавитами.\n",
-    );
+        "🕉 <b>Alphabets</b>\n\nChoose what happens when someone sends a message using one of these writing systems.\n",
+    ));
     let mut rows = Rows::new();
-    for pair in ALPHABETS.chunks(2) {
+    let mut alphabets = ALPHABETS.to_vec();
+    alphabets.extend(legacy_item(config, "alphabet", HEBREW));
+    for pair in alphabets.chunks(2) {
         let mut row = Vec::new();
-        for &(key, icon, title) in pair {
+        for &(key, icon, ru, en) in pair {
+            let title = lang.pick(ru, en);
             let (action, delete) = content_rule(config, "alphabet", key);
             let _ = write!(
                 text,
-                "\n{icon} <b>{title}</b> (?)\n  └ Статус: {}",
-                status(action, delete, true)
+                "\n{icon} <b>{title}</b> (?)\n  └ {}: {}",
+                lang.pick("Статус", "Status"),
+                status(lang, action, delete, true)
             );
             let label = format!("{icon} {}", title.to_uppercase());
             let choice = if key == selected {
@@ -162,30 +207,41 @@ fn alphabet(chat: i64, config: &Value, selected: &str) -> Value {
             "────────────────────",
             format!("s:{chat}:alphabet:{selected}"),
         )]);
-        rows.extend(sanction_rows(chat, action, delete, |key| {
+        rows.extend(sanction_rows(lang, chat, action, delete, |key| {
             format!("alphabet:{selected}:{key}")
         }));
     }
-    rows.push(vec![button("🔙 Назад", format!("s:{chat}:main"))]);
+    rows.push(vec![button(
+        lang.pick("🔙 Назад", "🔙 Back"),
+        format!("s:{chat}:main"),
+    )]);
     screen(&text, rows)
 }
 
 fn media(chat: i64, config: &Value, current: &str, items: &[Item]) -> Value {
-    let mut text = String::from(
+    let lang = Lang(config["lang"] == "en");
+    let mut text = String::from(lang.pick(
         "📸 <b>Блокировка Медиа</b>\n\n❕ = Предупреждение | ❗️ = Исключить\n🔇 = Ограничить | 🚷 = Заблокировать\n🗑 = Удаление\n☑️ = Выкл\n______________________________\n\n",
-    );
+        "📸 <b>Media restrictions</b>\n\n❕ = Warn | ❗️ = Kick\n🔇 = Mute | 🚷 = Ban\n🗑 = Delete\n☑️ = Off\n______________________________\n\n",
+    ));
     if current == "media" {
-        text.push_str("💡 <i>На первой странице показаны типы медиаконтента, которые мы рекомендуем блокировать, так как они часто используются в злонамеренных целях.</i>\n\n");
+        text.push_str(lang.pick("💡 <i>На первой странице показаны типы медиаконтента, которые мы рекомендуем блокировать, так как они часто используются в злонамеренных целях.</i>\n\n", "💡 <i>We recommend blocking the media types on this page because they are often used for spam or abuse.</i>\n\n"));
     }
     let mut rows = Rows::new();
-    for &(key, icon, title) in items {
+    let venue = legacy_item(config, "media", VENUE).filter(|_| current == "media");
+    for (key, icon, ru, en) in items.iter().copied().chain(venue) {
+        let title = lang.pick(ru, en);
         let (action, delete) = content_rule(config, "media", key);
-        let _ = writeln!(text, "{icon} {title} = {}", status(action, delete, false));
+        let _ = writeln!(
+            text,
+            "{icon} {title} = {}",
+            status(lang, action, delete, false)
+        );
         let mut row = vec![styled(
             button(icon, format!("s:{chat}:{current}")),
             "primary",
         )];
-        for &(command, emoji, _) in ACTIONS {
+        for &(command, emoji, _, _) in ACTIONS {
             let enabled = match command {
                 "delete" => delete,
                 "off" => action == "off" && !delete,
@@ -214,7 +270,7 @@ fn media(chat: i64, config: &Value, current: &str, items: &[Item]) -> Value {
             .collect(),
     );
     rows.push(vec![
-        button("🔙 Назад", format!("s:{chat}:main")),
+        button(lang.pick("🔙 Назад", "🔙 Back"), format!("s:{chat}:main")),
         button("🔇🕒🚷", format!("e:{chat}:duration")),
     ]);
     screen(text.trim_end(), rows)
@@ -238,14 +294,14 @@ fn word_list(config: &Value, second: bool) -> (&'static str, &'static str, &[Val
 
 fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
     let (action, delete) = filter_action(config, page);
-    let mut rows = sanction_rows(chat, action, delete, |key| {
+    let mut rows = sanction_rows(Lang(false), chat, action, delete, |key| {
         if key == "delete" {
             format!("{page}Delete")
         } else {
             format!("{page}.{key}")
         }
     });
-    let penalty = status(action, false, true);
+    let penalty = status(Lang(false), action, false, true);
     let removal = if delete { "Да" } else { "Нет" };
     let state = format!("<b>Наказание:</b> {penalty}\n<b>Удалять сообщения:</b> {removal}");
     let (body, parent) = if page == "length" {
@@ -346,7 +402,7 @@ fn night_panel(chat: i64, config: &Value) -> Value {
     let label = match mode {
         "delete" => "🤫 Полная тишина".to_owned(),
         "media" => "📸 Удалять медиа".to_owned(),
-        _ => status(mode, false, true),
+        _ => status(Lang(false), mode, false, true),
     };
     let start = escape(config["nightStart"].as_str().unwrap_or("23:00"));
     let end = escape(config["nightEnd"].as_str().unwrap_or("07:00"));
@@ -407,7 +463,7 @@ fn hidden_panel(chat: i64, config: &Value) -> Value {
                     enabled,
                 ),
             ],
-            vec![delete_button(chat, "channelDelete", delete)],
+            vec![delete_button(Lang(false), chat, "channelDelete", delete)],
             vec![
                 button("🔙 Назад", format!("s:{chat}:more")),
                 button("☀️ Исключения", format!("e:{chat}:exceptChannels")),
@@ -417,6 +473,15 @@ fn hidden_panel(chat: i64, config: &Value) -> Value {
 }
 
 pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
+    if page == "alphabet" {
+        return Some(alphabet(chat, config, ""));
+    }
+    if let Some(key) = page.strip_prefix("alphabet:") {
+        return valid_alphabet(config, key).then(|| alphabet(chat, config, key));
+    }
+    if let Some((_, items)) = MEDIA.iter().find(|(p, _)| *p == page) {
+        return Some(media(chat, config, page, items));
+    }
     if config["lang"] == "en" {
         return None;
     }
@@ -424,7 +489,6 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
         "length" | "words" | "words2" => return Some(filter_panel(chat, config, page)),
         "night" => return Some(night_panel(chat, config)),
         "hidden" => return Some(hidden_panel(chat, config)),
-        "alphabet" => return Some(alphabet(chat, config, "")),
         _ => {}
     }
     if let Some((kind @ ("words" | "words2"), index)) = page.split_once(":list:") {
@@ -435,18 +499,18 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             index.parse().ok()?,
         ));
     }
-    if let Some(key) = page.strip_prefix("alphabet:") {
-        return ALPHABETS
-            .iter()
-            .any(|a| a.0 == key)
-            .then(|| alphabet(chat, config, key));
-    }
-    let (_, items) = MEDIA.iter().find(|(p, _)| *p == page)?;
-    Some(media(chat, config, page, items))
+    None
+}
+
+fn valid_alphabet(config: &Value, kind: &str) -> bool {
+    ALPHABETS.iter().any(|a| a.0 == kind)
+        || (kind == HEBREW.0 && legacy_item(config, "alphabet", HEBREW).is_some())
 }
 
 pub(super) fn change(config: &Value, key: &str) -> Option<(Value, String)> {
-    if config["lang"] == "en" || !config.is_object() {
+    if !config.is_object()
+        || (config["lang"] == "en" && !key.starts_with("media:") && !key.starts_with("alphabet:"))
+    {
         return None;
     }
     let (base, suffix) = key.split_once('.').unwrap_or((key, ""));
@@ -480,8 +544,9 @@ pub(super) fn change(config: &Value, key: &str) -> Option<(Value, String)> {
         return None;
     }
     let (field, page) = match rule {
-        "alphabet" if ALPHABETS.iter().any(|a| a.0 == kind) => {
-            ("alphabetRules", format!("alphabet:{kind}"))
+        "alphabet" if valid_alphabet(config, kind) => ("alphabetRules", format!("alphabet:{kind}")),
+        "media" if kind == VENUE.0 && legacy_item(config, "media", VENUE).is_some() => {
+            ("mediaRules", "media".to_owned())
         }
         "media" => {
             let (page, _) = MEDIA
@@ -726,7 +791,7 @@ mod tests {
             let view = render(-123, &json!({}), page).unwrap();
             let rows = view["reply_markup"]["inline_keyboard"].as_array().unwrap();
             assert_eq!(rows.len(), items.len() + 2);
-            for (row, (key, _, _)) in rows.iter().zip(items) {
+            for (row, (key, _, _, _)) in rows.iter().zip(items) {
                 total += 1;
                 assert_eq!(row[0]["style"], "primary");
                 assert_eq!(row[1]["style"], "success");
@@ -754,6 +819,97 @@ mod tests {
     }
 
     #[test]
+    fn switching_languages_preserves_active_actions_and_their_controls() {
+        let (cfg, _) = change(&json!({"lang":"ru"}), "media:photo:ban").unwrap();
+        let (cfg, _) = change(&cfg, "alphabet:cyrillic:mute").unwrap();
+        let (mut cfg, _) = change(&cfg, "alphabet:cyrillic:delete").unwrap();
+        let mut pages = vec!["media", "media2", "media3", "alphabet", "alphabet:cyrillic"];
+        for page in pages.drain(..) {
+            cfg["lang"] = "ru".into();
+            let ru = render(-7, &cfg, page).unwrap();
+            cfg["lang"] = "en".into();
+            let en = render(-7, &cfg, page).unwrap();
+            assert!(
+                !en.to_string()
+                    .chars()
+                    .any(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё'))
+            );
+            let controls = |panel: &Value| {
+                panel["reply_markup"]["inline_keyboard"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|row| row.as_array().unwrap())
+                    .map(|b| (b["callback_data"].clone(), b["style"].clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(controls(&en), controls(&ru), "{page}");
+            match page {
+                "media2" => {
+                    assert!(en["text"].as_str().unwrap().contains("Photos = 🚷 Ban"));
+                    assert_eq!(
+                        en["reply_markup"]["inline_keyboard"][0][5]["style"],
+                        "success"
+                    );
+                }
+                "alphabet:cyrillic" => {
+                    assert!(
+                        en["text"]
+                            .as_str()
+                            .unwrap()
+                            .contains("Status: 🔇 Mute + 🗑 Delete")
+                    );
+                    assert_eq!(
+                        en["reply_markup"]["inline_keyboard"][6][0]["text"],
+                        "🗑 Delete messages ✅"
+                    );
+                }
+                _ => {}
+            }
+        }
+        let (cfg, page) = change(&cfg, "media:photo:off").unwrap();
+        assert_eq!(page, "media2");
+        assert!(evaluate_message(&cfg, json!({"photo":[{}]})).is_null());
+        let (cfg, page) = change(&cfg, "alphabet:cyrillic:off").unwrap();
+        assert_eq!(page, "alphabet:cyrillic");
+        assert_eq!(
+            evaluate_message(&cfg, json!({"text":"ё"}))["action"],
+            "delete"
+        );
+        let (mut cfg, _) = change(&cfg, "alphabet:cyrillic:delete").unwrap();
+        cfg["lang"] = "ru".into();
+        assert!(evaluate_message(&cfg, json!({"text":"ё"})).is_null());
+        assert!(
+            render(-7, &cfg, "media2").unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("Фото = ☑️ Выкл")
+        );
+    }
+
+    #[test]
+    fn old_group_wide_venue_and_hebrew_sanctions_are_still_editable() {
+        let cfg = json!({"lang":"en","media":"ban","mediaTypes":["venue"],"alphabet":"mute","alphabets":["hebrew"]});
+        assert!(
+            render(-7, &cfg, "media").unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("Venues = 🚷 Ban")
+        );
+        assert!(
+            render(-7, &cfg, "alphabet:hebrew").unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("Status: 🔇 Mute")
+        );
+        let (cfg, _) = change(&cfg, "media:venue:off").unwrap();
+        let (cfg, _) = change(&cfg, "alphabet:hebrew:off").unwrap();
+        let (cfg, _) = change(&cfg, "alphabet:hebrew:delete").unwrap();
+        assert!(evaluate_message(&cfg, json!({"venue":{}})).is_null());
+        assert!(evaluate_message(&cfg, json!({"text":"א"})).is_null());
+    }
+
+    #[test]
     fn individual_rules_override_only_the_selected_legacy_items() {
         let cfg = json!({"media":"ban","mediaTypes":["photo","video"],"alphabet":"warn","alphabets":["cyrillic","latin"]});
         let (cfg, _) = change(&cfg, "media:photo:off").unwrap();
@@ -777,7 +933,7 @@ mod tests {
         ] {
             assert!(change(&cfg, bad).is_none());
         }
-        assert!(render(-1, &json!({"lang":"en"}), "media").is_none());
+        assert!(render(-1, &json!({"lang":"en"}), "length").is_none());
         assert!(render(-1, &cfg, "alphabet:x").is_none());
     }
 
