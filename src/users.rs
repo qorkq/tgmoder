@@ -1,6 +1,6 @@
 //! Bulk actions operate on a snapshot of known IDs. Telegram is the authority
 //! for permissions and the target's status at the time of each operation.
-use crate::app::{App, num, permissions, text};
+use crate::app::{App, num, text};
 use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 
@@ -324,21 +324,29 @@ impl App {
         if !action.eligible(&live, id) {
             return Ok(false);
         }
-        let mut body = json!({"chat_id":group,"user_id":id});
-        let method = if action == Action::Unmute {
-            body["permissions"] = permissions(true);
-            body["use_independent_chat_permissions"] = true.into();
-            "restrictChatMember"
+        let key = crate::moderation::restriction_key(group, id);
+        let current = self.store.get(&key, 0)?;
+        if action == Action::Unmute {
+            crate::mute::release(
+                &self.api,
+                group,
+                id,
+                &live,
+                &current,
+                chrono::Utc::now().timestamp(),
+            )
+            .await?;
         } else {
-            // Unban must never kick an already present user. Kick deliberately
-            // allows a restricted member to return without a permanent ban.
-            body["only_if_banned"] = (action == Action::Unban).into();
-            "unbanChatMember"
-        };
-        ensure!(
-            self.api.call(method, body).await? == true,
-            "Не удалось изменить статус."
-        );
+            // The unban action must never remove someone who has already rejoined.
+            let body = json!({"chat_id":group,"user_id":id,"only_if_banned":action==Action::Unban});
+            ensure!(
+                self.api.call("unbanChatMember", body).await? == true,
+                "Не удалось изменить статус."
+            );
+        }
+        if self.store.get(&key, 0)? == current {
+            self.store.remove(&key)?;
+        }
         Ok(true)
     }
 

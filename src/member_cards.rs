@@ -235,6 +235,7 @@ impl App {
             ctx.allowed(command),
             "Нельзя выполнить это действие с вашей ролью."
         );
+        ctx.require_authority(command).await?;
         let live = self
             .api
             .call("getChatMember", json!({"chat_id":group,"user_id":id}))

@@ -3,6 +3,7 @@ mod admission;
 mod admission_menu;
 mod api;
 mod app;
+mod authority;
 mod challenges;
 mod cleanup;
 mod groups;

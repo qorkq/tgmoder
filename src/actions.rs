@@ -774,6 +774,7 @@ impl Context<'_> {
                 .action_reply("Участник вышел из группы или защищён от исключения.")
                 .await;
         }
+        self.require_authority("inactives").await?;
         let result = self
             .punish(id, action, 0, &format!("Нет сообщений за {days} дн."))
             .await?;
@@ -840,6 +841,7 @@ impl Context<'_> {
             self.action_reply("У вас нет прав на эту команду.").await?;
             return Ok(true);
         }
+        self.require_authority(name).await?;
         match name {
             "pin" | "editpin" | "delpin" | "repin" | "pinned" | "unpin" => {
                 self.pinned_command(name, args).await?

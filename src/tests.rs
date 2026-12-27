@@ -26,7 +26,7 @@ impl Fixture {
                     } else {
                         "member"
                     };
-                    json!({"status":status,"can_change_info":true,"can_restrict_members":true, "user":{"id":uid,"first_name":"Test"}})
+                    json!({"status":status,"can_change_info":true,"can_restrict_members":true,"can_delete_messages":true,"can_pin_messages":true,"user":{"id":uid,"first_name":"Test"}})
                 }
                 "getChat" => {
                     json!({"id":body["chat_id"],"title":"Группа","type":"supergroup","permissions":app::permissions(true)})
@@ -1714,5 +1714,34 @@ async fn external_edits_between_member_lookups_invalidate_a_mute_button() -> Res
         f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
         true
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_with_only_pin_rights_cannot_punish_or_undo_a_mute() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.message(-1001, 10, 1, "/mute 42 10m").await?;
+    let k = callback_for(
+        f.requests("sendMessage").last().unwrap(),
+        "✅ Снять ограничение",
+    );
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let mut v = base(method, body)?;
+        if method == "getChatMember" && body["user_id"] == 10 {
+            v["can_restrict_members"] = json!(false);
+            v["can_delete_messages"] = json!(false);
+        }
+        Ok(v)
+    }));
+    assert!(f.message(-1001, 10, 2, "/ban 42").await.is_err());
+    assert!(f.message(-1001, 10, 3, "/rdelall 42").await.is_err());
+    f.click(-1001, 10, &k).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("deleteAllMessageReactions").is_empty());
+    f.message(-1001, 10, 4, "/pin Объявление").await?;
+    assert_eq!(f.requests("pinChatMessage").len(), 1);
     Ok(())
 }

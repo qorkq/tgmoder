@@ -228,6 +228,7 @@ impl Context<'_> {
                     matches!(action, "mute" | "ban") && self.allowed(action) && present(member),
                     "Нельзя применить это наказание."
                 );
+                self.require_authority(action).await?;
                 let seconds = op[6..].parse::<i64>()?;
                 let answer = self.punish(id, action, seconds, "").await?;
                 self.notice_card(answer)?
