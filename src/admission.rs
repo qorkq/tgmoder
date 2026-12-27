@@ -7,6 +7,53 @@ use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
 use tgmoderator::storage::AdmissionEvent as Metric;
 
+/// Telegram callbacks and the Mini App share a decision, not a string prefix.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CheckResult {
+    Passed,
+    Quiet,
+    Limited,
+    Approved,
+    Queued,
+    Continue,
+    Wrong,
+    Refused,
+    Closed,
+    Ineligible,
+    Outdated,
+    PermissionsChanged,
+}
+
+impl CheckResult {
+    pub(crate) fn passed(self) -> bool {
+        matches!(
+            self,
+            Self::Passed | Self::Quiet | Self::Limited | Self::Approved | Self::Queued
+        )
+    }
+
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::Passed => "Готово! Теперь можно писать в группе.",
+            Self::Quiet => "Вы прошли проверку. Писать можно будет после окончания режима тишины.",
+            Self::Limited => {
+                "Вы прошли проверку. Сейчас в группе действуют ограничения для новых участников."
+            }
+            Self::Approved => "Заявка одобрена. Добро пожаловать в группу!",
+            Self::Queued => "Проверка пройдена. Решение по заявке примет администратор.",
+            Self::Continue => "Правила приняты. Пройдите проверку в следующем сообщении.",
+            Self::Wrong => "Ответ не подошёл. Проверка завершена.",
+            Self::Refused => "Вы отказались принять правила. Проверка завершена.",
+            Self::Closed => "Сейчас вступить в эту группу нельзя.",
+            Self::Ineligible => "Заявка отклонена по условиям входа в группу.",
+            Self::Outdated => "Эта кнопка относится к другой или уже завершённой проверке.",
+            Self::PermissionsChanged => {
+                "Ваши права в группе уже изменились. Я оставил их как есть."
+            }
+        }
+    }
+}
+
 fn id(v: &Value) -> i64 {
     v["id"].as_i64().unwrap_or_default()
 }
@@ -1140,7 +1187,7 @@ impl Context<'_> {
         let state = self.store.get(&key, self.now)?;
         // A retry of the expiry job can extend storage TTL, never the deadline.
         if state["expires"].as_i64().is_none_or(|t| t <= self.now) {
-            return Ok("Это чужая или устаревшая проверка.".into());
+            return Ok(CheckResult::Outdated.message().into());
         }
         let Some(correct) = check_button(
             &state,
@@ -1150,24 +1197,32 @@ impl Context<'_> {
             self.actor(),
             id(self.bot),
         ) else {
-            return Ok("Это чужая или устаревшая проверка.".into());
+            return Ok(CheckResult::Outdated.message().into());
         };
-        self.finish_challenge(&state, correct).await
+        Ok(self
+            .finish_challenge(&state, correct)
+            .await?
+            .message()
+            .to_owned())
     }
 
-    pub(crate) async fn finish_challenge(&self, state: &Value, correct: bool) -> Result<String> {
+    pub(crate) async fn finish_challenge(
+        &self,
+        state: &Value,
+        correct: bool,
+    ) -> Result<CheckResult> {
         let key = self.admission_key("captcha");
         let until = state["expires"].as_i64().unwrap_or_default();
         let mut claimed = state.clone();
         if until <= self.now || state["answering"].is_boolean() || !state["nonce"].is_string() {
-            return Ok("Это чужая или устаревшая проверка.".into());
+            return Ok(CheckResult::Outdated);
         }
         claimed["answering"] = json!(correct);
         if !self
             .store
             .replace_state(&key, state, &claimed, until.max(self.now + 90))?
         {
-            return Ok("Это чужая или устаревшая проверка.".into());
+            return Ok(CheckResult::Outdated);
         }
         let outcome = self.complete_challenge(&claimed, correct).await;
         if outcome.is_err() {
@@ -1196,16 +1251,20 @@ impl Context<'_> {
         outcome
     }
 
-    async fn complete_challenge(&self, state: &Value, correct: bool) -> Result<String> {
+    async fn complete_challenge(&self, state: &Value, correct: bool) -> Result<CheckResult> {
         if !correct {
             self.challenge_failure(state).await?;
-            return Ok("Неверный ответ. Проверка не пройдена.".into());
+            return Ok(if state["mode"] == "rules" {
+                CheckResult::Refused
+            } else {
+                CheckResult::Wrong
+            });
         }
         if state["request"] == true {
             let mode = self.admission_mode()?;
             if mode == Request::Decline {
                 self.resolve_challenge(state, false).await?;
-                return Ok("Вступление закрыто.".into());
+                return Ok(CheckResult::Closed);
             }
             if state["thenCaptcha"] == true
                 && self.config["botGuard"] == true
@@ -1224,7 +1283,7 @@ impl Context<'_> {
                     Some(state),
                 )
                 .await?;
-                return Ok("Правила приняты. Осталось пройти капчу.".into());
+                return Ok(CheckResult::Continue);
             }
             let manual = state["manual"] == true
                 || matches!(
@@ -1233,12 +1292,12 @@ impl Context<'_> {
                 );
             if !manual && !self.request_profile_ok().await? {
                 self.resolve_challenge(state, false).await?;
-                return Ok("Заявка отклонена по правилам группы.".into());
+                return Ok(CheckResult::Ineligible);
             }
             let key = self.admission_key("verified");
             let proof = json!({"nonce":state["nonce"]});
             if self.store.get(&self.admission_key("captcha"), 0)? != *state {
-                return Ok("Проверка уже завершилась или была заменена.".into());
+                return Ok(CheckResult::Outdated);
             }
             self.store
                 .put(&key, &proof, self.now + if manual { 86400 } else { 300 })?;
@@ -1261,7 +1320,7 @@ impl Context<'_> {
                     ),
                 )
                 .await;
-                return Ok("Проверка пройдена. Заявка ожидает решения администратора.".into());
+                return Ok(CheckResult::Queued);
             }
             if state["guard"] != true {
                 let ctx = Context {
@@ -1286,12 +1345,12 @@ impl Context<'_> {
             }
             if self.store.get(&self.admission_key("captcha"), 0)? != *state {
                 self.store.remove_state(&key, &proof)?;
-                return Ok("Проверка уже завершилась или была заменена.".into());
+                return Ok(CheckResult::Outdated);
             }
             if self.shared_block()? {
                 self.store.remove_state(&key, &proof)?;
                 self.resolve_challenge(state, false).await?;
-                return Ok("Вступление закрыто.".into());
+                return Ok(CheckResult::Closed);
             }
             if let Err(e) = self.resolve_challenge(state, true).await {
                 self.store.remove_state(&key, &proof)?;
@@ -1303,7 +1362,7 @@ impl Context<'_> {
                 &format!("✅ Заявка одобрена после проверки · {}", self.actor()),
             )
             .await;
-            Ok("Заявка одобрена! Добро пожаловать!".into())
+            Ok(CheckResult::Approved)
         } else {
             let live = self.admission_member(self.actor()).await?;
             if self.store.get(&self.admission_key("captcha"), 0)? != *state
@@ -1314,7 +1373,7 @@ impl Context<'_> {
                     "ℹ️ Проверка остановлена. Права участника уже изменены.",
                 )
                 .await;
-                return Ok("Права уже изменены администратором.".into());
+                return Ok(CheckResult::PermissionsChanged);
             }
             let group = Context {
                 chat: &state["chat"],
@@ -1338,13 +1397,12 @@ impl Context<'_> {
             }
             self.log_captcha(state, "✅ Капча пройдена.").await;
             Ok(if crate::group_modes::quiet(self.config, self.now) {
-                "Проверка пройдена. В группе пока действует режим полной тишины."
+                CheckResult::Quiet
             } else if limited {
-                "Проверка пройдена! В группе действуют ограничения для новых участников."
+                CheckResult::Limited
             } else {
-                "Проверка пройдена! Теперь можно писать."
-            }
-            .into())
+                CheckResult::Passed
+            })
         }
     }
 }

@@ -226,7 +226,14 @@ async fn staged_requests_expire_and_obey_manual_approval_and_refusal() -> Result
             assert!(session::finish(&guard.app, submit(), 115).await.is_err());
             guard.app.sweep(115).await?;
         } else {
-            session::finish(&guard.app, submit(), 110).await?;
+            let reply = session::finish(&guard.app, submit(), 110).await?;
+            assert_eq!(reply["passed"], case != "refuse");
+            let message = text(&reply["message"]);
+            match case {
+                "manual" => assert!(message.contains("примет администратор")),
+                "refuse" => assert!(message.contains("отказались принять правила")),
+                _ => assert!(message.contains("одобрена")),
+            }
         }
         assert!(session::finish(&guard.app, submit(), 116).await.is_err());
         assert_eq!(guard.results(), vec![result]);

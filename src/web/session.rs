@@ -164,9 +164,15 @@ pub(super) async fn finish(app: &App, submission: Submission, now: i64) -> Resul
     let cfg = app.admission_config(num(&group["id"]), now)?;
     let ctx = app.context(group, &state["user"], &Value::Null, &cfg, "user", now);
     let status = ctx.finish_challenge(&state, correct).await?;
-    let passed = correct
-        && (status.starts_with("Проверка пройдена") || status.starts_with("Заявка одобрена"));
-    Ok(json!({"done":true,"passed":passed,"message":status}))
+    let status = if submission.answer["rules"] == false
+        && status == crate::admission::CheckResult::Wrong
+        && state["web"]["rules"].is_string()
+    {
+        crate::admission::CheckResult::Refused
+    } else {
+        status
+    };
+    Ok(json!({"done":true,"passed":status.passed(),"message":status.message()}))
 }
 
 impl App {
@@ -183,7 +189,7 @@ impl App {
         let group = &state["chat"];
         let cfg = self.config(num(&group["id"]))?;
         let ctx = self.context(group, user, &Value::Null, &cfg, "user", now);
-        self.api.send(actor,json!({"text":format!("🧠 Проверка для группы «{}»\n\nНажмите кнопку. После успешной проверки вы сможете писать в группе.",text(&group["title"])),
+        self.api.send(actor,json!({"text":format!("Проверка для группы «{}»\n\nОткройте задание. После проверки вернитесь в группу.",text(&group["title"])),
             "reply_markup":{"inline_keyboard":[[button(&ctx,token,true)?]]}})).await?;
         Ok(())
     }
