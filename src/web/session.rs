@@ -8,7 +8,6 @@ use crate::{
 use anyhow::{Context as _, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use std::time::Duration;
 
 pub fn new_id() -> String {
     format!("{:032x}", rand::random::<u128>())
@@ -238,12 +237,16 @@ impl Context<'_> {
     }
 
     pub(crate) async fn answer_join_query(&self, query: &str, result: &str) -> Result<()> {
-        self.api
-            .call(
-                "answerChatJoinRequestQuery",
-                json!({"chat_join_request_query_id":query,"result":result}),
-            )
-            .await?;
+        ensure!(
+            self.api
+                .call(
+                    "answerChatJoinRequestQuery",
+                    json!({"chat_join_request_query_id":query,"result":result}),
+                )
+                .await?
+                == true,
+            "Telegram не подтвердил решение по заявке."
+        );
         Ok(())
     }
 
@@ -254,8 +257,13 @@ impl Context<'_> {
         base: Option<reqwest::Url>,
     ) -> Result<bool> {
         let cfg = self.config;
+        let window = crate::join_deadline::Window::new(request, self.now);
+        let Some(budget) = window.work(6) else {
+            window.answer(self, query, "queue").await?;
+            return Ok(true);
+        };
         if cfg["botGuard"] != true || base.is_none() {
-            self.answer_join_query(query, "queue").await?;
+            window.answer(self, query, "queue").await?;
             // A queued request can still be handled via the temporary private
             // chat. Never approve a request simply because HTTPS is unavailable.
             return Ok(request["user_chat_id"].is_null()
@@ -270,7 +278,7 @@ impl Context<'_> {
             "guard_button"
         };
         if web_config::missing(mode).is_some() {
-            self.answer_join_query(query, "queue").await?;
+            window.answer(self, query, "queue").await?;
             return Ok(true);
         }
         let key = challenge_key(self.group(), self.actor());
@@ -287,11 +295,11 @@ impl Context<'_> {
         self.store.put(&key, &state, expires)?;
         if let Err(e) = register(self, &state) {
             self.store.remove_state(&key, &state)?;
-            self.answer_join_query(query, "queue").await?;
+            window.answer(self, query, "queue").await?;
             return Err(e);
         }
         let sent = tokio::time::timeout(
-            Duration::from_secs(6),
+            budget,
             self.api.call(
                 "sendChatJoinRequestWebApp",
                 json!({
@@ -300,10 +308,10 @@ impl Context<'_> {
             ),
         )
         .await;
-        if !matches!(sent, Ok(Ok(_))) {
+        if !matches!(sent, Ok(Ok(Value::Bool(true)))) {
             self.store.remove_state(&key, &state)?;
             forget(self, &state)?;
-            self.answer_join_query(query, "queue").await?;
+            window.answer(self, query, "queue").await?;
             return Ok(true);
         }
         Ok(true)

@@ -5172,3 +5172,57 @@ async fn private_polls_have_a_bound_author_and_settings_revision() -> Result<()>
     assert!(cleared["repeatPoll50"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn late_queries_cannot_approve_or_replace_the_current_challenge() -> Result<()> {
+    let f = Fixture::new()?;
+    let request = |date: i64, query: &str| json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"user_chat_id":42000,"query_id":query,"date":date}});
+    f.app
+        .store
+        .save(-1001, &json!({"approval":"auto","avatar":"ban"}), 100)?;
+    f.app.update(&request(92, "last-seconds"), 100).await?;
+    assert_eq!(
+        f.requests("answerChatJoinRequestQuery"),
+        [json!({"chat_join_request_query_id":"last-seconds","result":"queue"})]
+    );
+    assert!(f.requests("getUserProfilePhotos").is_empty());
+    f.app.store.save(
+        -1001,
+        &json!({"botGuard":true,"guardCaptcha":true,"guardMode":"math"}),
+        100,
+    )?;
+    f.app.update(&request(98, "active"), 100).await?;
+    let state = f.app.store.get("captcha:-1001:42", 100)?;
+    assert_eq!(state["mode"], "math");
+    assert_eq!(state["target"], 42000);
+    f.app.update(&request(97, "arrived-later"), 101).await?;
+    f.app.update(&request(98, "active"), 102).await?;
+    assert_eq!(f.app.store.get("captcha:-1001:42", 102)?, state);
+    assert!(f.requests("deleteMessage").is_empty());
+    f.app.update(&request(100, "expired"), 115).await?;
+    assert!(f.app.store.get("captcha:-1001:42", 116)?.is_null());
+    assert_eq!(f.requests("answerChatJoinRequestQuery").len(), 2);
+    assert_eq!(f.requests("sendMessage").len(), 1);
+    assert_eq!(f.requests("deleteMessage").len(), 1);
+    assert!(f.requests("approveChatJoinRequest").is_empty());
+    assert!(f.requests("declineChatJoinRequest").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_delayed_classic_request_only_uses_the_remaining_private_chat_lifetime() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app
+        .store
+        .save(-1001, &json!({"approval":"captcha","captchaTime":240}), 100)?;
+    let request = |id, date| json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":id},"user_chat_id":42000,"date":date}});
+    f.app.update(&request(42, 120), 370).await?;
+    let state = f.app.store.get("captcha:-1001:42", 370)?;
+    assert_eq!(state["expires"], 415);
+    f.app.update(&request(43, 70), 370).await?;
+    assert!(f.app.store.get("captcha:-1001:43", 0)?.is_null());
+    assert_eq!(f.requests("sendMessage").len(), 1);
+    assert!(f.requests("approveChatJoinRequest").is_empty());
+    assert!(f.requests("declineChatJoinRequest").is_empty());
+    Ok(())
+}

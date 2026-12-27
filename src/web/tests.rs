@@ -454,3 +454,44 @@ async fn administrator_web_trial_and_native_join_never_share_authority() -> Resu
     )));
     Ok(())
 }
+
+#[tokio::test]
+async fn late_or_unconfirmed_web_app_never_leaves_an_approvable_session() -> Result<()> {
+    for late in [true, false] {
+        let mut g = Guard::new()?;
+        let base = g.app.api.mock.take().unwrap();
+        g.app.api.mock = Some(Box::new(move |method, body| {
+            let v = base(method, body)?;
+            if method == "sendChatJoinRequestWebApp" {
+                return Ok(json!(false));
+            }
+            Ok(v)
+        }));
+        let req = json!({"chat":{"id":GROUP},"from":{"id":MEMBER},"user_chat_id":42000,
+            "date":if late{92}else{100},"query_id":"abc"});
+        let cfg = json!({"botGuard":true,"guardCaptcha":true,"guardMode":"quiz"});
+        let ctx = g
+            .app
+            .context(&req["chat"], &req["from"], &req, &cfg, "user", 100);
+        assert!(
+            ctx.native_guard(&req, "abc", Some("https://example.org/admit/".parse()?))
+                .await?
+        );
+        assert!(g.app.store.get("captcha:-1001:42", 0)?.is_null());
+        assert_eq!(g.results(), vec!["queue"]);
+        let calls = g.calls.borrow();
+        let starts = calls
+            .iter()
+            .filter(|(k, _)| k == "sendChatJoinRequestWebApp")
+            .count();
+        assert_eq!(starts, usize::from(!late));
+        for (_, v) in calls
+            .iter()
+            .filter(|(k, _)| k == "sendChatJoinRequestWebApp")
+        {
+            let code = text(&v["web_app_url"]).split_once("?s=").unwrap().1;
+            assert!(g.app.store.get(&format!("web:{code}"), 0)?.is_null());
+        }
+    }
+    Ok(())
+}

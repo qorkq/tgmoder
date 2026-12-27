@@ -18,6 +18,7 @@ mod groups;
 mod guard_status;
 mod image_challenge;
 mod invites;
+mod join_deadline;
 mod local_models;
 mod media_scan;
 mod member_cards;
@@ -108,8 +109,9 @@ impl App {
                     if now - num(&challenge["expires"]) >= 240 {
                         self.store.remove_state(&key, &challenge)?;
                     } else {
+                        let wait = api::retry_after(&e).unwrap_or(15);
                         self.store
-                            .replace_state(&key, &challenge, &challenge, now + 15)?;
+                            .replace_state(&key, &challenge, &challenge, now + wait)?;
                     }
                 }
             }

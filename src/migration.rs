@@ -196,6 +196,8 @@ fn state(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
         "joinmsg",
         "verified",
         "guard-greeted",
+        "guard-seen",
+        "request-date",
         "subscription-ok",
         "post",
         "scan",

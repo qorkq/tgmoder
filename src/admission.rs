@@ -445,6 +445,27 @@ impl Context<'_> {
         {
             return Ok(());
         }
+        // Ignore an older event before touching the live challenge or proof.
+        // Query IDs identify duplicates, while dates distinguish separate joins.
+        if let Some(sent) = request["date"].as_i64().filter(|t| *t > 0) {
+            let dated = self.admission_key("request-date");
+            if self
+                .store
+                .get(&dated, self.now)?
+                .as_i64()
+                .is_some_and(|last| last > sent)
+                || sent > self.now.saturating_add(60)
+            {
+                return Ok(());
+            }
+            self.store.put(&dated, &json!(sent), self.now + 86400)?;
+        }
+        let age = crate::join_deadline::age(request, self.now);
+        let expired = query.is_some() && age >= 10;
+        if expired && previous["request"] == false {
+            // A delayed request cannot cancel a captcha issued after joining.
+            return Ok(());
+        }
         // Invalidate the previous ticket synchronously. Deleting its Telegram
         // messages can wait until after the time-critical query is answered.
         if previous.is_object() {
@@ -453,7 +474,13 @@ impl Context<'_> {
         }
         self.store.remove(&self.admission_key("verified"))?;
         self.store.remove(&self.admission_key("guard-greeted"))?;
-        let result = self.process_request(request, query).await;
+        let result = if expired {
+            // A newer request invalidates the previous private challenge even
+            // when the new query itself has already timed out at Telegram.
+            Ok(())
+        } else {
+            self.process_request(request, query).await
+        };
         if let Some(seen) = marker
             && result.is_ok()
         {
@@ -468,15 +495,15 @@ impl Context<'_> {
     async fn process_request(&self, request: &Value, query: Option<&str>) -> Result<()> {
         let mode = self.admission_mode()?;
         if let Some(query) = query {
+            let window = crate::join_deadline::Window::new(request, self.now);
             match mode {
-                Request::Decline => return self.answer_join_query(query, "decline").await,
-                Request::Queue => return self.answer_join_query(query, "queue").await,
+                Request::Decline => return window.answer(self, query, "decline").await,
+                Request::Queue => return window.answer(self, query, "queue").await,
                 Request::Approve => {
-                    let result = tokio::time::timeout(
-                        std::time::Duration::from_secs(4),
-                        self.request_profile_ok(),
-                    )
-                    .await;
+                    let Some(budget) = window.work(4) else {
+                        return window.answer(self, query, "queue").await;
+                    };
+                    let result = tokio::time::timeout(budget, self.request_profile_ok()).await;
                     let decision = match result {
                         Ok(Ok(true)) if !self.shared_block()? => "approve",
                         Ok(Ok(true)) => "decline",
@@ -487,7 +514,7 @@ impl Context<'_> {
                         }
                         Err(_) => "queue",
                     };
-                    return self.answer_join_query(query, decision).await;
+                    return window.answer(self, query, decision).await;
                 }
                 Request::Challenge { .. } => {
                     if self
@@ -507,6 +534,12 @@ impl Context<'_> {
                     .await
             }
             Request::Challenge { math, manual } => {
+                let remaining = 295 - crate::join_deadline::age(request, self.now);
+                if remaining < 15 {
+                    // The temporary chat can no longer host a complete check.
+                    // Do not approve, decline, or start a penalty timer.
+                    return Ok(());
+                }
                 let target = request["user_chat_id"]
                     .as_i64()
                     .context("У заявки нет личного чата")?;
@@ -571,7 +604,11 @@ impl Context<'_> {
         } else {
             mode
         };
-        let max_time = if request { 240 } else { 1800 };
+        let max_time = if request {
+            (295 - crate::join_deadline::age(self.message, self.now)).clamp(15, 240)
+        } else {
+            1800
+        };
         let timeout = self.config["captchaTime"]
             .as_i64()
             .unwrap_or(180)
@@ -653,7 +690,21 @@ impl Context<'_> {
         // A batched update may have waited while other users were processed.
         // Use the time Telegram actually posted the question. An until_date
         // less than 30 seconds in the future would create a permanent mute.
-        let deadline = message["date"].as_i64().unwrap_or(self.now).max(self.now) + timeout;
+        let sent = message["date"].as_i64().unwrap_or(self.now).max(self.now);
+        let mut deadline = sent + timeout;
+        if request
+            && after_rules.is_none()
+            && let Some(at) = self.message["date"].as_i64().filter(|v| *v > 0)
+        {
+            deadline = deadline.min(at.saturating_add(295));
+            if deadline - sent < 15 {
+                // Sending the welcome/rules can itself use up the remaining
+                // private-chat lifetime. Do not punish an impossible challenge.
+                self.remove_prompt(&json!({"target":target,"message_id":mid,"extra":extra}))
+                    .await;
+                return Ok(());
+            }
+        }
         let deadline = after_rules.map_or(deadline, |end| deadline.min(end));
         let until = deadline + 90;
         let target = message["chat"]["id"].as_i64().unwrap_or(target);
@@ -864,8 +915,13 @@ impl Context<'_> {
                 // Keep the rejection pending and let the expiry job retry it.
                 let mut failed = claimed.clone();
                 failed["expires"] = json!(self.now);
+                let wait = outcome
+                    .as_ref()
+                    .err()
+                    .and_then(crate::api::retry_after)
+                    .unwrap_or(5);
                 self.store
-                    .replace_state(&key, &claimed, &failed, self.now + 5)?;
+                    .replace_state(&key, &claimed, &failed, self.now + wait)?;
             }
         } else {
             self.store.remove_state(&key, &claimed)?;
