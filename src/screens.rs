@@ -1,0 +1,265 @@
+//! Telegram messages shared by the private menu and the group settings.
+use serde_json::{Value, json};
+
+pub(super) type Rows = Vec<Vec<Value>>;
+
+#[derive(Clone, Copy)]
+pub(super) struct Lang(pub bool);
+
+impl Lang {
+    pub fn pick<'a>(self, ru: &'a str, en: &'a str) -> &'a str {
+        if self.0 { en } else { ru }
+    }
+
+    fn go(self, ru: &str, en: &str, target: &str) -> Value {
+        let suffix = self.pick("", "_en");
+        button(self.pick(ru, en), format!("h:{target}{suffix}"))
+    }
+}
+
+pub(super) fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+pub(super) fn button(text: &str, data: impl AsRef<str>) -> Value {
+    json!({"text": text, "callback_data": data.as_ref()})
+}
+
+pub(super) fn screen(text: &str, rows: Rows) -> Value {
+    json!({"text":text,"parse_mode":"HTML","reply_markup":{"inline_keyboard":rows}})
+}
+
+fn link(text: &str, url: &str) -> Value {
+    json!({"text":text,"url":url})
+}
+
+pub fn home(bot: &Value, en: bool) -> Value {
+    let l = Lang(en);
+    let username = bot["username"].as_str().unwrap_or_default();
+    let name = escape(bot["first_name"].as_str().unwrap_or(username));
+    let url = format!("https://t.me/{username}");
+    let text = if en {
+        format!(
+            "👋 <b>Hello!</b>\n{name} helps you manage your groups safely.\n\n👉 Add me to a supergroup, make me an <b>administrator</b> and send /settings in the group.\n\n❓ Open /help to see commands and examples."
+        )
+    } else {
+        format!(
+            "👋 <b>Привет!</b>\n{name} поможет вам легко и безопасно управлять вашими группами!\n\n👉 Добавьте меня в супергруппу и сделайте меня <b>Администратором</b>, чтобы я сразу же начал действовать!\n\n❓ <b>КАКИЕ КОМАНДЫ?</b>\nНажмите /help, чтобы увидеть все команды и то, как они работают!"
+        )
+    };
+    screen(
+        &text,
+        vec![
+            vec![
+                link(
+                    l.pick("👥 Группа", "👥 Group"),
+                    &format!(
+                        "{url}?startgroup=true&admin=delete_messages+restrict_members+invite_users+pin_messages"
+                    ),
+                ),
+                link(
+                    l.pick("Канал 📢", "Channel 📢"),
+                    &format!("{url}?startchannel&admin=post_messages"),
+                ),
+            ],
+            vec![
+                l.go("⛑ Поддержка", "⛑ Support", "main"),
+                l.go("Информация 💬", "Information 💬", "info"),
+            ],
+            vec![button(
+                l.pick("🇷🇺 Languages 🇷🇺", "🇬🇧 Languages 🇬🇧"),
+                "h:languages",
+            )],
+        ],
+    )
+}
+
+pub(super) fn roles(l: Lang) -> &'static str {
+    l.pick(
+        "<b>🎩 Роли пользователей</b>
+
+Укажите ID или ответьте на сообщение. Например, <code>/role 123456 moderator</code>. Список назначений открывается командой <code>/list roles</code>.
+
+<code>cofounder</code> — сооснователь, назначает владелец
+<code>moderator</code> — наказания и предупреждения
+<code>manager</code>, <code>cleaner</code> — удаление сообщений
+<code>muter</code> — мут и снятие мута
+<code>helper</code> — помощник команды
+<code>free</code> — исключение из фильтров
+<code>user</code> — снять роль
+
+Быстрые команды — /mod, /unmod, /free и /unfree.",
+        "<b>🎩 User roles</b>
+
+Reply to a member or include an ID, e.g. <code>/role 123456 moderator</code>. Use <code>/list roles</code> to view assignments.
+
+<code>cofounder</code> — appointed by the owner
+<code>moderator</code> — sanctions and warnings
+<code>manager</code>, <code>cleaner</code> — delete messages
+<code>muter</code> — mute and unmute
+<code>helper</code> — staff helper
+<code>free</code> — exempt from filters
+<code>user</code> — remove the role
+
+Shortcuts — /mod, /unmod, /free and /unfree."
+    )
+}
+
+pub fn help(page: &str) -> Value {
+    let l = Lang(page.ends_with("_en"));
+    let page = page.strip_suffix("_en").unwrap_or(page);
+    let back = l.go("🔙 Вернуться к помощи", "🔙 Back to help", "main");
+    let text = match page {
+        "languages" => return screen("🇷🇺 Выберите язык · 🇬🇧 Choose a language", vec![vec![button("🇷🇺 Русский","h:home"),button("🇬🇧 English","h:home_en")]]),
+        "pro" => return screen(l.pick("<b>Руководства Pro</b>\n\nНастройте уведомления команды и роли участников.", "<b>Pro guides</b>\n\nLearn how to configure staff notifications and member roles."), vec![
+            vec![l.go("👷 Установить группу Персонала","👷 Set staff group","team")],
+            vec![l.go("🎩 Роли пользователей","🎩 User roles","roles")],vec![back]
+        ]),
+        "basic" => l.pick(
+            "<b>Базовые команды</b>
+
+👮🏻 Для администраторов и модераторов
+🕵🏻 Для администраторов
+
+👮🏻 /reload обновляет список администраторов и их права.
+🕵🏻 /settings открывает настройки группы.
+
+👮🏻 /ban запрещает пользователю возвращаться в группу.
+👮🏻 /mute разрешает только чтение.
+👮🏻 /kick исключает участника с возможностью вернуться по ссылке.
+👮🏻 /unban снимает блокировку.
+👮🏻 /unmute возвращает право писать.
+
+👮🏻 /info показывает данные участника.
+👮🏻 /infopvt отправляет те же данные в личном чате.
+◻️ /staff показывает команду группы.
+◻️ /rules и /link показывают правила и ссылку группы.
+
+Ответьте на сообщение участника или укажите его ID. Например, <code>/mute 15м флуд</code> в ответ на сообщение.",
+            "<b>Basic commands</b>
+
+👮🏻 Administrators and moderators
+🕵🏻 Administrators
+
+👮🏻 /reload refreshes administrator permissions.
+🕵🏻 /settings opens group settings.
+👮🏻 /ban prevents a member from rejoining.
+👮🏻 /mute restricts a member to reading.
+👮🏻 /kick removes a member who may rejoin later.
+👮🏻 /unban lifts a ban.
+👮🏻 /unmute restores posting.
+👮🏻 /info shows member details.
+👮🏻 /infopvt sends those details privately.
+◻️ /staff lists group staff.
+◻️ /rules and /link show the group rules and link.
+
+Reply to a message or include the user ID. For example, reply with <code>/mute 15m flooding</code>."
+        ),
+        "advanced" => l.pick(
+            "<b>Дополнительные команды</b>
+
+<b>Управление предупреждениями</b>
+👮🏻 /warn добавляет предупреждение.
+👮🏻 /unwarn снимает одно предупреждение.
+👮🏻 /warns показывает предупреждения.
+🕵🏻 /delwarn удаляет сообщение и предупреждает автора.
+
+🛃 /del удаляет сообщение, на которое вы ответили.
+🛃 /logdel сохраняет копию в канале событий перед удалением.
+◻️ /me отправляет ваши данные и сведения о группе в личный чат.
+🕵🏻 /send публикует HTML от имени бота. Пример — <code>/send &lt;b&gt;Привет, мир!&lt;/b&gt;</code>
+🕵🏻 /intervention передаёт запрос в группу персонала, если её подключил администратор.
+🕵🏻 /fileid в ответ на стикер или GIF показывает его ID.
+
+Для личных ответов сначала отправьте боту /start в личном чате.",
+            "<b>Advanced commands</b>
+
+/warn adds a warning.
+/unwarn removes one warning.
+/warns shows warnings.
+/delwarn deletes a message and warns its author.
+/del deletes the message you replied to.
+/logdel archives a copy in the log channel before deleting.
+/me sends your member and group details privately.
+/send posts formatted HTML as the bot, e.g. <code>/send &lt;b&gt;Hello!&lt;/b&gt;</code>
+/intervention calls for help in the configured staff chat.
+/fileid shows the ID of the sticker or GIF you replied to.
+
+Send /start in a private chat first to receive private replies."
+        ),
+        "expert" => l.pick(
+            "<b>Команды для экспертов</b>
+
+👥 /geturl выдаёт ссылку на сообщение, на которое вы ответили.
+🕵🏻 <code>/inactives 30</code> показывает в личке участников без сообщений за 30 дней.
+
+<b>Закреплённые сообщения</b>
+🕵🏻 /pin закрепляет сообщение в ответе или публикует и закрепляет ваш текст.
+🕵🏻 /editpin меняет текст закреплённого сообщения бота.
+🕵🏻 /delpin удаляет закреплённое сообщение.
+🕵🏻 /repin повторно закрепляет сообщение с уведомлением.
+👥 /pinned находит последний закреп.
+
+🕵🏻 /list отправляет в личку список участников и число их сообщений.
+🕵🏻 <code>/list roles</code> показывает особые роли.
+🕵🏻 /graphic показывает график вступлений.
+🕵🏻 /trend показывает динамику группы.
+
+В статистику попадают события, которые получил бот.",
+            "<b>Expert commands</b>
+
+/geturl links to the message you replied to.
+<code>/inactives 30</code> lists users inactive for 30 days.
+
+/pin pins a reply or posts and pins your text.
+/editpin edits a pinned bot message.
+/delpin deletes the pinned message.
+/repin pins it again with a notification.
+/pinned links to the latest pin.
+
+/list lists observed users and message counts.
+<code>/list roles</code> lists special roles.
+/graphic charts joins.
+/trend shows group growth.
+
+Statistics start when the bot joins."
+        ),
+        "team" => l.pick(
+            "<b>👷 Группа персонала</b>\n\nДобавьте бота в закрытую группу команды. Убедитесь, что он может там писать. В основной группе откройте /settings → 🆘 @Admin → «Группа персонала» и отправьте числовой ID закрытой группы.\n\nВключите приём жалоб, чтобы участники могли позвать команду через @admin или /report. Администраторы могут написать <code>/intervention нужна помощь</code> в ответ на сообщение.",
+            "<b>👷 Staff group</b>\n\nAdd the bot to your private staff group and let it post there. In the moderated group, open /settings → 🆘 @Admin → Staff chat and enter the staff group’s numeric ID.\n\nEnable reports so members can call staff with @admin or /report. Administrators may reply with <code>/intervention please help</code>."
+        ),
+        "roles" => roles(l),
+        "info" => l.pick(
+            "<b>Информация</b>\n\nДайте боту права удалять сообщения, ограничивать участников, обрабатывать заявки и закреплять сообщения для соответствующих команд. Откройте /settings в группе.\n\nДля модерации сохраняются настройки группы, сведения об участниках, активность и предупреждения. Если администратор подключил журнал, копии удаляемых через /logdel сообщений попадают в этот канал.",
+            "<b>Information</b>\n\nGrant permission to delete messages, restrict members, manage join requests and pin messages for the corresponding features. Open /settings in the group.\n\nThe bot stores group settings, member details, activity and warnings. Administrators may configure a log channel for /logdel copies."
+        ),
+        "clone" => l.pick(
+            "<b>👾 Создать клон-бота</b>\n\n1. Создайте бота в @BotFather командой /newbot.\n2. Скачайте проект по кнопке ниже и следуйте инструкции в README.\n3. Укажите токен в настройках своей копии и запустите её на сервере.\n4. Добавьте бота в группу, назначьте администратором и отправьте /settings.\n\nНе пересылайте токен в чат.",
+            "<b>👾 Create a clone</b>\n\n1. Create a bot with /newbot in @BotFather.\n2. Download the source code below and follow the README.\n3. Configure your token and run your copy on a server.\n4. Add the bot to a group, promote it and send /settings.\n\nNever send tokens in chat."
+        ),
+        _ => return screen(l.pick("Добро пожаловать в меню поддержки!", "Welcome to the help menu!"), vec![
+            vec![l.go("💁🏻‍♂️ Основные","💁🏻‍♂️ Basic","basic"),l.go("Продвинутые 🙋🏻‍♂️","Advanced 🙋🏻‍♂️","advanced")],
+            vec![l.go("🕵🏻 Эксперт","🕵🏻 Expert","expert"),l.go("Профессиональные 🤘🏻","Professional 🤘🏻","pro")],
+            vec![l.go("👾 Создать клон-бота","👾 Create a clone","clone")],
+            vec![l.go("🔙 Назад","🔙 Back","home")]
+        ])
+    };
+    let mut rows = vec![];
+    if page == "clone" {
+        rows.push(vec![
+            link("🤖 BotFather", "https://t.me/BotFather"),
+            link(
+                l.pick("Исходный код", "Source code"),
+                "https://github.com/qorkq/tgmoder",
+            ),
+        ]);
+    }
+    rows.push(vec![match page {
+        "roles" | "team" => l.go("🔙 Руководства Pro", "🔙 Pro guides", "pro"),
+        "info" => l.go("🔙 Назад", "🔙 Back", "home"),
+        _ => back,
+    }]);
+    screen(text, rows)
+}

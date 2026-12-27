@@ -1,0 +1,1594 @@
+//! Configuration schema, validation and Telegram inline keyboards.
+//! The caller authenticates the administrator before reading or editing a group.
+#[path = "screens.rs"]
+mod screens;
+use regex::Regex;
+use screens::{Lang, Rows, button, escape, screen};
+pub use screens::{help, home};
+use serde_json::{Map, Value, json};
+use std::sync::LazyLock;
+
+type Item = (&'static str, &'static str, &'static str);
+const MAIN: &[&[Item]] = &[
+    &[
+        ("rules", "📜 Правила", "📜 Rules"),
+        ("spam", "📨 Антиспам", "📨 Anti-spam"),
+    ],
+    &[
+        ("welcome", "💬 Приветствие", "💬 Welcome"),
+        ("flood", "🗣 Антифлуд", "🗣 Anti-flood"),
+    ],
+    &[
+        ("goodbye", "👋🏻 Прощание", "👋🏻 Goodbye"),
+        ("alphabet", "🕉 Алфавиты", "🕉 Alphabets"),
+    ],
+    &[
+        ("captcha", "🧠 Капча", "🧠 Captcha"),
+        ("checks", "🔦 Проверки", "🔦 Checks"),
+    ],
+    &[
+        ("admin", "🆘 @Admin", "🆘 @Admin"),
+        ("block", "🔐 Блокировки", "🔐 Blocks"),
+    ],
+    &[
+        ("media", "📸 Медиа", "📸 Media"),
+        ("porn", "🔞 Фильтр порно", "🔞 Adult content"),
+    ],
+    &[
+        ("warnings", "❗️ Предупреждения", "❗️ Warnings"),
+        ("night", "🌒 Ночной режим", "🌒 Night mode"),
+    ],
+    &[
+        ("mentions", "🛎 Упоминание", "🛎 Mentions"),
+        ("link", "🔗 Ссылка группы", "🔗 Group link"),
+    ],
+    &[("guard", "🕵🏻 Бот-страж 🆕", "🕵🏻 Guard bot 🆕")],
+    &[("approval", "📬 Режим одобрения", "📬 Approval mode")],
+    &[("delete", "🗑 Удаление сообщений", "🗑 Delete messages")],
+];
+const MORE: &[&[Item]] = &[
+    &[("topics", "🗂 Темы", "🗂 Topics")],
+    &[("words", "🔤 Запрещенные слова", "🔤 Banned words")],
+    &[(
+        "repeat",
+        "🕑 Повторяющиеся сообщения",
+        "🕑 Recurring messages",
+    )],
+    &[(
+        "users",
+        "👥 Управление пользователями",
+        "👥 User management",
+    )],
+    &[("hidden", "🐣 Скрытые пользователи", "🐣 Hidden users")],
+    &[(
+        "discussion",
+        "📣 Группа обсуждения 🆕",
+        "📣 Discussion group 🆕",
+    )],
+    &[("custom", "📱 Персональные команды", "📱 Custom commands")],
+    &[(
+        "magic",
+        "🎭 Волшебные Стикеры и GIF",
+        "🎭 Magic stickers and GIFs",
+    )],
+    &[("length", "📏 Длина сообщения", "📏 Message length")],
+    &[(
+        "channels",
+        "📢 Управление каналами 🆕",
+        "📢 Channel management 🆕",
+    )],
+    &[
+        ("permissions", "🖋 Разрешения", "🖋 Permissions"),
+        ("log", "🔍 Канал событий", "🔍 Log channel"),
+    ],
+];
+const ACTIONS: &[Item] = &[
+    ("off", "❌ Выключено", "❌ Off"),
+    ("delete", "🗑 Удалить", "🗑 Delete"),
+    ("warn", "❗️ Варн", "❗️ Warn"),
+    ("mute", "🔇 Мут", "🔇 Mute"),
+    ("kick", "👢 Кик", "👢 Kick"),
+    ("ban", "🚫 Бан", "🚫 Ban"),
+];
+const SANCTIONS: &[Item] = &[ACTIONS[3], ACTIONS[4], ACTIONS[5]];
+const APPROVAL: &[Item] = &[
+    ("off", "❌ Не обрабатывать", "❌ Ignore"),
+    ("auto", "✅ Принимать", "✅ Approve"),
+    ("captcha", "🧠 Капча", "🧠 Captcha"),
+    ("manual", "👤 Вручную", "👤 Manual"),
+    ("decline", "⛔ Отклонять", "⛔ Decline"),
+];
+const SCRIPTS: &[Item] = &[
+    ("arabic", "Арабский", "Arabic"),
+    ("cyrillic", "Кириллица", "Cyrillic"),
+    ("latin", "Латиница", "Latin"),
+    ("chinese", "Китайский", "Chinese"),
+    ("hebrew", "Иврит", "Hebrew"),
+    ("devanagari", "Деванагари", "Devanagari"),
+];
+const MEDIA: &[Item] = &[
+    ("photo", "Фото", "Photos"),
+    ("video", "Видео", "Videos"),
+    ("animation", "GIF", "GIFs"),
+    ("sticker", "Стикеры", "Stickers"),
+    ("video_note", "Кружки", "Video notes"),
+    ("voice", "Голосовые", "Voice"),
+    ("audio", "Музыка", "Audio"),
+    ("document", "Файлы", "Files"),
+    ("poll", "Опросы", "Polls"),
+    ("dice", "Кости", "Dice"),
+    ("contact", "Контакты", "Contacts"),
+    ("location", "Геопозиция", "Locations"),
+    ("venue", "Места", "Venues"),
+    ("game", "Игры", "Games"),
+];
+const LANGUAGES: &[Item] = &[
+    ("ru", "🇷🇺 Русский", "🇷🇺 Русский"),
+    ("en", "🇬🇧 English", "🇬🇧 English"),
+];
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Toggle(bool),
+    Choice(&'static [Item], &'static str),
+    Multi(&'static [Item]),
+    Number { initial: i64, min: i64, max: i64 },
+    Time(&'static str),
+    Text,
+    Link,
+    Chat,
+    Ids,
+    Domains,
+    Words,
+    Commands,
+    Custom,
+    Magic,
+}
+use Kind::*;
+
+#[derive(Clone, Copy)]
+struct Field {
+    page: &'static str,
+    key: &'static str,
+    ru: &'static str,
+    en: &'static str,
+    kind: Kind,
+}
+
+const fn field(
+    page: &'static str,
+    key: &'static str,
+    ru: &'static str,
+    en: &'static str,
+    kind: Kind,
+) -> Field {
+    Field {
+        page,
+        key,
+        ru,
+        en,
+        kind,
+    }
+}
+const fn number(initial: i64, min: i64, max: i64) -> Kind {
+    Number { initial, min, max }
+}
+const PENALTY: Kind = Choice(ACTIONS, "off");
+const FIELDS: &[Field] = &[
+    field("lang", "lang", "Язык", "Language", Choice(LANGUAGES, "ru")),
+    field("rules", "rules", "Текст правил", "Rules text", Text),
+    field("spam", "links", "Внешние ссылки", "Web links", PENALTY),
+    field(
+        "spam",
+        "telegram",
+        "Ссылки Telegram",
+        "Telegram links",
+        PENALTY,
+    ),
+    field("spam", "forward", "Пересылки", "Forwards", PENALTY),
+    field("spam", "quote", "Цитаты", "Quotes", PENALTY),
+    field(
+        "spam",
+        "allowedLinks",
+        "Разрешённые ссылки",
+        "Allowed links",
+        Domains,
+    ),
+    field(
+        "welcome",
+        "welcomeOn",
+        "Приветствовать",
+        "Welcome members",
+        Toggle(false),
+    ),
+    field(
+        "welcome",
+        "welcome",
+        "Текст приветствия",
+        "Welcome text",
+        Text,
+    ),
+    field(
+        "flood",
+        "floodLimit",
+        "Сообщения",
+        "Messages",
+        number(5, 1, 100),
+    ),
+    field(
+        "flood",
+        "floodWindow",
+        "Время, сек.",
+        "Time, sec",
+        number(3, 1, 300),
+    ),
+    field(
+        "flood",
+        "flood",
+        "Наказание",
+        "Action",
+        Choice(ACTIONS, "delete"),
+    ),
+    field(
+        "flood",
+        "floodDelete",
+        "Удалять сообщения",
+        "Delete messages",
+        Toggle(true),
+    ),
+    field(
+        "goodbye",
+        "goodbyeOn",
+        "Прощаться",
+        "Say goodbye",
+        Toggle(false),
+    ),
+    field("goodbye", "goodbye", "Текст прощания", "Goodbye text", Text),
+    field("alphabet", "alphabet", "Наказание", "Action", PENALTY),
+    field(
+        "alphabet",
+        "alphabets",
+        "Алфавиты",
+        "Alphabets",
+        Multi(SCRIPTS),
+    ),
+    field(
+        "captcha",
+        "captcha",
+        "Капча при входе",
+        "Challenge on join",
+        Toggle(false),
+    ),
+    field(
+        "captcha",
+        "captchaTime",
+        "Время на ответ, сек.",
+        "Timeout, sec",
+        number(120, 30, 240),
+    ),
+    field(
+        "captcha",
+        "captchaAction",
+        "При неудаче",
+        "On failure",
+        Choice(SANCTIONS, "kick"),
+    ),
+    field(
+        "checks",
+        "checkJoin",
+        "Проверять при входе",
+        "Check on join",
+        Toggle(true),
+    ),
+    field(
+        "checks",
+        "checks",
+        "Нет @username",
+        "Missing @username",
+        PENALTY,
+    ),
+    field("checks", "surname", "Нет фамилии", "No last name", PENALTY),
+    field(
+        "checks",
+        "avatar",
+        "Нет фото профиля",
+        "No profile picture",
+        PENALTY,
+    ),
+    field(
+        "checks",
+        "subscription",
+        "Нет подписки",
+        "Not subscribed",
+        PENALTY,
+    ),
+    field(
+        "checks",
+        "requiredChannel",
+        "Канал для подписки",
+        "Required channel",
+        Chat,
+    ),
+    field(
+        "checks",
+        "nameFilter",
+        "Алфавиты в имени",
+        "Name scripts",
+        PENALTY,
+    ),
+    field(
+        "checks",
+        "nameAlphabets",
+        "Алфавиты в имени",
+        "Name scripts",
+        Multi(SCRIPTS),
+    ),
+    field(
+        "checks",
+        "spamName",
+        "Спам в имени",
+        "Spam in name",
+        PENALTY,
+    ),
+    field(
+        "checks",
+        "checkInvite",
+        "Не приглашены участники",
+        "Too few invites",
+        PENALTY,
+    ),
+    field(
+        "checks",
+        "inviteCount",
+        "Сколько пригласить",
+        "Required invites",
+        number(1, 1, 100),
+    ),
+    field(
+        "admin",
+        "reports",
+        "Принимать жалобы",
+        "Receive reports",
+        Toggle(false),
+    ),
+    field("admin", "staffChat", "Группа персонала", "Staff chat", Chat),
+    field("block", "blacklist", "Чёрный список", "Blacklist", Ids),
+    field(
+        "block",
+        "lockJoin",
+        "Запретить вход",
+        "Block new members",
+        Toggle(false),
+    ),
+    field(
+        "block",
+        "lockLeave",
+        "Бан вышедших",
+        "Ban members who leave",
+        Toggle(false),
+    ),
+    field(
+        "block",
+        "lockRejoin",
+        "Бан за выход в течение 60 сек.",
+        "Ban if leaving within 60 sec",
+        Toggle(false),
+    ),
+    field(
+        "block",
+        "lockMass",
+        "Блокировать массовый вход",
+        "Block mass joins",
+        Toggle(false),
+    ),
+    field(
+        "block",
+        "blockBots",
+        "Запретить добавление ботов",
+        "Block adding bots",
+        Toggle(false),
+    ),
+    field(
+        "block",
+        "block",
+        "Чужие команды",
+        "Other bots’ commands",
+        PENALTY,
+    ),
+    field(
+        "block",
+        "repeated",
+        "Повтор текста",
+        "Duplicate text",
+        PENALTY,
+    ),
+    field("media", "media", "Наказание", "Action", PENALTY),
+    field(
+        "media",
+        "mediaTypes",
+        "Типы медиа",
+        "Media types",
+        Multi(MEDIA),
+    ),
+    field("porn", "porn", "Наказание", "Action", PENALTY),
+    field(
+        "warnings",
+        "warnLimit",
+        "Лимит предупреждений",
+        "Warning limit",
+        number(3, 1, 100),
+    ),
+    field(
+        "warnings",
+        "warnAction",
+        "По достижении лимита",
+        "At limit",
+        Choice(SANCTIONS, "mute"),
+    ),
+    field(
+        "warnings",
+        "duration",
+        "Срок наказания, сек.",
+        "Duration, sec",
+        number(3600, 60, 31_536_000),
+    ),
+    field(
+        "warnings",
+        "silent",
+        "Без уведомлений в группе",
+        "Silent automatic actions",
+        Toggle(false),
+    ),
+    field("night", "night", "Наказание", "Action", PENALTY),
+    field("night", "nightStart", "Начало", "Start", Time("23:00")),
+    field("night", "nightEnd", "Окончание", "End", Time("07:00")),
+    field(
+        "night",
+        "timezone",
+        "Смещение от UTC, ч.",
+        "UTC offset, h",
+        number(3, -12, 14),
+    ),
+    field("mentions", "mentions", "Наказание", "Action", PENALTY),
+    field(
+        "mentions",
+        "maxMentions",
+        "Лимит упоминаний",
+        "Mention limit",
+        number(3, 0, 100),
+    ),
+    field("link", "link", "Ссылка группы", "Group URL", Link),
+    field("guard", "botGuard", "Бот-страж", "Guard bot", Toggle(false)),
+    field(
+        "guard",
+        "guardRules",
+        "Показать правила",
+        "Show rules",
+        Toggle(false),
+    ),
+    field(
+        "guard",
+        "guardCaptcha",
+        "Решить пример",
+        "Math challenge",
+        Toggle(false),
+    ),
+    field(
+        "guard",
+        "guardWelcome",
+        "Приветствие в личку",
+        "Private welcome",
+        Toggle(false),
+    ),
+    field(
+        "approval",
+        "approval",
+        "Заявки",
+        "Join requests",
+        Choice(APPROVAL, "off"),
+    ),
+    field(
+        "delete",
+        "deleteService",
+        "Удалять служебные",
+        "Delete service messages",
+        Toggle(false),
+    ),
+    field(
+        "delete",
+        "deleteCommands",
+        "Удалять команды",
+        "Delete commands",
+        Toggle(false),
+    ),
+    field(
+        "delete",
+        "keepMessages",
+        "Оставлять сообщения нарушителей",
+        "Keep offending messages",
+        Toggle(false),
+    ),
+    field(
+        "topics",
+        "topicIds",
+        "Закрытые темы",
+        "Restricted topics",
+        Ids,
+    ),
+    field("words", "words", "Наказание", "Action", PENALTY),
+    field(
+        "words",
+        "bannedWords",
+        "Слова и фразы",
+        "Words and phrases",
+        Words,
+    ),
+    field(
+        "repeat",
+        "repeatText",
+        "Текст публикации",
+        "Message text",
+        Text,
+    ),
+    field(
+        "repeat",
+        "repeatMinutes",
+        "Интервал, мин.",
+        "Interval, min",
+        number(60, 1, 43200),
+    ),
+    field(
+        "hidden",
+        "hideUsers",
+        "Скрывать данные",
+        "Hide details",
+        Toggle(false),
+    ),
+    field(
+        "discussion",
+        "discussionOnly",
+        "Только комментарии",
+        "Comments only",
+        Toggle(false),
+    ),
+    field(
+        "custom",
+        "custom",
+        "Персональные команды",
+        "Custom commands",
+        Custom,
+    ),
+    field("magic", "magic", "Привязки", "Bindings", Magic),
+    field("length", "length", "Наказание", "Action", PENALTY),
+    field(
+        "length",
+        "maxLength",
+        "Максимум символов",
+        "Character limit",
+        number(1000, 1, 4096),
+    ),
+    field(
+        "channels",
+        "channel",
+        "От имени канала",
+        "Posted as a channel",
+        PENALTY,
+    ),
+    field(
+        "permissions",
+        "adminOnly",
+        "Только для администраторов",
+        "Admins only",
+        Commands,
+    ),
+    field("log", "logChat", "Канал событий", "Log channel", Chat),
+];
+
+impl Kind {
+    fn initial(self) -> Value {
+        match self {
+            Toggle(v) => Value::Bool(v),
+            Number { initial, .. } => initial.into(),
+            Choice(_, v) | Time(v) => v.into(),
+            Chat => 0.into(),
+            Text | Link => "".into(),
+            Custom | Magic => json!({}),
+            Multi(_) | Ids | Domains | Words | Commands => json!([]),
+        }
+    }
+
+    fn clearable(self) -> bool {
+        !matches!(self, Number { .. } | Toggle(_) | Choice(..) | Time(_))
+    }
+}
+
+pub fn defaults() -> Value {
+    Value::Object(
+        FIELDS
+            .iter()
+            .map(|f| (f.key.to_owned(), f.kind.initial()))
+            .collect(),
+    )
+}
+
+fn find(key: &str) -> Option<&'static Field> {
+    FIELDS.iter().find(|f| f.key == key)
+}
+
+fn short(text: &str, max: usize) -> String {
+    if text.chars().count() > max {
+        let mut result: String = text.chars().take(max - 1).collect();
+        result.push('…');
+        result
+    } else {
+        text.to_owned()
+    }
+}
+
+fn display(value: &Value, l: Lang) -> String {
+    let result = match value {
+        Value::Array(values) => values
+            .iter()
+            .map(|v| display(v, l))
+            .collect::<Vec<_>>()
+            .join(", "),
+        Value::Object(entries) => entries
+            .iter()
+            .map(|(k, v)| format!("{k} = {}", display(v, l)))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        _ => value.to_string(),
+    };
+    if result.is_empty() {
+        l.pick("Не задано", "Not set").into()
+    } else {
+        result
+    }
+}
+
+impl Field {
+    fn hint(&self, l: Lang) -> Option<String> {
+        let s = match self.kind {
+            Toggle(_) | Choice(..) | Multi(_) => return None,
+            Number {min,max,..} => return Some(if l.0 { format!("Enter an integer from {min} to {max}.") } else { format!("Введите целое число от {min} до {max}.") }),
+            Time(_) => l.pick("Введите время в формате ЧЧ:ММ, например 22:30.", "Enter a time in HH:MM format, e.g. 22:30."),
+            Chat if self.key == "requiredChannel" => l.pick("Пришлите ID канала, например -1001234567890. Для проверки подписки назначьте бота администратором канала.", "Send the channel ID, e.g. -1001234567890. Make the bot a channel administrator to check subscriptions."),
+            Chat => l.pick("Пришлите ID группы или канала, например -1001234567890. Боту нужны права отправлять сообщения.", "Send a group or channel ID, e.g. -1001234567890. Allow the bot to post there."),
+            Link => l.pick("Пришлите ссылку https://t.me/… на группу или приглашение.", "Send a group URL or an invite link starting with https://t.me/."),
+            Text if matches!(self.key, "welcome"|"goodbye") => l.pick("Пришлите текст. Подстановки — {name}, {username}, {id}, {group}.", "Send the text. Placeholders — {name}, {username}, {id}, {group}."),
+            Text => l.pick("Пришлите текст одним сообщением.", "Send the text in one message."),
+            Domains => l.pick("Пришлите домены или ссылки через запятую, например example.org, t.me/example.", "Send domains or links separated by commas, e.g. example.org, t.me/example."),
+            Words => l.pick("До 100 слов или фраз по 100 символов. Разделяйте запятыми или переносами строк.", "Up to 100 words or phrases, 100 characters each. Use commas or new lines."),
+            Commands => l.pick("Укажите команды без слэша через запятую, например staff, link, admin.", "List command names without the slash, separated by commas, e.g. staff, link, admin."),
+            Ids => l.pick("Отправьте до 100 числовых ID через запятую.", "Send up to 100 numeric IDs separated by commas."),
+            Custom => l.pick("До 50 строк по образцу /site = Наш сайт example.org. Каждая команда на новой строке.", "Up to 50 entries, one per line. Example — /site = Our website is example.org"),
+            Magic => l.pick("До 50 строк по образцу file_unique_id = /mute 30м спам. Новый список заменяет предыдущий.", "Up to 50 entries such as file_unique_id = /mute 30m spam. Each list replaces the previous one."),
+        };
+        Some(s.into())
+    }
+
+    fn parse(&self, input: &str) -> Option<Value> {
+        static TIME: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^([01][0-9]|2[0-3]):[0-5][0-9]$").unwrap());
+        static GROUP_LINK: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"^https://(t\.me|telegram\.me)/([A-Za-z][A-Za-z0-9_]{2,31}|(\+|joinchat/)[A-Za-z0-9_-]{4,128})/?$").unwrap()
+        });
+        static DOMAIN: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?i)^(https?://)?[\p{L}0-9-]+(\.[\p{L}0-9-]+)+(/[^\s,]*)?$").unwrap()
+        });
+        let text = input.trim();
+        if text.is_empty() || text.encode_utf16().count() > 4096 {
+            return None;
+        }
+        if text == "-" && self.kind.clearable() {
+            return Some(self.kind.initial());
+        }
+        let next = match self.kind {
+            Text => text.into(),
+            Time(_) if TIME.is_match(text) => text.into(),
+            Link if GROUP_LINK.is_match(text) => text.into(),
+            Number { min, max, .. } => text
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (min..=max).contains(n))?
+                .into(),
+            Chat => text
+                .parse::<i64>()
+                .ok()
+                .filter(|n| (-9_007_199_254_740_991..=0).contains(n))?
+                .into(),
+            Ids => {
+                let max = if self.key == "topicIds" {
+                    i32::MAX as u64
+                } else {
+                    9_007_199_254_740_991
+                };
+                let mut ids = Vec::new();
+                for token in text
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                {
+                    let id = token
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|id| (1..=max).contains(id))?;
+                    if !ids.contains(&id) {
+                        ids.push(id)
+                    }
+                    if ids.len() > 100 {
+                        return None;
+                    }
+                }
+                if ids.is_empty() {
+                    return None;
+                }
+                json!(ids)
+            }
+            Domains | Commands | Words | Multi(_) => {
+                let mut values = Vec::new();
+                for token in text
+                    .split([',', '\n'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let s = if matches!(self.kind, Domains) {
+                        token.to_owned()
+                    } else {
+                        token.to_lowercase()
+                    };
+                    let valid = match self.kind {
+                        Domains => s.len() <= 255 && DOMAIN.is_match(&s),
+                        Commands => valid_name(&s),
+                        Words => s.chars().count() <= 100,
+                        Multi(options) => options.iter().any(|o| o.0 == s),
+                        _ => false,
+                    };
+                    if !valid {
+                        return None;
+                    }
+                    if !values.contains(&s) {
+                        values.push(s)
+                    }
+                    if values.len() > 100 {
+                        return None;
+                    }
+                }
+                if values.is_empty() {
+                    return None;
+                }
+                json!(values)
+            }
+            Custom | Magic => parse_bindings(text, matches!(self.kind, Magic))?,
+            _ => return None,
+        };
+        Some(next)
+    }
+}
+
+fn valid_name(s: &str) -> bool {
+    (1..=32).contains(&s.chars().count()) && s.chars().all(|c| c == '_' || c.is_alphanumeric())
+}
+
+fn parse_bindings(text: &str, magic: bool) -> Option<Value> {
+    let mut result = Map::new();
+    for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        let (key, value) = line.split_once('=')?;
+        let (key, value) = (key.trim(), value.trim());
+        let (key, value) = if magic {
+            let cmd = value.strip_prefix('/').unwrap_or(value);
+            if !(1..=128).contains(&key.len())
+                || !key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                || !valid_name(cmd.split_whitespace().next()?)
+            {
+                return None;
+            }
+            (key.to_owned(), cmd)
+        } else {
+            let key = key.strip_prefix('/').unwrap_or(key).to_lowercase();
+            if !valid_name(&key) {
+                return None;
+            }
+            (key, value)
+        };
+        if value.is_empty()
+            || result.len() >= 50
+            || result.contains_key(&key)
+            || matches!(key.as_str(), "constructor" | "prototype" | "__proto__")
+        {
+            return None;
+        }
+        result.insert(key, value.into());
+    }
+    (!result.is_empty()).then_some(Value::Object(result))
+}
+
+pub fn prompt(key: &str, config: &Value) -> Option<String> {
+    let f = find(key)?;
+    let l = Lang(config["lang"] == "en");
+    let hint = f.hint(l)?;
+    let clear = if f.kind.clearable() {
+        l.pick(" Для очистки отправьте «-».", " Send “-” to clear.")
+    } else {
+        ""
+    };
+    let current = config.get(key).cloned().unwrap_or_else(|| f.kind.initial());
+    Some(format!(
+        "{}\n\n{hint}{clear}\n\n{} — {}\n\n{}",
+        l.pick(f.ru, f.en),
+        l.pick("Сейчас", "Current value"),
+        short(&display(&current, l), 1500),
+        l.pick("/cancel для отмены.", "/cancel to go back.")
+    ))
+}
+
+fn removes_flood(config: &Value) -> bool {
+    match config["flood"].as_str() {
+        Some("off") => false,
+        Some("delete") => true,
+        _ => config["floodDelete"] != false,
+    }
+}
+
+pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    const BAD: &str = "Параметр недоступен. Откройте /settings заново.";
+    let (id, item) = key
+        .split_once('.')
+        .map_or((key, None), |(id, item)| (id, Some(item)));
+    let f = find(id).ok_or(BAD)?;
+    let current = config.get(id).cloned().unwrap_or_else(|| f.kind.initial());
+    let next = match (value, item, f.kind) {
+        (Some(text), None, _) => f.parse(text).ok_or_else(|| {
+            format!(
+                "Значение не подходит. {}",
+                f.hint(Lang(false)).as_deref().unwrap_or(BAD)
+            )
+        })?,
+        (None, None, Toggle(default)) => {
+            let on = if id == "floodDelete" {
+                removes_flood(config)
+            } else {
+                current.as_bool().unwrap_or(default)
+            };
+            Value::Bool(!on)
+        }
+        (None, Some(name), Choice(options, _)) if options.iter().any(|o| o.0 == name) => {
+            name.into()
+        }
+        (None, None, Choice(options, _)) => {
+            let index = options
+                .iter()
+                .position(|o| current == o.0)
+                .map_or(0, |i| (i + 1) % options.len());
+            options[index].0.into()
+        }
+        (None, Some(name), Multi(options)) if options.iter().any(|o| o.0 == name) => {
+            let mut list = current.as_array().cloned().unwrap_or_default();
+            if list.iter().any(|v| v == name) {
+                list.retain(|v| v != name);
+            } else {
+                list.push(name.into());
+            }
+            Value::Array(list)
+        }
+        _ => return Err(BAD.into()),
+    };
+    let mut result = config.as_object().cloned().ok_or(BAD)?;
+    result.insert(id.into(), next.clone());
+    // Deletion and the sanction are independent controls on the flood screen.
+    if id == "flood" || id == "floodDelete" {
+        let delete = if id == "floodDelete" {
+            next == true
+        } else {
+            next == "delete" || removes_flood(config)
+        };
+        if matches!(
+            result.get("flood").and_then(Value::as_str),
+            None | Some("off" | "delete")
+        ) {
+            result.insert(
+                "flood".into(),
+                Value::from(if delete { "delete" } else { "off" }),
+            );
+        }
+        result.insert("floodDelete".into(), Value::Bool(delete));
+    }
+    Ok((Value::Object(result), f.page.into()))
+}
+
+fn description(page: &str, l: Lang) -> &'static str {
+    let (ru, en) = match page {
+        "rules" => (
+            "Правила группы доступны участникам по команде /rules.",
+            "Members can read these rules with /rules.",
+        ),
+        "spam" => (
+            "Выберите тип сообщения, чтобы настроить действие при нарушении.",
+            "Select a message type to configure how violations are handled.",
+        ),
+        "welcome" => (
+            "Сообщение для новых участников группы.",
+            "A message to greet new group members.",
+        ),
+        "goodbye" => (
+            "Сообщение после выхода участника из группы.",
+            "A message after a member leaves the group.",
+        ),
+        "flood" => (
+            "Действие сработает, когда участник превысит лимит за указанный интервал. Удаление сообщений можно включить отдельно.",
+            "The action is triggered when a member exceeds the limit within the time window. Deletion works independently.",
+        ),
+        "alphabet" => (
+            "Выберите письменности, которые нужно фильтровать.",
+            "Choose writing systems to filter.",
+        ),
+        "captcha" => (
+            "Установите срок для ответа и действие при неудаче.",
+            "Set a deadline and choose what happens if the check fails.",
+        ),
+        "checks" => (
+            "Назначьте действие для каждой проверки. Для проверки имени используются выбранные алфавиты и список запрещённых слов.",
+            "Choose an action for each check. Name checks use the selected scripts and the banned words list.",
+        ),
+        "admin" => (
+            "Разрешите участникам вызвать команду группы с помощью @admin или /report. Для /intervention укажите чат команды.",
+            "Allow members to call moderators with @admin or /report. Set the staff chat for /intervention.",
+        ),
+        "block" => (
+            "Настройте ограничения на вход и добавление ботов. Защита от массового входа срабатывает при 10 вступлениях за минуту.",
+            "Manage joins and new bots. Mass-join protection triggers at 10 joins in a minute.",
+        ),
+        "media" => (
+            "Выберите типы вложений, на которые будет действовать ограничение.",
+            "Select the types of attachment to restrict.",
+        ),
+        "porn" => (
+            "Фильтр 18+ проверяет текст, подписи и имена файлов. Содержимое фото и видео не анализируется.",
+            "The adult filter checks text, captions and file names. It does not inspect images or video frames.",
+        ),
+        "warnings" => (
+            "Задайте санкцию после последнего предупреждения. Срок применяется к автоматическим ограничениям.",
+            "Set the sanction at the warning limit. Duration applies to automatic restrictions.",
+        ),
+        "night" => (
+            "Ограничение действует с начала до конца интервала в часовом поясе группы.",
+            "Restrict messages during this interval in the group’s time zone.",
+        ),
+        "mentions" => (
+            "Ограничьте количество упоминаний в одном сообщении.",
+            "Limit mentions per message.",
+        ),
+        "link" => (
+            "Участники смогут получить ссылку по команде /link. Для закрытой группы используйте ссылку-приглашение.",
+            "Members can use /link to get this URL. Use an invite link for a private group.",
+        ),
+        "guard" => (
+            "Бот-страж проверяет заявки на вступление в личном чате с новым участником. Выберите, что увидит участник перед одобрением.",
+            "The guard checks join requests in a private conversation. Choose what applicants see before approval.",
+        ),
+        "approval" => (
+            "Выберите, как обрабатывать заявки на вступление. Боту нужны права приглашать участников.",
+            "Choose how to handle join requests. The bot needs permission to invite members.",
+        ),
+        "delete" => (
+            "Управляйте удалением служебных сообщений, команд и сообщений нарушителей.",
+            "Manage cleanup of service messages, commands and violations.",
+        ),
+        "topics" => (
+            "В выбранных темах обычные участники не смогут оставлять сообщения.",
+            "Messages from regular members in selected topics will be removed.",
+        ),
+        "words" => (
+            "Добавьте слова и фразы, которые нельзя публиковать в группе.",
+            "Enter words and phrases that must not be posted in the group.",
+        ),
+        "repeat" => (
+            "Бот будет публиковать сообщение через заданный интервал. Очистите текст, чтобы остановить публикации.",
+            "The bot will post this message at the chosen interval. Clear the text to stop posting.",
+        ),
+        "users" => (
+            "Назначайте роли командой <code>/role ID moderator</code>. Снять роль — <code>/role ID user</code>. Список ролей — <code>/list roles</code>. Список неактивных — <code>/inactives 30</code>.",
+            "Assign roles with <code>/role ID moderator</code>. Use <code>/role ID user</code> to remove a role, <code>/list roles</code> to list roles and <code>/inactives 30</code> to find inactive members.",
+        ),
+        "hidden" => (
+            "Скрывать персональные данные участников в /staff и /info от пользователей без прав администратора.",
+            "Hide personal details in /staff and /info from users without administrator privileges.",
+        ),
+        "discussion" => (
+            "В группе обсуждения разрешить только комментарии под публикациями канала.",
+            "Only allow comments under channel posts in the discussion group.",
+        ),
+        "custom" => (
+            "Каждая команда возвращает указанный текст. Новый список заменяет предыдущий.",
+            "Each custom command sends its configured text. A new list replaces the old one.",
+        ),
+        "magic" => (
+            "Ответьте командой /fileid на стикер или GIF, затем свяжите его ID с командой. Для модерации отправьте стикер в ответ на сообщение нарушителя. Права проверяются как у обычной команды.",
+            "Reply to a sticker or GIF with /fileid, then bind the ID to a command. To moderate, send the sticker in reply to a message. Normal permissions apply.",
+        ),
+        "length" => (
+            "Ограничьте длину текста и подписей к медиа.",
+            "Limit the length of messages and media captions.",
+        ),
+        "channels" => (
+            "Настройте обработку сообщений от имени каналов.",
+            "Manage messages posted on behalf of channels.",
+        ),
+        "permissions" => (
+            "Ограничьте доступ к отдельным командам. Остальные команды сохранят обычные требования к ролям.",
+            "Make selected commands admin-only. All other commands keep their normal role requirements.",
+        ),
+        "log" => (
+            "Укажите закрытый канал для событий модерации и копий сообщений по команде /logdel.",
+            "Choose a private channel for moderation events and message copies saved with /logdel.",
+        ),
+        _ => ("", ""),
+    };
+    l.pick(ru, en)
+}
+
+struct Menu<'a> {
+    chat_id: i64,
+    group: String,
+    lang: Lang,
+    config: &'a Value,
+}
+
+impl Menu<'_> {
+    fn btn(&self, op: &str, label: &str, key: &str) -> Value {
+        button(label, format!("{op}:{}:{key}", self.chat_id))
+    }
+    fn go(&self, label: &str, key: &str) -> Value {
+        self.btn("s", label, key)
+    }
+    fn close(&self) -> Value {
+        button(
+            self.lang.pick("✅ Закрыть", "✅ Close"),
+            format!("x:{}", self.chat_id),
+        )
+    }
+    fn back(&self, page: &str) -> Value {
+        self.go(self.lang.pick("◀️ Назад", "◀️ Back"), page)
+    }
+    fn footer(&self, page: &str) -> Vec<Value> {
+        vec![self.back(page), self.close()]
+    }
+
+    fn header(&self, label: &str) -> String {
+        format!("<b>{label}</b>\n{}", self.group)
+    }
+
+    fn root(&self, more: bool) -> Value {
+        let l = self.lang;
+        let items = if more { MORE } else { MAIN };
+        let mut rows: Rows = items
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|&(key, ru, en)| self.go(l.pick(ru, en), key))
+                    .collect()
+            })
+            .collect();
+        let lang = self.go(l.pick("🇷🇺 Lang", "🇬🇧 Lang"), "lang");
+        rows.push(if more {
+            vec![self.back("main"), self.close(), lang]
+        } else {
+            vec![
+                lang,
+                self.close(),
+                self.go(l.pick("▶️ Другие", "▶️ More"), "more"),
+            ]
+        });
+        let title = self.header(l.pick("ПАРАМЕТРЫ", "SETTINGS"));
+        let instruction = l.pick(
+            "Выберите один из параметров, который вы хотите изменить.",
+            "Choose a setting you would like to change.",
+        );
+        screen(&format!("{title}\n\n<i>{instruction}</i>"), rows)
+    }
+
+    fn choices(&self, key: &str, choices: &[Item], current: &Value) -> Rows {
+        choices
+            .chunks(2)
+            .map(|row| {
+                row.iter()
+                    .map(|&(value, ru, en)| {
+                        let mark = match current.as_array() {
+                            Some(items) if items.iter().any(|v| v == value) => "✅ ",
+                            Some(_) => "▫️ ",
+                            None if current == value => "✓ ",
+                            None => "",
+                        };
+                        self.btn(
+                            "t",
+                            &format!("{mark}{}", self.lang.pick(ru, en)),
+                            &format!("{key}.{value}"),
+                        )
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn flood(&self, text: &str) -> Value {
+        let l = self.lang;
+        let limit = self.config["floodLimit"].as_i64().unwrap_or(5);
+        let window = self.config["floodWindow"].as_i64().unwrap_or(3);
+        let flood = self.config["flood"].as_str().unwrap_or("delete");
+        let delete = if removes_flood(self.config) {
+            "✅"
+        } else {
+            "❌"
+        };
+        let action = |name: &str, ru: &str, en: &str| {
+            let mark = if flood == name || (name == "off" && flood == "delete") {
+                "✓ "
+            } else {
+                ""
+            };
+            self.btn(
+                "t",
+                &format!("{mark}{}", l.pick(ru, en)),
+                &format!("flood.{name}"),
+            )
+        };
+        screen(
+            text,
+            vec![
+                vec![
+                    self.btn(
+                        "e",
+                        &format!("{} · {limit}", l.pick("Сообщения", "Messages")),
+                        "floodLimit",
+                    ),
+                    self.btn(
+                        "e",
+                        &format!(
+                            "{} · {window} {}",
+                            l.pick("Время", "Time"),
+                            l.pick("сек.", "sec")
+                        ),
+                        "floodWindow",
+                    ),
+                ],
+                vec![
+                    action("off", "Выкл", "Off"),
+                    action("warn", "Предупреждение", "Warn"),
+                ],
+                vec![
+                    action("kick", "Исключить", "Kick"),
+                    action("mute", "Ограничить", "Mute"),
+                    action("ban", "Заблокировать", "Ban"),
+                ],
+                vec![self.btn(
+                    "t",
+                    &format!(
+                        "{delete} {}",
+                        l.pick("Удалять сообщения", "Delete messages")
+                    ),
+                    "floodDelete",
+                )],
+                self.footer("main"),
+            ],
+        )
+    }
+
+    fn field_rows(&self, f: &Field, nested: bool, text: &mut String, rows: &mut Rows) {
+        let l = self.lang;
+        let label = l.pick(f.ru, f.en);
+        let current = self
+            .config
+            .get(f.key)
+            .cloned()
+            .unwrap_or_else(|| f.kind.initial());
+        match f.kind {
+            Toggle(_) => {
+                let state = if current == true {
+                    l.pick("✅ Да", "✅ Yes")
+                } else {
+                    l.pick("❌ Нет", "❌ No")
+                };
+                rows.push(vec![self.btn("t", &format!("{label} · {state}"), f.key)]);
+            }
+            Choice(options, _) => {
+                let &(_, ru, en) = options
+                    .iter()
+                    .find(|o| current == o.0)
+                    .unwrap_or(&options[0]);
+                let state = l.pick(ru, en);
+                if nested {
+                    rows.push(vec![
+                        self.go(&format!("{label} · {state}"), &format!("action_{}", f.key)),
+                    ]);
+                } else {
+                    text.push_str(&format!("\n\n<b>{label}</b> — {state}"));
+                    rows.extend(self.choices(f.key, options, &current));
+                }
+            }
+            Multi(options) => rows.extend(self.choices(f.key, options, &current)),
+            _ => {
+                let shown = if matches!(f.kind, Chat) && current == 0 {
+                    l.pick("Не задано", "Not set").to_owned()
+                } else {
+                    display(&current, l)
+                };
+                let caption = if shown.chars().count() > 24
+                    || shown.contains('\n')
+                    || current.is_array()
+                    || current.is_object()
+                {
+                    text.push_str(&format!(
+                        "\n\n<b>{label}</b>\n{}",
+                        escape(&short(&shown, 380))
+                    ));
+                    format!("✏️ {label}")
+                } else {
+                    format!("✏️ {label} · {shown}")
+                };
+                rows.push(vec![self.btn("e", &caption, f.key)]);
+            }
+        }
+    }
+
+    fn render(&self, page: &str) -> Value {
+        let l = self.lang;
+        if page == "roles" {
+            return screen(screens::roles(l), vec![self.footer("users")]);
+        }
+        if page == "lang" {
+            let mut rows = self.choices("lang", LANGUAGES, &Value::from(l.pick("ru", "en")));
+            rows.push(self.footer("main"));
+            return screen(
+                &self.header(l.pick(
+                    "Выберите язык меню группы",
+                    "Choose the group menu language",
+                )),
+                rows,
+            );
+        }
+        if let Some(f) = page.strip_prefix("action_").and_then(find)
+            && let Choice(options, _) = f.kind
+        {
+            let current = self
+                .config
+                .get(f.key)
+                .cloned()
+                .unwrap_or_else(|| f.kind.initial());
+            let mut rows = self.choices(f.key, options, &current);
+            rows.push(self.footer(f.page));
+            return screen(&self.header(l.pick(f.ru, f.en)), rows);
+        }
+        let section = [("main", MAIN), ("more", MORE)]
+            .into_iter()
+            .find_map(|(parent, items)| {
+                items
+                    .iter()
+                    .flat_map(|row| row.iter())
+                    .find(|o| o.0 == page)
+                    .map(|o| (parent, l.pick(o.1, o.2)))
+            });
+        let Some((parent, title)) = section else {
+            return self.root(page == "more");
+        };
+        let mut text = format!("{}\n\n{}", self.header(title), description(page, l));
+        if page == "flood" {
+            return self.flood(&text);
+        }
+        let mut rows = vec![];
+        let controls = FIELDS.iter().filter(|f| f.page == page);
+        let nested = controls
+            .clone()
+            .filter(|f| matches!(f.kind, Choice(..)))
+            .count()
+            > 1;
+        for f in controls {
+            self.field_rows(f, nested, &mut text, &mut rows);
+        }
+        if page == "users" {
+            rows.push(vec![
+                self.go(l.pick("🖋 Разрешения", "🖋 Permissions"), "permissions"),
+                self.go(
+                    l.pick("🐣 Скрытые пользователи", "🐣 Hidden users"),
+                    "hidden",
+                ),
+            ]);
+            rows.push(vec![
+                self.go(l.pick("🎩 Роли пользователей", "🎩 User roles"), "roles"),
+            ]);
+        }
+        rows.push(self.footer(parent));
+        screen(&text, rows)
+    }
+}
+
+pub fn settings(chat: &Value, config: &Value, page: &str) -> Value {
+    let lang = Lang(config["lang"] == "en");
+    let chat_id = chat["id"].as_i64().unwrap_or_default();
+    let title = chat["title"]
+        .as_str()
+        .map(escape)
+        .unwrap_or_else(|| chat_id.to_string());
+    let group = format!("<b>{}</b>: {title}", lang.pick("Группа", "Group"));
+    Menu {
+        chat_id,
+        group,
+        lang,
+        config,
+    }
+    .render(page)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeSet, VecDeque};
+
+    fn chat() -> Value {
+        json!({"id":-1001234567890123_i64, "title":"<script> & Группа"})
+    }
+
+    fn callbacks(view: &Value) -> Vec<&str> {
+        assert_eq!(view["parse_mode"], "HTML");
+        let text = view["text"].as_str().unwrap();
+        assert!(!text.contains("<script>"));
+        assert!((1..=4096).contains(&text.encode_utf16().count()));
+        let mut results = Vec::new();
+        for row in view["reply_markup"]["inline_keyboard"].as_array().unwrap() {
+            let buttons = row.as_array().unwrap();
+            assert!((1..=8).contains(&buttons.len()));
+            for b in buttons {
+                assert!(!b["text"].as_str().unwrap().trim().is_empty());
+                if let Some(url) = b["url"].as_str() {
+                    assert!(url.starts_with("https://"));
+                } else {
+                    let data = b["callback_data"].as_str().unwrap();
+                    assert!((1..=64).contains(&data.len()), "{data}");
+                    results.push(data);
+                }
+            }
+        }
+        assert!((1..=100).contains(&results.len()));
+        results
+    }
+
+    #[test]
+    fn private_menu_links_to_our_bot_and_source() {
+        let bot = json!({"username":"OurBot","first_name":"<script> & Бот"});
+        let mut seen = BTreeSet::new();
+        let mut queue = VecDeque::from(["home".to_string()]);
+        while let Some(page) = queue.pop_front() {
+            if !seen.insert(page.clone()) {
+                continue;
+            }
+            let view = match page.as_str() {
+                "home" | "home_en" => home(&bot, page == "home_en"),
+                _ => help(&page),
+            };
+            for data in callbacks(&view) {
+                queue.push_back(data.strip_prefix("h:").unwrap().into());
+            }
+        }
+        for page in [
+            "home", "basic", "advanced", "expert", "pro", "team", "roles", "info", "clone",
+        ] {
+            assert!(
+                seen.contains(page) && seen.contains(&format!("{page}_en")),
+                "{page}"
+            );
+        }
+        assert!(
+            home(&bot, false)
+                .to_string()
+                .contains("https://t.me/OurBot?startgroup")
+        );
+        assert!(
+            help("clone")
+                .to_string()
+                .contains("https://github.com/qorkq/tgmoder")
+        );
+        assert!(help("basic").to_string().contains("/ban"));
+        assert!(help("advanced").to_string().contains("/intervention"));
+        assert!(help("expert").to_string().contains("/inactives"));
+        assert!(help("roles").to_string().contains("/role"));
+    }
+
+    fn example(key: &str) -> &'static str {
+        match key {
+            "staffChat" | "logChat" | "requiredChannel" => "-1001234567890",
+            "link" => "https://t.me/+fufu2343",
+            "nightStart" | "nightEnd" => "19:30",
+            "allowedLinks" => "example.org, t.me/Example",
+            "topicIds" | "blacklist" => "1, 23",
+            "custom" => "/site = hello",
+            "magic" => "a_B123 = /mute 15m reason",
+            "adminOnly" => "admin,link",
+            "timezone" | "inviteCount" | "floodLimit" => "3",
+            "rules" => "<script> Мои правила </script>",
+            _ => "60",
+        }
+    }
+
+    #[test]
+    fn every_field_reachable_in_both_languages() {
+        for lang in ["ru", "en"] {
+            let mut cfg = defaults();
+            cfg["lang"] = lang.into();
+            let original = cfg.clone();
+            let mut seen = BTreeSet::new();
+            let mut queue = VecDeque::from(["main".to_owned()]);
+            let mut keys = BTreeSet::new();
+            let mut sections = BTreeSet::new();
+            while let Some(page) = queue.pop_front() {
+                if !seen.insert(page.clone()) {
+                    continue;
+                }
+                let view = settings(&chat(), &cfg, &page);
+                for data in callbacks(&view) {
+                    let mut parts = data.split(':');
+                    let ty = parts.next().unwrap();
+                    assert_eq!(parts.next(), Some("-1001234567890123"));
+                    if ty == "x" {
+                        continue;
+                    }
+                    let key = parts.next().unwrap();
+                    assert!(parts.next().is_none());
+                    if ty == "s" {
+                        queue.push_back(key.to_owned());
+                        if matches!(page.as_str(), "main" | "more")
+                            && !matches!(key, "main" | "more" | "lang")
+                        {
+                            sections.insert(key.to_owned());
+                        }
+                    } else {
+                        let value = match ty {
+                            "e" => {
+                                assert!(prompt(key, &cfg).is_some(), "{key}");
+                                Some(example(key))
+                            }
+                            "t" => None,
+                            _ => panic!("Unknown button {data}"),
+                        };
+                        let (updated, dest) =
+                            change(&cfg, key, value).unwrap_or_else(|e| panic!("{data} — {e}"));
+                        keys.insert(key.split('.').next().unwrap().to_owned());
+                        callbacks(&settings(&chat(), &updated, &dest));
+                    }
+                }
+            }
+            assert_eq!(sections.len(), 31);
+            assert_eq!(keys.len(), 77);
+            assert_eq!(keys, cfg.as_object().unwrap().keys().cloned().collect());
+            assert_eq!(cfg, original);
+        }
+    }
+
+    #[test]
+    fn deleting_flood_and_penalizing_are_independent() {
+        let mut cfg = defaults();
+        assert_eq!(cfg["flood"], "delete");
+        assert_eq!(cfg["floodLimit"], 5);
+        assert_eq!(cfg["floodWindow"], 3);
+        let view = settings(&chat(), &cfg, "flood");
+        let rows = &view["reply_markup"]["inline_keyboard"];
+        assert_eq!(rows[0][0]["text"], "Сообщения · 5");
+        assert_eq!(rows[0][1]["text"], "Время · 3 сек.");
+        assert_eq!(rows[1][0]["text"], "✓ Выкл");
+        assert_eq!(rows[2][1]["text"], "Ограничить");
+        assert_eq!(rows[3][0]["text"], "✅ Удалять сообщения");
+        for (key, action, delete) in [
+            ("floodDelete", "off", false),
+            ("flood.mute", "mute", false),
+            ("floodDelete", "mute", true),
+            ("flood.off", "delete", true),
+            ("floodDelete", "off", false),
+            ("floodDelete", "delete", true),
+        ] {
+            cfg = change(&cfg, key, None).unwrap().0;
+            assert_eq!(cfg["flood"], action);
+            assert_eq!(cfg["floodDelete"], delete);
+        }
+    }
+
+    #[test]
+    fn checks_and_guard_are_independent() {
+        let mut cfg = defaults();
+        assert_eq!(cfg["checkJoin"], true);
+        assert_eq!(cfg["inviteCount"], 1);
+        for key in ["guardCaptcha", "guardRules", "guardWelcome", "botGuard"] {
+            cfg = change(&cfg, key, None).unwrap().0;
+            assert_eq!(cfg[key], true);
+            assert_eq!(cfg["blockBots"], false);
+        }
+        for key in [
+            "lockJoin",
+            "lockLeave",
+            "lockRejoin",
+            "lockMass",
+            "blockBots",
+        ] {
+            cfg = change(&cfg, key, None).unwrap().0;
+            assert_eq!(cfg[key], true);
+        }
+        for key in [
+            "quote",
+            "checks",
+            "surname",
+            "avatar",
+            "subscription",
+            "nameFilter",
+            "spamName",
+            "checkInvite",
+        ] {
+            cfg = change(&cfg, &format!("{key}.warn"), None).unwrap().0;
+            assert_eq!(cfg[key], "warn");
+        }
+        cfg = change(&cfg, "nameAlphabets.arabic", None).unwrap().0;
+        assert_eq!(cfg["nameAlphabets"], json!(["arabic"]));
+        assert_eq!(cfg["alphabets"], json!([]));
+        assert_eq!(
+            change(&cfg, "nameAlphabets.arabic", None).unwrap().0["nameAlphabets"],
+            json!([])
+        );
+    }
+
+    #[test]
+    fn editing_preserves_case_and_rejects_malformed_values() {
+        let cfg = defaults();
+        for (key, text, expected) in [
+            ("allowedLinks", "t.me/+AbCd", json!(["t.me/+AbCd"])),
+            (
+                "magic",
+                "abc = /mute 30м спам",
+                json!({"abc":"mute 30м спам"}),
+            ),
+            (
+                "custom",
+                "/TEST = hello\n/usr = мир",
+                json!({"test":"hello","usr":"мир"}),
+            ),
+            ("blacklist", "3, 5 3\n7", json!([3, 5, 7])),
+            (
+                "requiredChannel",
+                "-1001234567890",
+                json!(-1001234567890_i64),
+            ),
+        ] {
+            let updated = change(&cfg, key, Some(text)).unwrap().0;
+            assert_eq!(updated[key], expected);
+            assert_eq!(change(&updated, key, Some("-")).unwrap().0[key], cfg[key]);
+        }
+        for key in [
+            "__proto__",
+            "warnAction.bad",
+            "flood.unknown",
+            "nameAlphabets.bad",
+            "mediaTypes.constructor",
+            "rules",
+            "lang.de",
+        ] {
+            assert!(change(&cfg, key, None).is_err(), "{key}");
+        }
+        for (key, value) in [
+            ("magic", "__proto__ = warn"),
+            ("custom", "prototype = hi"),
+            ("link", "javascript:alert(1)"),
+            ("magic", "abc = "),
+            ("rules", ""),
+            ("logChat", "123"),
+            ("nightStart", "25:90"),
+            ("maxLength", "0"),
+            ("topicIds", "3 NO"),
+            ("requiredChannel", "666"),
+            ("blacklist", "-100"),
+            ("blacklist", "9007199254740993"),
+            ("inviteCount", "0"),
+            ("checkJoin", "yes"),
+        ] {
+            assert!(change(&cfg, key, Some(value)).is_err(), "{key}");
+        }
+        assert!(prompt("constructor", &cfg).is_none());
+    }
+}
