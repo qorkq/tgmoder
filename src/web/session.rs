@@ -158,6 +158,15 @@ pub(super) async fn finish(app: &App, submission: Submission, now: i64) -> Resul
     }
     if state["trial"] == true {
         let message = app.complete_trial(&state, correct, now).await?;
+        if correct && let Some(provider) = submission.provider {
+            let group = num(&state["chat"]["id"]);
+            // Store only the time of this group's last accepted provider trial.
+            // Diagnostics must not expose the identity or verification token.
+            let key = crate::guard_status::trial_key(group, provider);
+            if let Err(e) = app.store.put(&key, &json!(now), now + 7 * 86_400) {
+                eprintln!("Не удалось сохранить время пробной проверки: {e}");
+            }
+        }
         return Ok(json!({"done":true,"passed":correct,"message":message}));
     }
     let group = &state["chat"];

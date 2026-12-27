@@ -625,3 +625,67 @@ async fn native_guard_uses_its_own_timer_and_queues_manual_failures() -> Result<
     assert!(!g.calls.borrow().iter().any(|(op, _)| op == "banChatMember"));
     Ok(())
 }
+
+#[tokio::test]
+async fn only_verified_private_probes_appear_in_group_diagnostics() -> Result<()> {
+    use crate::guard_status::trial_key;
+    use provider::Provider;
+    let g = Guard::new()?;
+    let chat = json!({"id":GROUP,"type":"supergroup","title":"Тест"});
+    let user = json!({"id":MEMBER,"first_name":"Участник"});
+    let config = json!({});
+    let ctx = g
+        .app
+        .context(&chat, &user, &Value::Null, &config, "user", 100);
+    let token = session::new_id();
+    let (web, _) = ctx.web_task("turnstile", false, &token, 180);
+    let trial = json!({"trial":true,"providerTest":true,"guard":true,"mode":"turnstile","web":web,
+        "user":user,"chat":chat,"message_id":77,"expires":280});
+    g.app.store.put("trial:42", &trial, 280)?;
+    session::register(&ctx, &trial)?;
+    let submit = |verified| session::Submission {
+        identity: auth::Identity {
+            actor: MEMBER,
+            group: None,
+            issued: 100,
+            query: None,
+        },
+        token: token.clone(),
+        answer: json!({}),
+        provider: verified,
+        proof_fingerprint: Some("demo-only".into()),
+    };
+    let key = trial_key(GROUP, Provider::Turnstile);
+    assert!(
+        session::finish(&g.app, submit(Some(Provider::HCaptcha)), 119)
+            .await
+            .is_err()
+    );
+    assert!(g.app.store.get(&key, 119)?.is_null());
+    let success = session::finish(&g.app, submit(Some(Provider::Turnstile)), 120).await?;
+    assert_eq!(success["passed"], true);
+    assert!(
+        session::finish(&g.app, submit(Some(Provider::Turnstile)), 121)
+            .await
+            .is_err()
+    );
+    assert_eq!(g.app.store.get(&key, 122)?, 120);
+    for (group, now, found) in [
+        (GROUP, 122, true),
+        (GROUP - 1, 122, false),
+        (GROUP, 121 + 7 * 86400, false),
+    ] {
+        let page = g.app.guard_health(group, &config, now).await?;
+        let body = text(&page["text"]);
+        assert_eq!(
+            body.contains("Cloudflare Turnstile · проба пройдена"),
+            found,
+            "{body}"
+        );
+        assert!(
+            !body.contains("demo-only") && !body.contains(&token) && !body.contains("Участник")
+        );
+    }
+    assert!(g.results().is_empty());
+    Ok(())
+}

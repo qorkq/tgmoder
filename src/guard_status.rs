@@ -33,6 +33,10 @@ pub(crate) async fn enable(api: &Api, me: &Value, requested: bool) -> Result<Val
     Ok(fresh)
 }
 
+pub(crate) fn trial_key(group: i64, provider: crate::web::provider::Provider) -> String {
+    format!("web-probe:{group}:{provider:?}")
+}
+
 fn flag(enabled: bool) -> &'static str {
     if enabled { "✅" } else { "❌" }
 }
@@ -101,7 +105,19 @@ impl App {
             }
             None => "➖ Адрес мини-приложения не задан",
         };
-        let keys = |mode| flag(web_config::missing(mode).is_none());
+        let service = |mode: &str, label: &str| -> Result<String> {
+            let mut line = format!("{} {label}", flag(web_config::missing(mode).is_none()));
+            if let Some(provider) = crate::web::provider::Provider::parse(mode)
+                && let Some(at) = self
+                    .store
+                    .get(&trial_key(group, provider), now)?
+                    .as_i64()
+                    .filter(|v| *v > 0 && *v <= now)
+            {
+                line.push_str(&format!(" · проба пройдена {}", timestamp(at, cfg)));
+            }
+            Ok(line)
+        };
         let report = self.store.admission_stats(group, now, 30)?;
         let when = |metric| report.last(metric).map(|t| timestamp(t, cfg));
         let observations = match (when(Metric::Native), when(Metric::Ordinary)) {
@@ -139,14 +155,14 @@ impl App {
             _ => "на рассмотрении у администраторов",
         };
         let body = format!(
-            "🕵🏻 <b>Проверка подключения</b>\n\n{} Бот поддерживает запросы стража\n{} Право обрабатывать заявки\n{} Право ограничивать участников\n{} Проверки стража в этой группе\n{health}\n\n<b>Адрес и ключи веб-капчи</b>\n{} Cloudflare Turnstile\n{} hCaptcha\n{} Google reCAPTCHA\n\n<b>Решение по заявке</b> — {approval}\n\n<b>Что передал Telegram</b>\n{observations}\n\n{next}",
+            "🕵🏻 <b>Проверка подключения</b>\n\n{} Бот поддерживает запросы стража\n{} Право обрабатывать заявки\n{} Право ограничивать участников\n{} Проверки стража в этой группе\n{health}\n\n<b>Адрес и ключи веб-капчи</b>\n{}\n{}\n{}\n\n<b>Решение по заявке</b> — {approval}\n\n<b>Что передал Telegram</b>\n{observations}\n\n{next}",
             flag(support),
             rights_flag(approve),
             rights_flag(restrict),
             flag(cfg["botGuard"] == true),
-            keys("turnstile"),
-            keys("hcaptcha"),
-            keys("recaptcha")
+            service("turnstile", "Cloudflare Turnstile")?,
+            service("hcaptcha", "hCaptcha")?,
+            service("recaptcha", "Google reCAPTCHA")?
         );
         let mut rows = provider_buttons(group, |mode| web_config::missing(mode).is_none());
         let note = if rows.is_empty() {
