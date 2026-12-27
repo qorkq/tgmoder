@@ -19,17 +19,16 @@ impl Store {
         mid: i64,
         sent: i64,
         seconds: i64,
-        automatic: bool,
+        kind: &str,
     ) -> Result<()> {
         ensure!(
-            chat < 0 && mid > 0 && sent > 0 && (1..=172790).contains(&seconds),
+            crate::settings::REPLY_TIMERS.contains(&kind)
+                && chat < 0
+                && mid > 0
+                && sent > 0
+                && (1..=172790).contains(&seconds),
             "Некорректный таймер ответа."
         );
-        let kind = if automatic {
-            "autoNoticeAfter"
-        } else {
-            "manualNoticeAfter"
-        };
         // Re-read the live settings. A reply still in flight when timers are
         // cancelled must not reintroduce a task after that cancellation.
         self.0
@@ -86,7 +85,7 @@ impl Store {
                 (coalesce(m.role,'user')!='user' OR EXISTS (
                  SELECT 1 FROM named_grants AS g WHERE g.chat=d.chat AND g.member=d.author
                  AND (g.expires=0 OR g.expires>?3))),
-                coalesce(d.kind IN ('manualNoticeAfter','autoNoticeAfter'),0)
+                coalesce(d.kind GLOB '*NoticeAfter',0)
              FROM deletion_queue AS d LEFT JOIN members AS m ON m.chat=d.chat AND m.id=d.author
              WHERE d.chat=?1 AND d.message_id IN (SELECT value FROM json_each(?2))
                AND d.due>0 AND d.due<=?3 AND d.sent>?3-172800 ORDER BY d.due,d.seq",

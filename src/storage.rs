@@ -508,19 +508,18 @@ impl Store {
              WHERE s.chat=?1 AND r.type='object')",
             [chat],
         )?;
-        for key in ["manualNoticeAfter", "autoNoticeAfter"] {
-            if config[key].as_i64().unwrap_or_default() <= 0 {
-                tx.execute(
-                    "UPDATE deletion_queue SET due=0,kind=NULL,author=NULL
-                    WHERE chat=?1 AND due>0 AND kind=?2",
-                    params![chat, key],
-                )?;
-            }
-        }
+        // Reply timers use setting keys ending in NoticeAfter. All other
+        // kinds refer to incoming messages and follow the member timer.
+        tx.execute(
+            "UPDATE deletion_queue SET due=0,kind=NULL,author=NULL
+             WHERE chat=?1 AND due>0 AND kind GLOB '*NoticeAfter'
+             AND coalesce(json_extract((SELECT config FROM settings WHERE chat=?1),'$.'||kind),0)<=0",
+            [chat],
+        )?;
         if config["deleteAfter"].as_i64().unwrap_or_default() == 0 {
             tx.execute(
                 "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0
-                    AND coalesce(kind,'') NOT IN ('manualNoticeAfter','autoNoticeAfter')",
+                    AND coalesce(kind,'') NOT GLOB '*NoticeAfter'",
                 [chat],
             )?;
         } else {
@@ -529,7 +528,7 @@ impl Store {
             if ignore.is_some() || channels {
                 tx.execute(
                     "UPDATE deletion_queue SET due=0,author=NULL,kind=NULL WHERE chat=?1 AND due>0
-                     AND coalesce(kind,'') NOT IN ('manualNoticeAfter','autoNoticeAfter')
+                     AND coalesce(kind,'') NOT GLOB '*NoticeAfter'
                      AND (kind IS NULL OR (?2 AND author<0) OR kind IN (SELECT value FROM json_each(?3)))",
                     params![chat,channels,serde_json::to_string(&ignore)?],
                 )?;

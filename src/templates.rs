@@ -151,6 +151,20 @@ pub async fn send(
     part: &str,
     thread: Option<i64>,
 ) -> Result<Vec<i64>> {
+    send_observed(api, (target, thread), config, key, content, part, |_| {}).await
+}
+
+// Record each successful part immediately. A later API failure can still
+// leave an attachment or the beginning of a long reply visible in the group.
+pub(crate) async fn send_observed(
+    api: &Api,
+    (target, thread): (i64, Option<i64>),
+    config: &Value,
+    key: &str,
+    content: impl Into<RichText>,
+    part: &str,
+    mut delivered: impl FnMut(&Value),
+) -> Result<Vec<i64>> {
     ensure!(
         matches!(part, "text" | "media" | "buttons" | "all"),
         "Укажите часть сообщения для просмотра."
@@ -159,6 +173,7 @@ pub async fn send(
     let mut remember = |message: Value| {
         // A scheduled Telegram post may have ID 0 until it is actually sent.
         if let Some(id) = message["message_id"].as_i64().filter(|n| *n > 0) {
+            delivered(&message);
             ids.push(id);
         }
     };

@@ -242,7 +242,20 @@ impl Context<'_> {
         } else {
             None
         };
-        templates::send(self.api, target, self.config, key, content, "all", topic).await
+        templates::send_observed(
+            self.api,
+            (target, topic),
+            self.config,
+            key,
+            content,
+            "all",
+            |sent| match key {
+                "welcome" => self.track_reply(target, sent, "welcomeNoticeAfter"),
+                "goodbye" => self.track_reply(target, sent, "goodbyeNoticeAfter"),
+                _ => {}
+            },
+        )
+        .await
     }
 
     async fn member_notice(&self, target: i64, key: &str, fallback: &str) -> Result<()> {
@@ -272,11 +285,16 @@ impl Context<'_> {
             .flatten()
             .filter_map(Value::as_i64)
         {
-            if mid > 0 && !sent.contains(&mid) {
-                let _ = self
+            if mid > 0
+                && !sent.contains(&mid)
+                && self
                     .api
                     .call("deleteMessage", json!({"chat_id":target,"message_id":mid}))
-                    .await;
+                    .await
+                    .is_ok_and(|v| v == true)
+                && target == self.group()
+            {
+                self.store.finish_deletions(target, &[mid], None)?;
             }
         }
         Ok(())

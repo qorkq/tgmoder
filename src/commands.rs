@@ -133,7 +133,11 @@ pub fn duration_unit(unit: &str) -> Option<u32> {
 
 // Time is optional. Reject a malformed duration rather than silently issuing
 // a permanent sanction. Telegram treats very short / very long bans as permanent.
-pub fn duration(mut tail: &str) -> Option<(u32, &str)> {
+pub fn duration(tail: &str) -> Option<(u32, &str)> {
+    read_duration(tail, 30)
+}
+
+fn read_duration(mut tail: &str, minimum: u32) -> Option<(u32, &str)> {
     let mut total = 0u32;
     let mut found = false;
     loop {
@@ -168,23 +172,32 @@ pub fn duration(mut tail: &str) -> Option<(u32, &str)> {
         }
         tail = tail.trim_start();
     }
-    if found && !(30..=MAX_DURATION).contains(&total) {
+    if found && !(minimum..=MAX_DURATION).contains(&total) {
         return None;
     }
     Some((total, tail))
 }
 
 pub fn duration_seconds(value: &str) -> Option<i64> {
+    parse_seconds(value, 30)
+}
+
+// Short delays are valid for message cleanup. Never use them for restrictions.
+pub(crate) fn timer_seconds(value: &str) -> Option<i64> {
+    parse_seconds(value, 1)
+}
+
+fn parse_seconds(value: &str, minimum: u32) -> Option<i64> {
     let value = value.trim();
     if matches!(value, "0" | "off" | "выкл" | "навсегда") {
         return Some(0);
     }
     if let Ok(seconds) = value.parse::<u32>() {
-        return (30..=MAX_DURATION)
+        return (minimum..=MAX_DURATION)
             .contains(&seconds)
             .then_some(i64::from(seconds));
     }
-    let (seconds, rest) = duration(value)?;
+    let (seconds, rest) = read_duration(value, minimum)?;
     (seconds > 0 && rest.is_empty()).then_some(i64::from(seconds))
 }
 

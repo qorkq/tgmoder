@@ -139,6 +139,15 @@ const MEDIA: &[Item] = &[
     ("venue", "Места", "Venues"),
     ("game", "Игры", "Games"),
 ];
+pub const REPLY_TIMERS: &[&str] = &[
+    "welcomeNoticeAfter",
+    "goodbyeNoticeAfter",
+    "rulesNoticeAfter",
+    "customNoticeAfter",
+    "autoNoticeAfter",
+    "manualNoticeAfter",
+];
+
 pub const TIMER_KINDS: &[(&str, &str, &str)] = &[
     ("text", "Текст", "Text"),
     ("photo", "Фото", "Photos"),
@@ -1012,6 +1021,34 @@ const FIELDS: &[Field] = &[
         number(0, 0, 172800),
     ),
     field(
+        "delete_welcome",
+        "welcomeNoticeAfter",
+        "Таймер приветствия, сек.",
+        "Welcome timer, seconds",
+        number(0, 0, 172800),
+    ),
+    field(
+        "delete_goodbye",
+        "goodbyeNoticeAfter",
+        "Таймер прощания, сек.",
+        "Farewell timer, seconds",
+        number(0, 0, 172800),
+    ),
+    field(
+        "delete_rules",
+        "rulesNoticeAfter",
+        "Таймер правил, сек.",
+        "Rules timer, seconds",
+        number(0, 0, 172800),
+    ),
+    field(
+        "delete_custom",
+        "customNoticeAfter",
+        "Таймер своих команд, сек.",
+        "Custom command timer, seconds",
+        number(0, 0, 172800),
+    ),
+    field(
         "delete_manual",
         "manualNoticeAfter",
         "Таймер ответа на команду, сек.",
@@ -1433,7 +1470,7 @@ pub fn prompt(key: &str, config: &Value) -> Option<String> {
     }
     let f = find(key)?;
     let l = Lang(config["lang"] == "en");
-    if matches!(key, "autoNoticeAfter" | "manualNoticeAfter") {
+    if REPLY_TIMERS.contains(&key) {
         return Some(l.pick("Через какое время удалить ответ бота? Укажите от 1 секунды до 48 часов, например 10, 5м или 2ч. Введите 0, чтобы оставлять ответы в чате. Для отмены — /cancel.","When should the bot delete the notice? Choose between 1 second and 48 hours, e.g. 10, 5m or 2h. Send 0 to keep notices or /cancel to go back.").into());
     }
     let hint = f.hint(l)?;
@@ -1527,16 +1564,13 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
             json!(n.parse::<i64>().unwrap())
         }
         (None, Some(n), Number { .. })
-            if matches!(id, "manualNoticeAfter" | "autoNoticeAfter")
+            if REPLY_TIMERS.contains(&id)
                 && matches!(n, "0" | "5" | "15" | "30" | "60" | "300" | "3600") =>
         {
             json!(n.parse::<i64>().unwrap())
         }
-        (Some(raw), None, Number { .. })
-            if matches!(id, "deleteAfter" | "manualNoticeAfter" | "autoNoticeAfter") =>
-        {
-            let seconds = raw.trim().parse::<i64>().ok()
-                .or_else(|| crate::commands::duration_seconds(raw))
+        (Some(raw), None, Number { .. }) if id == "deleteAfter" || REPLY_TIMERS.contains(&id) => {
+            let seconds = crate::commands::timer_seconds(raw)
                 .filter(|n| (0..=172800).contains(n))
                 .ok_or("Укажите время от 1 секунды до 48 часов, например 45, 5м или 1ч. Для отключения введите 0.")?;
             json!(seconds)

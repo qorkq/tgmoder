@@ -53,16 +53,12 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
         "delete" => screen(
             tr(
                 en,
-                "🗑 <b>Удаление сообщений</b>\nКакие сообщения вы хотите удалить с помощью бота?",
+                "🗑 <b>Удаление сообщений</b>\n\nЗдесь можно настроить уборку чата и выбрать, как долго хранить сообщения участников и ответы бота.",
                 "🗑 <b>Message deletion</b>\nWhich messages should the bot delete?",
             ),
             vec![
                 go(tr(en, "🤖 Команды", "🤖 Commands"), "delete_commands"),
                 go(tr(en, "🤫 Полная тишина", "🤫 Global silence"), "silence"),
-                go(
-                    tr(en, "🔕 Уведомления о наказаниях", "🔕 Penalty notices"),
-                    "delete_silent",
-                ),
                 go(
                     tr(en, "✍️ Проверка редактирования", "✍️ Edited messages"),
                     "delete_edited",
@@ -72,7 +68,15 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                     "delete_service",
                 ),
                 go(
-                    tr(en, "🕗 Удаление по таймеру", "🕗 Timed deletion"),
+                    tr(en, "🕗 Таймеры ответов бота", "🕗 Bot reply timers"),
+                    "delete_notices",
+                ),
+                go(
+                    tr(
+                        en,
+                        "💬 Таймер сообщений участников",
+                        "💬 Member message timer",
+                    ),
                     "delete_timer",
                 ),
                 go(
@@ -99,9 +103,6 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             tr(en, "🗑 Удалять команды", "🗑 Delete commands"),
             "deleteCommands",
         ),
-        "delete_silent" | "delete_manual" | "delete_automatic" => {
-            notice_timers::panel(chat, config, page)
-        }
         "delete_edited" => simple(
             tr(
                 en,
@@ -179,8 +180,8 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             };
             let body = tr(
                 en,
-                "🕗 <b>Удаление по таймеру</b>\n\nТаймер действует на новые сообщения. Закрепление отменяет таймер сообщения даже после открепления. Чтобы отменить все таймеры в группе, задайте 0. Удаление у границы 48 часов может начаться на несколько секунд раньше.",
-                "🕗 <b>Timed deletion</b>\n\nThe timer applies to new messages. Pinning a message cancels its timer, even if it is later unpinned. Enter 0 to cancel all timers in the group. At the 48-hour limit deletion may start a few seconds early.",
+                "💬 <b>Таймер сообщений участников</b>\n\nТаймер действует на новые сообщения участников. Закрепление отменяет таймер сообщения даже после открепления. Введите 0, чтобы отключить этот таймер. Сроки для ответов бота останутся прежними. Удаление у границы 48 часов может начаться на несколько секунд раньше.",
+                "💬 <b>Member message timer</b>\n\nThe timer applies to new member messages. Pinning a message cancels its timer, even if it is later unpinned. Enter 0 to disable this timer without changing bot reply timers. At the 48-hour limit deletion may start a few seconds early.",
             );
             let preset = |label: &str, n: i64| button(label, format!("t:{chat}:deleteAfter.{n}"));
             screen(
@@ -261,7 +262,7 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             ),
             "keepMessages",
         ),
-        _ => return None,
+        _ => return notice_timers::panel(chat, config, page),
     };
     Some(result)
 }

@@ -109,13 +109,32 @@ fn split_name<'a>(cmd: &str, args: &'a str) -> (&'a str, &'a str) {
 }
 
 impl Context<'_> {
-    async fn publish_response(&self, dest: i64, item: &Value, topic: Option<i64>) -> Result<()> {
+    async fn publish_response(
+        &self,
+        dest: i64,
+        item: &Value,
+        topic: Option<i64>,
+        custom: bool,
+    ) -> Result<()> {
         let rich =
             RichText::stored(text(&item["text"]), &item["entities"]).expand(self.user, self.chat);
         let prepared = response_action::Buttons::prepare(&item["buttons"]);
         let config =
             json!({"attachments":{"post":item["media"]},"buttons":{"post":prepared.keyboard}});
-        let ids = templates::send(self.api, dest, &config, "post", rich, "all", topic).await?;
+        let ids = templates::send_observed(
+            self.api,
+            (dest, topic),
+            &config,
+            "post",
+            rich,
+            "all",
+            |sent| {
+                if custom {
+                    self.track_reply(dest, sent, "customNoticeAfter");
+                }
+            },
+        )
+        .await?;
         prepared.remember(self, dest, &ids)
     }
 
@@ -174,7 +193,10 @@ impl Context<'_> {
                 .as_i64()
                 .filter(|_| !private && self.message["is_topic_message"] == true);
             for item in &list {
-                if let Err(e) = self.publish_response(dest, item, topic).await {
+                if let Err(e) = self
+                    .publish_response(dest, item, topic, id == "custom")
+                    .await
+                {
                     if private && e.to_string().contains("403)") {
                         let url =
                             format!("https://t.me/{}?start=private", text(&self.bot["username"]));
@@ -214,7 +236,7 @@ impl App {
             .as_i64()
             .filter(|_| m["is_topic_message"] == true);
         self.context(chat, user, m, cfg, "admin", now)
-            .publish_response(num(&m["chat"]["id"]), &item, thread)
+            .publish_response(num(&m["chat"]["id"]), &item, thread, false)
             .await?;
         Ok("Предпросмотр".into())
     }

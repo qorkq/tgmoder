@@ -34,37 +34,37 @@ pub(crate) fn forwarded<'a>(message: &'a Value, bot: &Value) -> Option<&'a str> 
 fn transferable(key: &str, defaults: &Value) -> bool {
     // IDs, administrative powers, audit destinations and the current emergency
     // state belong to the receiving group. Unknown future fields default to local.
-    if matches!(
-        key,
-        "requiredChannel"
-            | "requiredChats"
-            | "subscriptionTitles"
-            | "subscriptionAny"
-            | "subscriptionSelf"
-            | "subscription"
-            | "blacklist"
-            | "exceptChannels"
-            | "link"
-            | "topicIds"
-            | "logChat"
-            | "staffChat"
-            | "reportTo"
-            | "reports"
-            | "requireChangeInfo"
-            | "anonBan"
-            | "anonPin"
-            | "anonDelete"
-            | "anonPromote"
-            | "adminOnly"
-            | "scanMedia"
-            | "manualNoticeAfter"
-            | "manualSilent"
-            | "autoNoticeAfter"
-            | "deleteAfter"
-            | "timerIgnore"
-            | "timerIgnoreChannels"
-            | "timerProtectStaff"
-    ) {
+    if settings::REPLY_TIMERS.contains(&key)
+        || matches!(
+            key,
+            "requiredChannel"
+                | "requiredChats"
+                | "subscriptionTitles"
+                | "subscriptionAny"
+                | "subscriptionSelf"
+                | "subscription"
+                | "blacklist"
+                | "exceptChannels"
+                | "link"
+                | "topicIds"
+                | "logChat"
+                | "staffChat"
+                | "reportTo"
+                | "reports"
+                | "requireChangeInfo"
+                | "anonBan"
+                | "anonPin"
+                | "anonDelete"
+                | "anonPromote"
+                | "adminOnly"
+                | "scanMedia"
+                | "manualSilent"
+                | "deleteAfter"
+                | "timerIgnore"
+                | "timerIgnoreChannels"
+                | "timerProtectStaff"
+        )
+    {
         return false;
     }
     if key.starts_with("repeatTopic") {

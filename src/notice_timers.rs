@@ -1,115 +1,176 @@
-//! Timed removal of the bot's own penalty replies. A separate setting controls
-//! member messages. Timers never apply to a private chat or an approval prompt.
+//! Each kind of outgoing group reply has its own lifetime. Preview messages,
+//! private replies, pending challenges and user messages have separate paths.
 use super::{TTL, button, screen, tr};
 use crate::app::{Context, num};
 use serde_json::Value;
+use tgmoderator::settings::human_duration;
 
-fn delay(cfg: &Value, auto: bool) -> i64 {
-    num(&cfg[if auto {
-        "autoNoticeAfter"
-    } else {
-        "manualNoticeAfter"
-    }])
-    .clamp(0, TTL)
+struct Timer {
+    key: &'static str,
+    page: &'static str,
+    ru: &'static str,
+    en: &'static str,
+    hide: Option<&'static str>,
 }
 
-fn status(cfg: &Value, auto: bool, en: bool) -> String {
-    let hidden = cfg[if auto { "silent" } else { "manualSilent" }] == true;
-    if hidden {
-        return tr(en, "Не отправлять", "Do not send").to_owned();
+const TIMERS: &[Timer] = &[
+    Timer {
+        key: "welcomeNoticeAfter",
+        page: "delete_welcome",
+        ru: "Приветствия",
+        en: "Welcome messages",
+        hide: None,
+    },
+    Timer {
+        key: "goodbyeNoticeAfter",
+        page: "delete_goodbye",
+        ru: "Прощания",
+        en: "Farewell messages",
+        hide: None,
+    },
+    Timer {
+        key: "rulesNoticeAfter",
+        page: "delete_rules",
+        ru: "Правила",
+        en: "Group rules",
+        hide: None,
+    },
+    Timer {
+        key: "customNoticeAfter",
+        page: "delete_custom",
+        ru: "Свои команды",
+        en: "Custom commands",
+        hide: None,
+    },
+    Timer {
+        key: "autoNoticeAfter",
+        page: "delete_automatic",
+        ru: "Срабатывания фильтров",
+        en: "Automatic penalties",
+        hide: Some("silent"),
+    },
+    Timer {
+        key: "manualNoticeAfter",
+        page: "delete_manual",
+        ru: "Ручные наказания",
+        en: "Manual penalties",
+        hide: Some("manualSilent"),
+    },
+];
+
+impl Timer {
+    fn hidden(&self, cfg: &Value) -> bool {
+        self.hide.is_some_and(|field| cfg[field] == true)
     }
-    let n = delay(cfg, auto);
-    if n == 0 {
-        return tr(en, "Оставлять в чате", "Keep in chat").to_owned();
+
+    fn status(&self, cfg: &Value, en: bool) -> String {
+        if self.hidden(cfg) {
+            return tr(en, "ответы отключены", "replies off").to_owned();
+        }
+        let seconds = num(&cfg[self.key]).clamp(0, TTL);
+        if seconds == 0 {
+            return tr(en, "без таймера", "keep").to_owned();
+        }
+        human_duration(seconds, en)
     }
-    let time = if n % 3600 == 0 {
-        format!("{} {}", n / 3600, tr(en, "ч", "h"))
-    } else if n % 60 == 0 {
-        format!("{} {}", n / 60, tr(en, "мин", "min"))
-    } else {
-        format!("{} {}", n, tr(en, "с", "s"))
-    };
-    format!("{} {time}", tr(en, "Удалять через", "Delete after"))
 }
 
-pub(super) fn panel(chat: i64, cfg: &Value, page: &str) -> Value {
+pub(super) fn panel(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
     let en = cfg["lang"] == "en";
     let go = |label: &str, to: &str| button(label, format!("s:{chat}:{to}"));
     let back = |to: &str| vec![go(tr(en, "🔙 Назад", "🔙 Back"), to)];
-    let manual = tr(en, "👮 Ручные наказания", "👮 Manual penalties");
-    let automatic = tr(en, "🤖 Автоматические наказания", "🤖 Automatic penalties");
-    let mut body = format!(
-        "🧭 <b>{}</b>\n\n{manual}\n└ {}\n\n{automatic}\n└ {}",
-        tr(en, "Уведомления о наказаниях", "Penalty notices"),
-        status(cfg, false, en),
-        status(cfg, true, en)
-    );
     let mut rows = vec![];
-    if page == "delete_silent" {
-        body.push_str(tr(en,"\n\nВыберите, как долго оставлять ответы бота в группе. Мут, бан и предупреждение продолжают действовать после удаления ответа. Журнал событий настраивается отдельно.",
-            "\n\nChoose how long the bot's replies stay in the group. Deleting a notice does not lift a restriction or remove a warning. Event logs have separate controls."));
-        rows.push(vec![go(manual, "delete_manual")]);
-        rows.push(vec![go(automatic, "delete_automatic")]);
-        rows.push(back("delete"));
-    } else {
-        let auto = page == "delete_automatic";
-        let key = if auto {
-            "autoNoticeAfter"
-        } else {
-            "manualNoticeAfter"
-        };
-        let flag = if auto { "silent" } else { "manualSilent" };
-        let hidden = cfg[flag] == true;
-        let option = |label: &str, active: bool, field: String| {
-            let label = if active {
-                format!("✅ {label}")
-            } else {
-                label.to_owned()
-            };
-            button(&label, format!("t:{chat}:{field}"))
-        };
-        let preset = |label: &str, n: i64| {
-            option(
-                label,
-                !hidden && delay(cfg, auto) == n,
-                format!("{key}.{n}"),
-            )
-        };
-        body.push_str(&format!(
-            "\n\n<b>{}</b>",
-            if auto { automatic } else { manual }
-        ));
-        body.push_str(tr(en,
-            "\nТаймер действует только на новые ответы. Выбор «Оставлять в чате» отменяет ожидающие таймеры этого раздела. Время можно задать от секунды до 48 часов.",
-            "\nOnly new replies get this timer. Selecting “Keep in chat” cancels pending timers in this section. Choose between one second and 48 hours."));
-        if auto {
-            body.push_str(tr(en,"\n\nОтдельная настройка фильтра важнее общей. Кнопку повторной проверки подписки таймер не удаляет.",
-                "\n\nA filter's own setting takes priority. Subscription recheck buttons are not deleted by this timer."));
+    if matches!(page, "delete_silent" | "delete_notices") {
+        let body = tr(
+            en,
+            "🕗 <b>Таймеры ответов бота</b>\n\nВыберите, сколько времени каждый ответ будет виден в группе. Например, приветствие можно убрать через минуту, а правила оставить.\n\nЛичные сообщения, проверки при входе и журнал событий сохранятся.",
+            "🕗 <b>Bot reply timers</b>\n\nChoose how long each kind of reply stays in the group. For example, remove welcome messages after a minute and leave the rules in place.\n\nPrivate messages, join challenges and event logs are unaffected.",
+        );
+        for timer in TIMERS {
+            let label = tr(en, timer.ru, timer.en);
+            rows.push(vec![go(
+                &format!("{label} · {}", timer.status(cfg, en)),
+                timer.page,
+            )]);
         }
-        let hidden_label = if hidden {
+        rows.push(back("delete"));
+        return Some(screen(body, rows));
+    }
+    let timer = TIMERS.iter().find(|t| t.page == page)?;
+    let key = timer.key;
+    let hidden = timer.hidden(cfg);
+    let mut body = format!(
+        "🕗 <b>{}</b> · {}\n\n{}",
+        tr(en, timer.ru, timer.en),
+        timer.status(cfg, en),
+        tr(
+            en,
+            "Новый срок действует на следующие ответы. «Оставлять в чате» отменяет и те таймеры в этом разделе, которые уже запущены. Закреплённые сообщения останутся в группе.",
+            "A new delay applies to future replies. “Keep in chat” also cancels pending timers in this section. Pinned messages stay in the group."
+        )
+    );
+    let note = match page {
+        "delete_automatic" => tr(
+            en,
+            "Каждый фильтр может отдельно скрывать или показывать ответы. Кнопка повторной проверки подписки останется доступна. Удаление ответа не снимает наказание.",
+            "Individual filters can override visibility. Subscription recheck buttons remain available. Deleting the reply does not lift a penalty.",
+        ),
+        "delete_manual" => tr(
+            en,
+            "Даже если убрать ответ из чата, мут, бан или предупреждение останутся в силе.",
+            "A mute, ban or warning stays in effect after the reply disappears.",
+        ),
+        "delete_rules" => tr(
+            en,
+            "Таймер убирает из группы ответ на /rules. Сами правила можно запросить снова.",
+            "Only the group reply to /rules expires. Members can request the rules again.",
+        ),
+        "delete_custom" => tr(
+            en,
+            "У команды может быть несколько ответов. Бот уберёт каждый из них, включая вложения. Автоответы на обычные фразы останутся.",
+            "Each reply in a custom command sequence expires, including attachments. Replies triggered by phrases are unaffected.",
+        ),
+        _ => tr(
+            en,
+            "Если к сообщению прикреплено фото или видео, бот уберёт и вложение, и текст.",
+            "When the post includes a photo or video, both the attachment and the text expire.",
+        ),
+    };
+    body.push_str("\n\n");
+    body.push_str(note);
+    let option = |label: &str, active: bool, field: String| {
+        let label = if active {
+            format!("✅ {label}")
+        } else {
+            label.to_owned()
+        };
+        button(&label, format!("t:{chat}:{field}"))
+    };
+    let preset =
+        |label: &str, n: i64| option(label, !hidden && num(&cfg[key]) == n, format!("{key}.{n}"));
+    if let Some(flag) = timer.hide {
+        let label = if hidden {
             tr(en, "📢 Включить ответы", "📢 Enable replies")
         } else {
             tr(en, "🔕 Не отправлять", "🔕 Do not send")
         };
-        rows.push(vec![option(hidden_label, false, flag.to_owned())]);
-        rows.push(vec![preset(tr(en, "Оставлять в чате", "Keep in chat"), 0)]);
-        rows.push(vec![
-            preset(tr(en, "5 с", "5 s"), 5),
-            preset(tr(en, "15 с", "15 s"), 15),
-            preset(tr(en, "30 с", "30 s"), 30),
-        ]);
-        rows.push(vec![
-            preset(tr(en, "1 мин", "1 min"), 60),
-            preset(tr(en, "5 мин", "5 min"), 300),
-            preset(tr(en, "1 ч", "1 h"), 3600),
-        ]);
-        rows.push(vec![button(
-            tr(en, "✍️ Установить время", "✍️ Custom delay"),
-            format!("e:{chat}:{key}"),
-        )]);
-        rows.push(back("delete_silent"));
+        rows.push(vec![option(label, false, flag.to_owned())]);
     }
-    screen(&body, rows)
+    rows.push(vec![preset(tr(en, "Оставлять в чате", "Keep in chat"), 0)]);
+    for seconds in [[5, 15, 30], [60, 300, 3600]] {
+        rows.push(
+            seconds
+                .into_iter()
+                .map(|n| preset(&human_duration(n, en), n))
+                .collect(),
+        );
+    }
+    rows.push(vec![button(
+        tr(en, "✍️ Установить время", "✍️ Custom delay"),
+        format!("e:{chat}:{key}"),
+    )]);
+    rows.push(back("delete_notices"));
+    Some(screen(&body, rows))
 }
 
 impl Context<'_> {
@@ -118,19 +179,27 @@ impl Context<'_> {
     }
 
     pub(crate) fn track_penalty_reply(&self, dest: i64, sent: &Value, automatic: bool) {
+        let key = if automatic {
+            "autoNoticeAfter"
+        } else {
+            "manualNoticeAfter"
+        };
+        self.track_reply(dest, sent, key);
+    }
+
+    pub(crate) fn track_reply(&self, dest: i64, sent: &Value, key: &str) {
         if dest >= 0 || dest != self.group() || sent["chat"]["id"] != dest {
             return;
         }
         let mid = num(&sent["message_id"]);
-        let seconds = delay(self.config, automatic).min(TTL - 10);
+        let seconds = num(&self.config[key]).clamp(0, TTL - 10);
         let date = sent["date"].as_i64().filter(|v| *v > 0).unwrap_or(self.now);
         if mid <= 0 || seconds == 0 || date <= 0 {
             return;
         }
-        // Never convert a successful sanction into a reported failure because
-        // its notice could not be scheduled. The action must not be replayed.
-        if let Err(e) = self.store.track_notice(dest, mid, date, seconds, automatic) {
-            eprintln!("Не удалось назначить таймер уведомления: {e}");
+        // Never replay a successful post or sanction due to a failed timer.
+        if let Err(e) = self.store.track_notice(dest, mid, date, seconds, key) {
+            eprintln!("Не удалось назначить таймер ответа: {e}");
         }
     }
 }

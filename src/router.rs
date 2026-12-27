@@ -960,14 +960,15 @@ impl Context<'_> {
                     );
                     rules.protected = protected;
                 }
-                let result = crate::templates::send(
+                let dest = if private { self.actor() } else { chat };
+                let result = crate::templates::send_observed(
                     self.api,
-                    if private { self.actor() } else { chat },
+                    (dest, topic),
                     self.config,
                     "rules",
                     rules,
                     "all",
-                    topic,
+                    |sent| self.track_reply(dest, sent, "rulesNoticeAfter"),
                 )
                 .await;
                 if !private {
