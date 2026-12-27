@@ -772,3 +772,32 @@ async fn a_cancel_button_removes_only_its_own_warning_and_cannot_be_replayed() -
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn warning_policy_and_chat_scoped_clear_require_fresh_confirmation() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "t:-1001:warnLimit.4").await?;
+    f.click(10, 10, "t:-1001:warnAction.ban").await?;
+    f.click(10, 10, "e:-1001:warnDuration").await?;
+    f.message(10, 10, 1, "2ч 30м").await?;
+    let c = f.app.config(-1001)?;
+    assert_eq!(c["warnLimit"], 4);
+    assert_eq!(c["warnDuration"], 9000);
+    assert_eq!(c["duration"], 3600);
+    f.message(-1001, 10, 2, "/warn 42 первая").await?;
+    f.message(-1002, 10, 3, "/warn 42 другая").await?;
+    f.click(10, 10, "s:-1001:warning_user.42").await?;
+    assert!(text(&f.requests("editMessageText").pop().unwrap()["text"]).contains("первая"));
+    f.click(10, 10, "warnall:-1001:ask").await?;
+    let confirm = callback_for(
+        &f.requests("editMessageText").pop().unwrap(),
+        "Снять все предупреждения",
+    );
+    f.message(-1001, 10, 4, "/warn 42 новая").await?;
+    f.click(10, 10, &confirm).await?;
+    f.click(10, 10, &confirm).await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    assert_eq!(f.app.store.member(-1002, 42)?["warns"], 1);
+    assert_eq!(f.app.store.warning_list(-1001, 42)?[0]["reason"], "новая");
+    Ok(())
+}

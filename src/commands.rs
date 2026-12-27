@@ -117,6 +117,20 @@ fn duration(mut tail: &str) -> Option<(u32, &str)> {
     Some((total, tail))
 }
 
+pub fn duration_seconds(value: &str) -> Option<i64> {
+    let value = value.trim();
+    if matches!(value, "0" | "off" | "выкл" | "навсегда") {
+        return Some(0);
+    }
+    if let Ok(seconds) = value.parse::<u32>() {
+        return (30..=MAX_DURATION)
+            .contains(&seconds)
+            .then_some(i64::from(seconds));
+    }
+    let (seconds, rest) = duration(value)?;
+    (seconds > 0 && rest.is_empty()).then_some(i64::from(seconds))
+}
+
 fn is_handle(s: &str) -> bool {
     (1..=32).contains(&s.len()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
 }

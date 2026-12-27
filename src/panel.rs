@@ -73,6 +73,7 @@ use tgmoderator::{commands, settings};
 fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
     repeat::render(id, config, page)
+        .or_else(|| crate::warning_panel::render(id, config, page))
         .or_else(|| crate::cleanup::render(id, config, page))
         .or_else(|| crate::users::render(id, config, page))
         .or_else(|| crate::mentions::render(id, config, page))
@@ -318,6 +319,7 @@ impl App {
         let chat = self.panel_chat(group, uid).await?;
         let state = pending(id, uid);
         match op {
+            "warnall" => return self.clear_group_warnings(q, group, key, now).await,
             "x" => {
                 self.store.remove(&state)?;
                 self.api
@@ -331,6 +333,11 @@ impl App {
                 self.store.remove(&state)?;
                 let payload = if key == "choose" {
                     choose(group, &self.bot)
+                } else if key == "warning_list"
+                    || key.starts_with("warning_list.")
+                    || key.starts_with("warning_user.")
+                {
+                    self.warning_page(group, &config, key)?
                 } else {
                     view(&chat, &config, key)
                 };

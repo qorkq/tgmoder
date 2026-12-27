@@ -973,6 +973,7 @@ impl Field {
     fn hint(&self, l: Lang) -> Option<String> {
         let s = match self.kind {
             Toggle(_) | Choice(..) | Multi(_) => return None,
+            Number {..} if matches!(self.key,"warnDuration"|"autoWarnDuration") => l.pick("Укажите срок от 30 секунд до 365 дней, например 2ч 30м. Для бессрочного действия отправьте 0.", "Send a duration between 30 seconds and 365 days, such as 2h 30m. Send 0 for no expiry."),
             Number {min,max,..} => return Some(if l.0 { format!("Enter an integer from {min} to {max}.") } else { format!("Введите целое число от {min} до {max}.") }),
             Time(_) => l.pick("Введите время в формате ЧЧ:ММ, например 22:30.", "Enter a time in HH:MM format, e.g. 22:30."),
             Chat if self.key == "requiredChannel" => l.pick("Пришлите ID канала, например -1001234567890. Для проверки подписки назначьте бота администратором канала.", "Send the channel ID, e.g. -1001234567890. Make the bot a channel administrator to check subscriptions."),
@@ -1181,6 +1182,17 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     let f = find(id).ok_or(BAD)?;
     let current = config.get(id).cloned().unwrap_or_else(|| f.kind.initial());
     let next = match (value, item, f.kind) {
+        (None, Some(n), Number { .. })
+            if id == "warnLimit" && matches!(n, "2" | "3" | "4" | "5" | "6") =>
+        {
+            json!(n.parse::<i64>().unwrap())
+        }
+        (Some(raw), None, Number { .. }) if matches!(id, "warnDuration" | "autoWarnDuration") => {
+            json!(
+                crate::commands::duration_seconds(raw)
+                    .ok_or("Укажите 0 или срок от 30 секунд до 365 дней.")?
+            )
+        }
         (Some(text), None, _) => f.parse(text).ok_or_else(|| {
             format!(
                 "Значение не подходит. {}",

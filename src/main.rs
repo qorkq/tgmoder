@@ -16,6 +16,7 @@ mod templates;
 mod tests;
 mod translation;
 mod users;
+mod warning_panel;
 
 use anyhow::{Context as _, Result, ensure};
 use api::Api;
