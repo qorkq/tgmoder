@@ -152,7 +152,7 @@ pub(super) async fn finish(app: &App, submission: Submission, now: i64) -> Resul
         app.store.put(&key, &json!(true), now + 600)?;
     }
     let group = &state["chat"];
-    let cfg = app.config(num(&group["id"]))?;
+    let cfg = app.admission_config(num(&group["id"]), now)?;
     let ctx = app.context(group, &state["user"], &Value::Null, &cfg, "user", now);
     let status = ctx.finish_challenge(&state, correct).await?;
     let passed = correct

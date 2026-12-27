@@ -644,6 +644,13 @@ const FIELDS: &[Field] = &[
     ),
     field(
         "block",
+        "massLimit",
+        "Лимит вступлений в минуту",
+        "Join limit per minute",
+        number(10, 2, 1000),
+    ),
+    field(
+        "block",
         "blockBots",
         "Запретить добавление ботов",
         "Block adding bots",
@@ -1339,8 +1346,8 @@ fn description(page: &str, l: Lang) -> &'static str {
             "Allow members to call moderators with @admin or /report. Set the staff chat for /intervention.",
         ),
         "block" => (
-            "Настройте ограничения на вход и добавление ботов. Защита от массового входа срабатывает при 10 вступлениях за минуту.",
-            "Manage joins and new bots. Mass-join protection triggers at 10 joins in a minute.",
+            "Настройте ограничения на вход и добавление ботов. Когда число вступлений за минуту достигает лимита, бот начинает исключать новых участников.",
+            "Manage joins and new bots. New members are removed when the configured one-minute join limit is reached.",
         ),
         "media" => (
             "Выберите типы вложений, на которые будет действовать ограничение.",
@@ -1700,6 +1707,15 @@ impl Menu<'_> {
             > 1;
         for f in controls {
             self.field_rows(f, nested, &mut text, &mut rows);
+        }
+        if page == "block" {
+            rows.insert(
+                0,
+                vec![self.go(
+                    l.pick("🛡 Временная защита", "🛡 Raid protection"),
+                    "protection",
+                )],
+            );
         }
         if page == "users" {
             rows.push(vec![

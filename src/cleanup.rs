@@ -55,8 +55,9 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
             ),
             vec![
                 go(tr(en, "🤖 Команды", "🤖 Commands"), "delete_commands"),
+                go(tr(en, "🤫 Полная тишина", "🤫 Global silence"), "silence"),
                 go(
-                    tr(en, "🤫 Полная тишина", "🤫 Silent mode"),
+                    tr(en, "🔕 Уведомления о наказаниях", "🔕 Penalty notices"),
                     "delete_silent",
                 ),
                 go(
@@ -98,10 +99,10 @@ pub fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
         "delete_silent" => simple(
             tr(
                 en,
-                "🤫 <b>Полная тишина</b>\n\nБот продолжит модерировать группу без уведомлений об автоматических наказаниях.",
-                "🤫 <b>Silent mode</b>\n\nKeep moderating without posting automatic penalties to the group.",
+                "🔕 <b>Уведомления о наказаниях</b>\n\nБот продолжит модерировать группу без уведомлений об автоматических наказаниях.",
+                "🔕 <b>Penalty notices</b>\n\nKeep moderating without posting automatic penalties to the group.",
             ),
-            tr(en, "🤫 Полная тишина", "🤫 Silent mode"),
+            tr(en, "🔕 Скрывать уведомления", "🔕 Hide notices"),
             "silent",
         ),
         "delete_edited" => simple(
@@ -568,10 +569,14 @@ mod tests {
             let cfg = json!({"lang":lang});
             let root = render(GROUP, &cfg, "delete").unwrap();
             let rows = root["reply_markup"]["inline_keyboard"].as_array().unwrap();
-            assert_eq!(rows.len(), 9);
-            for row in &rows[..8] {
+            assert_eq!(rows.len(), 10);
+            for row in &rows[..rows.len() - 1] {
                 let data = text(&row[0]["callback_data"]);
-                let child = render(GROUP, &cfg, data.rsplit(':').next().unwrap()).unwrap();
+                let child = crate::panel::view(
+                    &json!({"id":GROUP}),
+                    &cfg,
+                    data.rsplit(':').next().unwrap(),
+                );
                 let subrows = child["reply_markup"]["inline_keyboard"].as_array().unwrap();
                 assert_eq!(
                     subrows.last().unwrap()[0]["callback_data"],

@@ -31,12 +31,14 @@ impl Context<'_> {
                 | "delkick"
                 | "delmute"
                 | "inactives"
+                | "protection"
         );
         let delete = matches!(
             name,
             "rdel"
                 | "rdelall"
                 | "del"
+                | "silence"
                 | "logdel"
                 | "delpin"
                 | "delban"

@@ -83,7 +83,8 @@ use tgmoderator::{commands, settings};
 
 pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
-    crate::blocked_media::render(id, config, page)
+    crate::group_modes::render(id, config, page, chrono::Utc::now().timestamp())
+        .or_else(|| crate::blocked_media::render(id, config, page))
         .or_else(|| repeat::render(id, config, page))
         .or_else(|| crate::admission_menu::render(id, config, page))
         .or_else(|| crate::warning_panel::render(id, config, page))
@@ -348,6 +349,7 @@ impl App {
         );
         let config = self.config(group)?;
         if op == "c" {
+            let config = crate::group_modes::admission_policy(config, now);
             let chat = json!({"id":group});
             return self
                 .context(&chat, user, m, &config, "user", now)
@@ -372,6 +374,7 @@ impl App {
         let chat = self.panel_chat(group, uid).await?;
         let state = pending(id, uid);
         match op {
+            "mode" => return self.mode_callback(q, &chat, key, now).await,
             "files" => return self.blocked_file(q, group, key, now).await,
             "preview" => return self.response_preview(key, m, user, &chat, &config).await,
             "warnall" => return self.clear_group_warnings(q, group, key, now).await,
@@ -397,6 +400,8 @@ impl App {
                 }
                 let payload = if key == "choose" {
                     choose(group, &self.bot)
+                } else if let Some(page) = crate::group_modes::render(group, &config, key, now) {
+                    page
                 } else if key == "guard_diagnostics" {
                     self.guard_health(group, &config).await?
                 } else if matches!(key, "guard_preview" | "cap_preview") {

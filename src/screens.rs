@@ -129,6 +129,8 @@ pub fn help(page: &str) -> Value {
 
 👮🏻 /reload обновляет список администраторов и их права.
 🕵🏻 /settings открывает настройки группы.
+🕵🏻 /silence 15м включает полную тишину, /unsilence возвращает переписку.
+🕵🏻 /protection 1ч усиливает проверку новичков, /unprotection завершает её досрочно.
 
 👮🏻 /ban запрещает пользователю возвращаться в группу.
 👮🏻 /mute разрешает только чтение.
@@ -151,6 +153,8 @@ pub fn help(page: &str) -> Value {
 
 👮🏻 /reload refreshes administrator permissions.
 🕵🏻 /settings opens group settings.
+🕵🏻 /silence 15m keeps the group quiet, /unsilence lets members post again.
+🕵🏻 /protection 1h enables temporary join protection, /unprotection ends it early.
 👮🏻 /ban prevents a member from rejoining.
 👮🏻 /mute restricts a member to reading.
 👮🏻 /kick removes a member who may rejoin later.

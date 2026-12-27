@@ -344,7 +344,17 @@ impl Context<'_> {
             self.store
                 .record(chat, self.message, num(&self.config["floodWindow"]))?
         };
-        let hit = if edited && self.config["deleteEdited"] == true {
+        let quiet = self.role == "user" && crate::group_modes::quiet(self.config, self.now);
+        let presentation = quiet
+            && !edited
+            && channel.is_none()
+            && self
+                .store
+                .get(&format!("captcha:{chat}:{}", self.actor()), self.now)?["mode"]
+                == "presentation";
+        let hit = if quiet && !presentation {
+            json!({"delete":true,"action":"delete","rule":"silence","reason":"Полная тишина"})
+        } else if edited && self.config["deleteEdited"] == true {
             json!({"delete":true,"action":"delete","reason":"Редактирование сообщения"})
         } else {
             self.decision(Check::Message, edited, count, duplicate, discussion)
@@ -399,6 +409,10 @@ impl Context<'_> {
         } else {
             Ok(())
         };
+        if hit["rule"] == "silence" {
+            deletion?;
+            return Ok(true);
+        }
         if let Some(sender) = channel {
             if matches!(text(&hit["action"]), "ban" | "kick" | "mute") {
                 if hit["action"] == "ban" {

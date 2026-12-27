@@ -8,6 +8,7 @@ mod blocked_media;
 mod challenges;
 mod cleanup;
 mod dispatch;
+mod group_modes;
 mod groups;
 mod guard_status;
 mod image_challenge;

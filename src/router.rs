@@ -158,7 +158,7 @@ impl App {
             }
         } else if let Some(req) = u.get("chat_join_request") {
             let chat = &req["chat"];
-            let config = self.config(num(&chat["id"]))?;
+            let config = self.admission_config(num(&chat["id"]), now)?;
             self.context(chat, &req["from"], req, &config, "user", now)
                 .request(req)
                 .await?;
@@ -197,7 +197,7 @@ impl App {
         if uid == 0 || user["id"] == self.bot["id"] {
             return Ok(());
         }
-        let config = self.config(id)?;
+        let config = self.admission_config(id, now)?;
         let local = self.store.member(id, uid)?;
         let role = local["role"].as_str().unwrap_or("user");
         let role = if role == "free"
@@ -482,7 +482,13 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if matches!(name, "block" | "unblock") {
+        let handled = if matches!(
+            name,
+            "silence" | "unsilence" | "protection" | "unprotection"
+        ) {
+            self.mode_command(&ctx, &cmd).await?;
+            true
+        } else if matches!(name, "block" | "unblock") {
             self.media_block_command(&ctx, &cmd).await?;
             true
         } else if crate::personal::handles(name) {

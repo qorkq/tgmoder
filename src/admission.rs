@@ -278,7 +278,10 @@ impl Context<'_> {
             Some(("ban", "Чёрный список"))
         } else if cfg["lockJoin"] == true {
             Some(("kick", "Вступление закрыто"))
-        } else if cfg["lockMass"] == true && self.store.recent_joins(chat, self.now)? >= 10 {
+        } else if cfg["lockMass"] == true
+            && self.store.recent_joins(chat, self.now)?
+                >= cfg["massLimit"].as_i64().unwrap_or(10).clamp(2, 1000)
+        {
             Some(("kick", "Массовое вступление"))
         } else if bot && cfg["blockBots"] == true {
             let by_admin = inviter_id > 0
@@ -758,6 +761,14 @@ impl Context<'_> {
             return Ok(true);
         }
         self.finish_challenge(&state, true).await?;
+        if crate::group_modes::quiet(self.config, self.now) {
+            self.api
+                .call(
+                    "deleteMessage",
+                    json!({"chat_id":self.group(), "message_id":self.message["message_id"]}),
+                )
+                .await?;
+        }
         Ok(true)
     }
 

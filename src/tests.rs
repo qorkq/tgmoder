@@ -2430,3 +2430,110 @@ async fn guard_batch_preserves_per_applicant_order_barriers_and_restart_offset()
     assert!(position("q12") < help && help < position("q15"));
     Ok(())
 }
+
+impl Fixture {
+    fn bot_admin(&mut self) -> Rc<RefCell<Value>> {
+        let rights = self.track_target(999);
+        *rights.borrow_mut() = json!({"user":{"id":999,"is_bot":true},"status":"administrator",
+            "can_delete_messages":true,"can_restrict_members":true,"can_invite_users":true,"can_pin_messages":true});
+        rights
+    }
+}
+
+#[tokio::test]
+async fn global_silence_exempts_staff_and_expires_without_a_timer_job() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.bot_admin();
+    f.message(-1001, 10, 1, "/silence 15м").await?;
+    assert_eq!(f.app.config(-1001)?["silenceUntil"], 1000);
+    for (uid, role) in [(12, "moderator"), (14, "free"), (15, "helper")] {
+        f.app
+            .store
+            .observe(-1001, &json!({"id":uid}), 100, "seen")?;
+        f.app.store.set_role(-1001, uid, role)?;
+    }
+    for uid in [10, 11, 12, 14, 15] {
+        f.message(-1001, uid, uid, "привет").await?;
+    }
+    f.message(-2002, 11, 40, "другая группа").await?;
+    f.app
+        .update(
+            &json!({"edited_message":{"chat":chat_info(-1001),"message_id":50,
+       "from":{"id":11},"text":"правка","date":100}}),
+            999,
+        )
+        .await?;
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"message_id":51,
+       "from":{"id":11},"text":"после срока","date":1000}}),
+            1000,
+        )
+        .await?;
+    let deleted = f.requests("deleteMessage");
+    assert_eq!(
+        deleted
+            .iter()
+            .map(|m| num(&m["message_id"]))
+            .collect::<Vec<_>>(),
+        [11, 50]
+    );
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert!(f.requests("setChatPermissions").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn temporary_protection_does_not_overwrite_the_groups_captcha_or_entry_rules() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.bot_admin();
+    f.app.store.save(
+        -1001,
+        &json!({"captcha":false,"captchaMode":"presentation","massLimit":2}),
+        100,
+    )?;
+    f.message(-1001, 10, 1, "/protezione 1ч").await?;
+    let saved = f.app.config(-1001)?;
+    assert_eq!(saved["captchaMode"], "presentation");
+    assert_eq!(saved["captcha"], false);
+    assert_eq!(saved["lockMass"], false);
+    assert_eq!(saved["protectionUntil"], 3700);
+    assert_eq!(f.app.admission_config(-1001, 3700)?, saved);
+    f.join(-1001, 42, 2).await?;
+    let challenge = f.app.store.get("captcha:-1001:42", 100)?;
+    assert_eq!(challenge["mode"], "math");
+    assert_eq!(challenge["action"], "kick");
+    f.join(-1001, 43, 3).await?;
+    assert_eq!(f.requests("unbanChatMember")[0]["user_id"], 43);
+    f.message(-1001, 10, 4, "/unprotection").await?;
+    assert_eq!(f.app.admission_config(-1001, 100)?["captcha"], false);
+    f.join(-1001, 44, 5).await?;
+    assert!(f.app.store.get("captcha:-1001:44", 100)?.is_null());
+    assert_eq!(f.requests("unbanChatMember").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn separate_mode_buttons_require_live_permission_and_valid_durations() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let bot = f.bot_admin();
+    let root = panel::view(&chat_info(-1001), &f.app.config(-1001)?, "delete");
+    f.click(10, 10, &callback_for(&root, "🤫 Полная тишина"))
+        .await?;
+    let view = f.requests("editMessageText").pop().unwrap();
+    let one_hour = callback_for(&view, "1 час");
+    assert!(f.message(-1001, 10, 1, "/silence 1с").await.is_err());
+    assert!(f.message(-1001, 11, 2, "/protection").await.is_err());
+    bot.borrow_mut()["can_delete_messages"] = json!(false);
+    f.click(10, 10, &one_hour).await?;
+    assert!(f.app.config(-1001)?["silenceUntil"].is_null());
+    bot.borrow_mut()["can_delete_messages"] = json!(true);
+    f.click(10, 10, &one_hour).await?;
+    assert_eq!(f.app.config(-1001)?["silenceUntil"], 3700);
+    assert_ne!(f.app.config(-1001)?["silent"], true);
+    f.message(-1001, 10, 3, "/unsilence").await?;
+    f.click(10, 10, "t:-1001:silent").await?;
+    assert_eq!(f.app.config(-1001)?["silent"], true);
+    assert_eq!(f.app.config(-1001)?["silenceUntil"], 0);
+    Ok(())
+}
