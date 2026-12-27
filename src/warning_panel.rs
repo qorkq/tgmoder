@@ -49,7 +49,7 @@ pub fn render(group: i64, config: &Value, page: &str) -> Option<Value> {
         _ => "Выкл ❌",
     };
     let mut body = format!(
-        "<b>❗️ Предупреждение пользователей</b>\n\nВыдавайте предупреждения командой /warn в ответ на сообщение или укажите пользователя. Проверьте их количество командой /warns. Эти команды действуют и для сообщений от имени каналов.\n\n<b>Лимит предупреждений</b> — {limit}\n<b>Наказание</b> — {title}"
+        "<b>Предупреждения</b>\n\nОтветьте на сообщение командой <code>/warn реклама</code>. Проверить счётчик можно через /warns, снять одно предупреждение — через /unwarn. Это работает и для каналов.\n\nЛимит на участника  <b>{limit}</b>\nПри достижении лимита  <b>{title}</b>"
     );
     let mut rows = vec![
         vec![go("warning_list", "📃 Список предупреждений")],
@@ -185,18 +185,15 @@ impl App {
             offset = 0;
             members = self.store.warned_members(group, 0, PAGE)?;
         }
-        let mut body = format!(
-            "<b>{}ПРЕДУПРЕЖДЕНИЯ ПОЛЬЗОВАТЕЛЯ (МАКС. {limit})</b>",
-            if public { "" } else { "❗️ " }
-        );
+        let mut body = format!("<b>Предупреждения в группе</b>\nЛимит на участника — {limit}.");
         let mut rows = Vec::new();
-        if !public {
-            body.push_str(if members.is_empty() {
-                "\n\nВ группе нет активных предупреждений."
-            } else {
-                "\n\nНажмите на участника, чтобы посмотреть причины и сроки предупреждений."
-            });
-        }
+        body.push_str(if members.is_empty() {
+            "\n\nАктивных предупреждений нет."
+        } else if public {
+            "\n\nМодераторы могут открыть причины и сроки в личном чате со мной."
+        } else {
+            "\n\nВыберите участника, чтобы посмотреть причины и сроки."
+        });
         for m in members.iter().take(PAGE as usize) {
             let uid = num(&m["id"]);
             let title = if uid < 0 {
@@ -245,7 +242,7 @@ impl App {
         if public || !members.is_empty() {
             let ask = if public { "ask_group" } else { "ask" };
             rows.push(vec![btn(
-                "☑️ Освободить всех",
+                "Снять все предупреждения",
                 format!("warnall:{group}:{ask}"),
             )]);
         }
@@ -317,7 +314,7 @@ impl App {
             let body = "Снять все текущие предупреждения в группе? Это действие нельзя отменить. Уже наложенные ограничения останутся в силе.";
             let rows = vec![
                 vec![btn(
-                    "Снять все предупреждения",
+                    "Да, снять предупреждения",
                     format!("warnall:{group}:{token}"),
                 )],
                 vec![btn("🔙 Назад", format!("warnall:{group}:back.{token}"))],

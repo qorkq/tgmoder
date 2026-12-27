@@ -5,13 +5,13 @@ use std::fmt::Write;
 
 const ROLES: &[(&str, &str)] = &[
     ("owner", "👑 Владелец"),
-    ("cofounder", "👷🏻 Сооснователи"),
-    ("admin", "👮🏻 Администраторы"),
-    ("moderator", "👷🏻 Модераторы"),
+    ("cofounder", "🔑 Сооснователи"),
+    ("admin", "⚙️ Администраторы"),
+    ("moderator", "🛡 Модераторы"),
     ("manager", "💼 Менеджеры"),
-    ("muter", "🙊 Ограничители"),
-    ("cleaner", "🛃 Очистители"),
-    ("helper", "⛑ Помощники"),
+    ("muter", "🔇 Могут выдать мут"),
+    ("cleaner", "🧹 Удаляют сообщения"),
+    ("helper", "💬 Помощники"),
 ];
 
 fn display(p: &Value) -> String {
@@ -26,7 +26,7 @@ fn display(p: &Value) -> String {
 }
 
 fn staff(people: &[Value], hide: bool) -> Vec<String> {
-    const TITLE: &str = "<b>ПЕРСОНАЛ ГРУППЫ</b>";
+    const TITLE: &str = "<b>Команда чата</b>";
     let mut out = Vec::new();
     let mut body = TITLE.to_string();
     let mut links = 0;
@@ -46,17 +46,15 @@ fn staff(people: &[Value], hide: bool) -> Vec<String> {
         members.sort_by_cached_key(|p| (display(p).to_lowercase(), num(&p["id"])));
         let head = format!("\n\n<b>{title}</b>");
         if hide {
-            let _ = write!(body, "{head}\n └ {}", members.len());
+            let _ = write!(body, "{head} · {}", members.len());
             continue;
         }
-        let count = members.len();
         for (index, person) in members.into_iter().enumerate() {
-            let mark = if index + 1 == count { '└' } else { '├' };
             let line = if person["channel"] == true {
-                format!("\n {mark} 📢 {}", display(person))
+                format!("\n• 📢 {}", display(person))
             } else {
                 format!(
-                    "\n {mark} <a href=\"tg://user?id={}\">{}</a>",
+                    "\n• <a href=\"tg://user?id={}\">{}</a>",
                     num(&person["id"]),
                     display(person)
                 )
@@ -74,7 +72,7 @@ fn staff(people: &[Value], hide: bool) -> Vec<String> {
         }
     }
     if body == TITLE {
-        body.push_str("\n\nВ списке команды пока никого нет.");
+        body.push_str("\n\nСейчас нет участников, которых можно показать в этом списке.");
     }
     out.push(body);
     out
@@ -87,7 +85,7 @@ impl Context<'_> {
         }
         let handle = text(&self.bot["username"]);
         self.send(
-            &format!("<i><a href=\"https://t.me/{handle}\">Отправлено в личные сообщения</a></i>"),
+            &format!("<i><a href=\"https://t.me/{handle}\">Открыть ответ в личном чате</a></i>"),
             json!({"parse_mode":"HTML","link_preview_options":{"is_disabled":true}}),
         )
         .await?;
@@ -96,7 +94,7 @@ impl Context<'_> {
 
     pub(crate) async fn ask_to_start(&self) -> Result<()> {
         let url = format!("https://t.me/{}?start=private", text(&self.bot["username"]));
-        self.send("Не удалось отправить отчёт. Откройте личный чат со мной, нажмите «Старт» и повторите команду.",
+        self.send("Не получилось написать вам лично. Откройте чат со мной, нажмите «Старт» и повторите команду в группе.",
             json!({"reply_markup":{"inline_keyboard":[[{"text":"Открыть бота","url":url}]]}})).await?;
         Ok(())
     }
@@ -124,21 +122,18 @@ impl Context<'_> {
     pub(super) async fn my_profile(&self) -> Result<()> {
         let uid = self.actor();
         let member = self.store.member(self.group(), uid)?;
-        let mut body = format!(
-            "👤 <b>Ваши данные</b>\n 🆔 <code>{uid}</code>\n 👱 <b>Имя:</b> {}",
-            display(self.user)
-        );
+        let mut body = format!("<b>Ваш профиль</b>\n{}", display(self.user));
         if let Some(username) = self.user["username"].as_str().filter(|v| !v.is_empty()) {
-            let _ = write!(body, "\n 🌐 <b>Имя пользователя:</b> @{}", escape(username));
+            let _ = write!(body, " · @{}", escape(username));
         }
         let _ = write!(
             body,
-            "\n ❕ <b>Предупреждения:</b> {}/{}\n 💬 <b>Сообщений:</b> {}\n\n👥 <b>Информация о группе</b>\n 🆔 <code>{}</code>\n 🏷 <b>Название:</b> {}",
-            num(&member["warns"]),
-            self.config["warnLimit"],
-            num(&member["count"]),
+            "\nВаш ID  <code>{uid}</code>\n\n<b>{}</b>\nID чата  <code>{}</code>\n\nСообщения  <b>{}</b>\nПредупреждения  <b>{}/{}</b>",
+            escape(text(&self.chat["title"])),
             self.group(),
-            escape(text(&self.chat["title"]))
+            num(&member["count"]),
+            num(&member["warns"]),
+            self.config["warnLimit"]
         );
         if self.api.send(uid,json!({"text":body,"parse_mode":"HTML","link_preview_options":{"is_disabled":true}})).await.is_err(){
             return self.ask_to_start().await;
@@ -159,7 +154,7 @@ mod tests {
         people.push(json!({"role":"owner","id":300,"first_name":"Первый"}));
         let list = staff(&people, false);
         assert!(list.len() > 1);
-        assert!(list[0].contains("👑 Владелец</b>\n └ <a href=\"tg://user?id=300\">Первый</a>"));
+        assert!(list[0].contains("👑 Владелец</b>\n• <a href=\"tg://user?id=300\">Первый</a>"));
         let all = list.join("");
         assert_eq!(all.matches("tg://user").count(), 281);
         assert!(!all.contains("Невидимый") && !all.contains("<чата>"));

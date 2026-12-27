@@ -616,7 +616,7 @@ async fn mentions_are_utf16_aware_and_never_redirect_the_reason() -> Result<()> 
     for m in &out[out.len() - 2..] {
         assert_eq!(m["ephemeral_message_parameters"]["receiver_user_id"], 10);
     }
-    assert!(text(&out.last().unwrap()["text"]).contains("Операция (ban)"));
+    assert!(text(&out.last().unwrap()["text"]).contains("Не удалось выполнить /ban"));
     Ok(())
 }
 
@@ -796,7 +796,7 @@ async fn warning_policy_and_chat_scoped_clear_require_fresh_confirmation() -> Re
     f.click(10, 10, "warnall:-1001:ask").await?;
     let confirm = callback_for(
         &f.requests("editMessageText").pop().unwrap(),
-        "Снять все предупреждения",
+        "Да, снять предупреждения",
     );
     f.message(-1001, 10, 4, "/warn 42 новая").await?;
     f.click(10, 10, &confirm).await?;
@@ -2097,7 +2097,7 @@ async fn rich_rules_keep_telegram_entities_in_text_captions_and_previews() -> Re
     let mut messages = f.requests("sendMessage");
     let notice = messages.pop().unwrap();
     assert_eq!(notice["chat_id"], -1001);
-    assert!(text(&notice["text"]).contains("Отправлено в личные сообщения"));
+    assert!(text(&notice["text"]).contains("Открыть ответ в личном чате"));
     let sent = messages.pop().unwrap();
     assert_eq!(sent["chat_id"], 11);
     assert_eq!(sent["text"], "👋 Test, привет!");
@@ -3888,13 +3888,13 @@ async fn me_sends_only_personal_details_privately_and_commands_are_not_message_c
     let messages = f.requests("sendMessage");
     let body = text(&messages[1]["text"]);
     assert_eq!(messages[1]["chat_id"], 22);
-    assert!(body.contains("Ваши данные") && body.contains("Информация о группе"));
+    assert!(body.contains("Ваш профиль") && body.contains("ID чата  <code>-1001</code>"));
     assert!(
         body.contains("0/5")
             && body.contains("Группа &lt;вторая&gt;")
             && body.contains("Тест &lt;&amp;&gt; Бот")
     );
-    assert!(body.contains("Сообщений:</b> 1") && body.contains("@example"));
+    assert!(body.contains("Сообщения  <b>1</b>") && body.contains("@example"));
     assert!(!body.contains("секретное слово") && !body.contains("Только для администраторов"));
     let notice = &messages[2];
     assert_eq!(notice["chat_id"], -1001);
@@ -3928,7 +3928,7 @@ async fn staff_groups_clickable_names_and_keeps_private_admins_hidden() -> Resul
     f.message(-1001, 42, 1, "/staff").await?;
     let first = f.requests("sendMessage").pop().unwrap();
     let staff = text(&first["text"]);
-    assert!(staff.starts_with("<b>ПЕРСОНАЛ ГРУППЫ</b>"));
+    assert!(staff.starts_with("<b>Команда чата</b>"));
     assert!(staff.contains("👑 Владелец") && staff.contains("Владелец &lt;чата&gt;</a>"));
     assert!(staff.contains("tg://user?id=33") && staff.contains("Никита"));
     assert!(!staff.contains("Не показывать") && !staff.contains("Бот"));
@@ -3980,8 +3980,8 @@ async fn missing_target_is_private_and_keeps_the_typed_bot_handle() -> Result<()
         );
         let body = app::text(&m["text"]);
         assert!(
-            body.contains("<b><u>Пользователь не найден</u></b>")
-                && body.contains(&format!("Команда {cmd} ")),
+            body.contains("<b>Кого выбрать?</b>")
+                && body.contains(&format!("командой <code>{cmd}</code>")),
             "{body}"
         );
     }

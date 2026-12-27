@@ -19,7 +19,9 @@ async fn warnlist_and_warns_require_a_target_including_for_the_moderators_own_re
         let replies = f.events_in("sendMessage", G);
         assert_eq!(replies.len(), 2);
         for msg in replies {
-            assert!(text(&msg["text"]).contains(&format!("Команда {typed} должна использоваться")));
+            assert!(
+                text(&msg["text"]).contains(&format!("командой <code>{typed}</code> на сообщение"))
+            );
             assert_eq!(msg["ephemeral_message_parameters"]["receiver_user_id"], 10);
         }
         f.message(G, 10, 3, &format!("/{command} 42")).await?;
@@ -45,7 +47,7 @@ async fn ammoniti_matches_the_empty_group_card_and_never_resets_without_a_warnin
     assert_eq!(report["message_thread_id"], 22);
     assert_eq!(
         report["text"],
-        "<b>ПРЕДУПРЕЖДЕНИЯ ПОЛЬЗОВАТЕЛЯ (МАКС. 3)</b>"
+        "<b>Предупреждения в группе</b>\nЛимит на участника — 3.\n\nАктивных предупреждений нет."
     );
     assert_eq!(
         report["reply_markup"]["inline_keyboard"]
@@ -54,7 +56,7 @@ async fn ammoniti_matches_the_empty_group_card_and_never_resets_without_a_warnin
             .len(),
         1
     );
-    f.click(G, 10, &callback_for(&report, "☑️ Освободить всех"))
+    f.click(G, 10, &callback_for(&report, "Снять все предупреждения"))
         .await?;
     assert_eq!(
         f.requests("answerCallbackQuery").last().unwrap()["text"],
@@ -128,10 +130,13 @@ async fn group_reset_is_revocable_and_bound_to_the_moderator_and_visible_warning
     f.track_target(11).borrow_mut()["status"] = json!("creator");
     f.app.store.add_warning(G, 42, 10, 94, 0, "первая")?;
     f.message(G, 10, 2, "/ammoniti").await?;
-    let ask = callback_for(&f.events_in("sendMessage", G)[0], "☑️ Освободить всех");
+    let ask = callback_for(
+        &f.events_in("sendMessage", G)[0],
+        "Снять все предупреждения",
+    );
     f.click(G, 10, &ask).await?;
     let confirm = f.requests("editMessageText").pop().unwrap();
-    let commit = callback_for(&confirm, "Снять все предупреждения");
+    let commit = callback_for(&confirm, "Да, снять предупреждения");
     f.click(G, 11, &commit).await?;
     f.click(G, 10, &callback_for(&confirm, "🔙 Назад")).await?;
     f.click(G, 10, &commit).await?;
@@ -139,7 +144,7 @@ async fn group_reset_is_revocable_and_bound_to_the_moderator_and_visible_warning
     f.click(G, 10, &ask).await?;
     let commit = callback_for(
         &f.requests("editMessageText").pop().unwrap(),
-        "Снять все предупреждения",
+        "Да, снять предупреждения",
     );
     f.app.store.add_warning(G, 42, 10, 100, 0, "вторая")?;
     f.admin.set(false);

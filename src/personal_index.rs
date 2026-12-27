@@ -36,9 +36,9 @@ fn icons(cfg: &Value, id: &str, name: &str) -> String {
         return "⚠️".into();
     };
     let who = match access(cfg, &plan) {
-        Access::Admin => "👮🏼",
-        Access::Staff => "👷🏻",
-        Access::All => "👱🏻",
+        Access::Admin => "🔑",
+        Access::Staff => "🛡",
+        Access::All => "🌐",
     };
     let private = |kind: &str, key: &str| cfg["responseOptions"][kind][key]["private"] == true;
     // Once a chain enters a private chat, its remaining replies stay there.
@@ -54,11 +54,15 @@ fn icons(cfg: &Value, id: &str, name: &str) -> String {
 
 pub(crate) fn index(group: i64, cfg: &Value, number: usize) -> Value {
     let sections = [
-        ("custom", "Список личных команд", "Личных команд пока нет."),
+        (
+            "custom",
+            "Команды группы",
+            "Добавьте первую команду через /personal.",
+        ),
         (
             "replies",
-            "Список личных ответов",
-            "Личных ответов пока нет.",
+            "Автоответы на фразы",
+            "Настройте ответ на фразу через /reply.",
         ),
         ("aliases", "Псевдонимы", ""),
     ];
@@ -102,7 +106,7 @@ pub(crate) fn index(group: i64, cfg: &Value, number: usize) -> Value {
             if id == "aliases" {
                 let _ = write!(
                     body,
-                    "\n👣 <code>/{}</code> → <code>/{}</code>",
+                    "\n↪️ <code>/{}</code> → <code>/{}</code>",
                     escape(&short),
                     escape(value)
                 );
@@ -126,12 +130,14 @@ pub(crate) fn index(group: i64, cfg: &Value, number: usize) -> Value {
         }
         if let Some(page) = alias_editor {
             rows.push(vec![button(
-                "👣 Псевдонимы",
+                "↪️ Псевдонимы",
                 format!("s:{group}:bind_aliases_list_{page}"),
             )]);
         }
     }
-    body.push_str("\n\n👮🏼 Для администраторов\n👷🏻 Для команды группы\n👱🏻 Для всех\n\n👥 В группе\n👤 В личном чате");
+    if entries.iter().any(|(kind, ..)| *kind != "aliases") {
+        body.push_str("\n\n<b>Кто может вызвать</b>\n🔑 Администраторы · 🛡 Команда · 🌐 Все\n\n<b>Где появится ответ</b>\n👥 В группе · 👤 В личном чате");
+    }
     if pages > 1 {
         let mut nav = Vec::new();
         let _ = write!(body, "\n\nСтраница {} из {pages}", at + 1);
@@ -159,7 +165,7 @@ impl Context<'_> {
             return self.ask_to_start().await;
         }
         self.send(
-            "<i>Отправлено в личные сообщения.</i>",
+            "<i>Команды и автоответы отправил вам в личный чат.</i>",
             json!({"parse_mode":"HTML"}),
         )
         .await?;

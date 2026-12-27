@@ -14,17 +14,20 @@ async fn command_index_includes_both_types_and_aliases_without_exposing_their_re
     let private = f.events_in("sendMessage", 10).pop().unwrap();
     let body = text(&private["text"]);
     assert!(
-        body.contains("👷🏻 👥 → 👤 <code>/a</code>") && body.contains("👷🏻 👤 <code>/b</code>"),
+        body.contains("🛡 👥 → 👤 <code>/a</code>") && body.contains("🛡 👤 <code>/b</code>"),
         "{body}"
     );
-    assert!(body.contains("👱🏻 👤 <code>где &lt;адрес&gt;?</code>"));
-    assert!(body.contains("👣 <code>/test</code> → <code>/a</code>"));
+    assert!(body.contains("🌐 👤 <code>где &lt;адрес&gt;?</code>"));
+    assert!(body.contains("↪️ <code>/test</code> → <code>/a</code>"));
     assert!(!body.contains("Секретный") && !body.contains("информация"));
     assert_eq!(private["protect_content"], true);
     assert!(private["message_thread_id"].is_null());
     let public = f.events_in("sendMessage", G);
     assert_eq!(public.len(), 1);
-    assert_eq!(public[0]["text"], "<i>Отправлено в личные сообщения.</i>");
+    assert_eq!(
+        public[0]["text"],
+        "<i>Команды и автоответы отправил вам в личный чат.</i>"
+    );
     assert_eq!(public[0]["message_thread_id"], 17);
     let edit = callback_for(&private, "⚙️ /a");
     f.click(10, 10, &edit).await?;
@@ -50,7 +53,7 @@ async fn command_index_paginates_in_private_and_stops_when_the_administrator_los
     f.app.store.save(G, &cfg, 100)?;
     f.message(G, 10, 1, "/commands").await?;
     let private = f.events_in("sendMessage", 10).pop().unwrap();
-    assert!(text(&private["text"]).contains("👮🏼 👥 <code>/cmd0</code>"));
+    assert!(text(&private["text"]).contains("🔑 👥 <code>/cmd0</code>"));
     let next = callback_for(&private, "➡️");
     f.click(G, 10, &next).await?;
     f.click(11, 11, &next).await?;
@@ -72,8 +75,7 @@ async fn empty_index_has_no_paid_restrictions_and_blocked_private_delivery_posts
     let dm = f.events_in("sendMessage", 10).pop().unwrap();
     let body = text(&dm["text"]);
     assert!(
-        body.starts_with("<b>Список личных команд</b>")
-            && body.contains("<b>Список личных ответов</b>")
+        body.starts_with("<b>Команды группы</b>") && body.contains("<b>Автоответы на фразы</b>")
     );
     assert!(!body.contains("PRO") && dm["reply_markup"].is_null());
     f.app
@@ -96,8 +98,7 @@ async fn empty_index_has_no_paid_restrictions_and_blocked_private_delivery_posts
     Ok(())
 }
 #[tokio::test]
-async fn special_roles_omit_unassigned_telegram_administrators_and_keep_the_original_title()
--> Result<()> {
+async fn special_roles_explain_empty_state_without_disclosing_admin_names() -> Result<()> {
     let f = Fixture::new()?;
     f.app.store.refresh_admins(
         G,
@@ -106,13 +107,15 @@ async fn special_roles_omit_unassigned_telegram_administrators_and_keep_the_orig
     )?;
     f.message(G, 10, 1, "/listroles").await?;
     let card = f.events_in("sendMessage", 10).pop().unwrap();
-    assert_eq!(card["text"], "ОСОБЫЕ РОЛИ");
+    let body = text(&card["text"]);
+    assert!(body.starts_with("Назначенные роли\n\n"));
+    assert!(body.contains("/staff") && !body.contains("Админ"));
     assert_eq!(card["entities"][0]["type"], "bold");
     assert_eq!(card["entities"][1]["type"], "underline");
     assert!(card["reply_markup"].is_null());
     assert_eq!(
         f.events_in("sendMessage", G)[0]["text"],
-        "<i>Список ролей в личных сообщениях</i>"
+        "<i>Отправил вам список ролей в личный чат.</i>"
     );
     Ok(())
 }
@@ -148,7 +151,8 @@ async fn special_roles_include_multiple_assignments_and_expiry_and_recheck_acces
     let card = f.events_in("sendMessage", 10).pop().unwrap();
     assert_eq!(card["protect_content"], true);
     let body = text(&card["text"]);
-    for label in ["ОСОБЫЕ РОЛИ", "Редактор до ", "Помощник", "UTC"] {
+    for label in ["Назначенные роли", "Редактор до ", "Помощник", "UTC"]
+    {
         assert!(body.contains(label), "{body}");
     }
     assert_eq!(body.matches("🦊 Гость 21").count(), 3);

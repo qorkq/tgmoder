@@ -13,13 +13,16 @@ impl Context<'_> {
             offset = 0;
             assignments = self.store.assigned_roles(group, self.now, offset, PAGE)?;
         }
-        let title = "ОСОБЫЕ РОЛИ";
+        let title = "Назначенные роли";
         let length = title.encode_utf16().count();
         let mut body = title.to_string();
         let mut entities = vec![
             json!({"type":"bold","offset":0,"length":length}),
             json!({"type":"underline","offset":0,"length":length}),
         ];
+        if assignments.is_empty() {
+            body.push_str("\n\nВ этой группе пока нет назначенных ролей. Список администраторов доступен по команде /staff.");
+        }
         for (i, p) in assignments.iter().take(PAGE as usize).enumerate() {
             let uid = num(&p["id"]);
             let role = text(&p["role"]);
@@ -71,7 +74,7 @@ impl Context<'_> {
             return self.ask_to_start().await;
         }
         self.send(
-            "<i>Список ролей в личных сообщениях</i>",
+            "<i>Отправил вам список ролей в личный чат.</i>",
             json!({"parse_mode":"HTML"}),
         )
         .await?;
