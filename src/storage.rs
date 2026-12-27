@@ -1,0 +1,562 @@
+//! SQLite persistence. Each write that affects more than one table is a short
+//! transaction. Never hold a SQLite transaction across a Telegram API call.
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use serde_json::{Value, json};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const SCHEMA: &str = "
+PRAGMA journal_mode = WAL;
+CREATE TABLE IF NOT EXISTS members (
+    chat INTEGER NOT NULL, id INTEGER NOT NULL,
+    username TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+    name TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'user',
+    is_bot INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 0,
+    warns INTEGER NOT NULL DEFAULT 0 CHECK(warns >= 0),
+    messages INTEGER NOT NULL DEFAULT 0, invited INTEGER NOT NULL DEFAULT 0,
+    last_sent INTEGER NOT NULL DEFAULT 0, joined INTEGER NOT NULL DEFAULT 0,
+    changed INTEGER NOT NULL DEFAULT 0, membership INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (chat, id)
+);
+CREATE INDEX IF NOT EXISTS member_handles ON members(chat, username, changed DESC);
+CREATE TABLE IF NOT EXISTS activity (
+    chat INTEGER NOT NULL, day TEXT NOT NULL,
+    joins INTEGER NOT NULL, leaves INTEGER NOT NULL,
+    PRIMARY KEY (chat, day)
+);
+CREATE TABLE IF NOT EXISTS arrivals (chat INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS arrival_time ON arrivals(chat, at);
+CREATE TABLE IF NOT EXISTS settings (
+    chat INTEGER PRIMARY KEY, config TEXT NOT NULL,
+    repeat_text TEXT NOT NULL, period INTEGER NOT NULL, next_send INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS scheduled ON settings(next_send) WHERE next_send > 0;
+CREATE TABLE IF NOT EXISTS messages (
+    chat INTEGER NOT NULL, sender INTEGER NOT NULL, message_id INTEGER,
+    at INTEGER NOT NULL, body_key INTEGER, media_key INTEGER,
+    UNIQUE (chat, message_id)
+);
+CREATE INDEX IF NOT EXISTS window_sender ON messages(chat, sender, at);
+CREATE INDEX IF NOT EXISTS window_time ON messages(at);
+CREATE TABLE IF NOT EXISTS state (
+    key TEXT PRIMARY KEY, value TEXT NOT NULL, expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS state_expiry ON state(expires) WHERE expires > 0;
+";
+
+// Telegram admin privileges are resolved live. Only bot-local roles are persisted.
+fn decode_member(row: &Row<'_>) -> rusqlite::Result<Value> {
+    let role: String = row.get("role")?;
+    Ok(json!({
+        "id":row.get::<_, i64>("id")?, "username":row.get::<_, String>("username")?,
+        "name":row.get::<_, String>("name")?, "role":role, "localRole":role,
+        "is_bot":row.get::<_, bool>("is_bot")?, "active":row.get::<_, bool>("active")?,
+        "warns":row.get::<_, i64>("warns")?, "count":row.get::<_, i64>("messages")?,
+        "last":row.get::<_, i64>("last_sent")?, "joined":row.get::<_, i64>("joined")?,
+        "invited":row.get::<_, i64>("invited")?
+    }))
+}
+
+// These transient equality keys are for duplicate detection, not authentication.
+// SQLite never receives the cleartext message or its Telegram file ID.
+fn fingerprint(value: &str) -> i64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish() as i64
+}
+
+fn media_id(message: &Value) -> Option<&str> {
+    let photo = message["photo"].as_array().and_then(|photos| photos.last());
+    let media = [
+        "animation",
+        "sticker",
+        "video",
+        "video_note",
+        "document",
+        "voice",
+        "audio",
+    ];
+    photo
+        .into_iter()
+        .chain(media.iter().map(|ty| &message[*ty]))
+        .find_map(|file| {
+            file["file_unique_id"]
+                .as_str()
+                .or_else(|| file["file_id"].as_str())
+        })
+        .filter(|s| !s.is_empty())
+}
+
+pub struct Store(Connection);
+
+impl Store {
+    pub fn open(path: &str) -> Result<Self> {
+        let conn = Connection::open(path).context("Не удалось открыть базу модератора")?;
+        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self(conn))
+    }
+
+    fn write(&self) -> Result<Transaction<'_>> {
+        Ok(Transaction::new_unchecked(
+            &self.0,
+            TransactionBehavior::Immediate,
+        )?)
+    }
+
+    pub fn member(&self, chat: i64, id: i64) -> Result<Value> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT * FROM members WHERE chat = ?1 AND id = ?2")?
+            .query_row([chat, id], decode_member)
+            .optional()?
+            .unwrap_or(Value::Null))
+    }
+
+    pub fn by_username(&self, chat: i64, username: &str) -> Result<Value> {
+        let handle = username.trim().trim_start_matches('@');
+        if handle.is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(self
+            .0
+            .query_row(
+                "SELECT * FROM members WHERE chat = ?1 AND username = ?2
+                ORDER BY changed DESC, active DESC, id LIMIT 1",
+                params![chat, handle],
+                decode_member,
+            )
+            .optional()?
+            .unwrap_or(Value::Null))
+    }
+
+    pub fn list(&self, chat: i64) -> Result<Vec<Value>> {
+        let mut stmt = self
+            .0
+            .prepare("SELECT * FROM members WHERE chat = ?1 ORDER BY id")?;
+        Ok(stmt
+            .query_map([chat], decode_member)?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_role(&self, chat: i64, id: i64, role: &str) -> Result<()> {
+        ensure!(
+            matches!(
+                role,
+                "user"
+                    | "free"
+                    | "helper"
+                    | "muter"
+                    | "cleaner"
+                    | "manager"
+                    | "moderator"
+                    | "cofounder"
+            ),
+            "Неизвестная локальная роль"
+        );
+        self.0.execute(
+            "INSERT INTO members(chat,id,role) VALUES (?1,?2,?3)
+            ON CONFLICT(chat,id) DO UPDATE SET role=excluded.role",
+            params![chat, id, role],
+        )?;
+        Ok(())
+    }
+
+    pub fn observe(&self, chat: i64, user: &Value, now: i64, event: &str) -> Result<Value> {
+        ensure!(
+            matches!(event, "join" | "leave" | "message" | "seen"),
+            "Неизвестное событие"
+        );
+        let id = user["id"].as_i64().context("У участника нет ID")?;
+        let first = user["first_name"].as_str().unwrap_or("");
+        let last = user["last_name"].as_str().unwrap_or("");
+        let name = format!("{first} {last}");
+        let username = user["username"].as_str().unwrap_or("");
+        let is_bot = user["is_bot"].as_bool().unwrap_or(false);
+        let sent = event == "message";
+        let join = event == "join";
+        let leave = event == "leave";
+        let tx = self.write()?;
+        // A service message and a chat_member update can describe the same
+        // change. Count it once, while still recording the first real join
+        // after a prior /info lookup or admin roster refresh.
+        let previous = if join || leave {
+            tx.query_row(
+                "SELECT membership FROM members WHERE chat=?1 AND id=?2",
+                [chat, id],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let entering = join && previous != Some(1);
+        let leaving = leave && previous != Some(-1);
+        let membership = i64::from(join) - i64::from(leave);
+        if !username.is_empty() {
+            tx.execute("UPDATE members SET username='' WHERE chat=?1 AND username=?2 AND id!=?3 AND changed<=?4",
+                params![chat,username,id,now])?;
+        }
+        let member = tx.prepare_cached("INSERT INTO members
+            (chat,id,username,name,is_bot,active,messages,last_sent,joined,changed,membership)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?13)
+            ON CONFLICT(chat,id) DO UPDATE SET
+                username=CASE WHEN ?11 THEN excluded.username ELSE members.username END,
+                name=CASE WHEN ?11 THEN excluded.name ELSE members.name END,
+                is_bot=CASE WHEN ?11 THEN excluded.is_bot ELSE members.is_bot END,
+                active=CASE WHEN ?13=0 AND ?7=0 AND members.membership=-1 THEN 0 ELSE excluded.active END,
+                membership=CASE WHEN ?13!=0 THEN ?13 WHEN ?7 AND members.membership=-1 THEN 0 ELSE members.membership END,
+                messages=members.messages+excluded.messages,
+                last_sent=CASE WHEN ?12 AND members.active=0 THEN 0
+                    ELSE MAX(members.last_sent,excluded.last_sent) END,
+                joined=CASE WHEN ?12 OR members.joined=0 THEN excluded.joined ELSE members.joined END,
+                changed=MAX(members.changed,excluded.changed)
+            RETURNING *")?
+            .query_row(params![chat,id,username,name.trim(),is_bot,!leave,sent,if sent {now} else {0},
+                if leave {0} else {now},now,user["first_name"].is_string(),entering,membership],decode_member)?;
+        if entering || leaving {
+            tx.execute("INSERT INTO activity(chat,day,joins,leaves) VALUES (?1,date(?2,'unixepoch'),?3,?4)
+                    ON CONFLICT(chat,day) DO UPDATE SET joins=joins+excluded.joins, leaves=leaves+excluded.leaves",
+                params![chat,now,entering,leaving])?;
+            if entering {
+                tx.execute("INSERT INTO arrivals(chat,at) VALUES (?1,?2)", [chat, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(member)
+    }
+
+    pub fn invite(&self, chat: i64, id: i64) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO members(chat,id,invited) VALUES (?1,?2,1)
+            ON CONFLICT(chat,id) DO UPDATE SET invited=invited+1",
+            [chat, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn recent_joins(&self, chat: i64, now: i64) -> Result<i64> {
+        Ok(self.0.query_row(
+            "SELECT count(*) FROM arrivals WHERE chat=?1 AND at>?2-60 AND at<=?2",
+            [chat, now],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn trend(&self, chat: i64, now: i64) -> Result<Vec<Value>> {
+        let mut stmt = self.0.prepare(
+            "SELECT day,joins,leaves FROM activity
+            WHERE chat=?1 AND day BETWEEN date(?2,'unixepoch','-29 days') AND date(?2,'unixepoch')
+            ORDER BY day",
+        )?;
+        Ok(stmt.query_map([chat,now], |r| Ok(json!({
+            "day":r.get::<_,String>(0)?, "joins":r.get::<_,i64>(1)?, "leaves":r.get::<_,i64>(2)?
+        })))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn warnings(&self, chat: i64, id: i64, delta: i64) -> Result<i64> {
+        Ok(self.0.query_row(
+            "INSERT INTO members(chat,id,warns) VALUES (?1,?2,MAX(0,?3))
+            ON CONFLICT(chat,id) DO UPDATE SET warns=MAX(0,warns+?3) RETURNING warns",
+            [chat, id, delta],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn reset_warnings(&self, chat: i64, id: i64, limit: i64) -> Result<bool> {
+        ensure!(limit > 0, "Лимит должен быть положительным");
+        Ok(self.0.execute(
+            "UPDATE members SET warns=warns-?3 WHERE chat=?1 AND id=?2 AND warns>=?3",
+            [chat, id, limit],
+        )? == 1)
+    }
+
+    pub fn config(&self, chat: i64) -> Result<Value> {
+        let raw: Option<String> = self
+            .0
+            .prepare_cached("SELECT config FROM settings WHERE chat=?1")?
+            .query_row([chat], |r| r.get(0))
+            .optional()?;
+        match raw {
+            Some(data) => Ok(serde_json::from_str(&data)?),
+            None => Ok(json!({})),
+        }
+    }
+
+    pub fn save(&self, chat: i64, config: &Value, now: i64) -> Result<()> {
+        ensure!(config.is_object(), "Настройки должны быть объектом");
+        let text = config["repeatText"].as_str().unwrap_or("");
+        let seconds = config["repeatMinutes"]
+            .as_i64()
+            .unwrap_or(60)
+            .clamp(1, 43200)
+            * 60;
+        let next = if text.trim().is_empty() {
+            0
+        } else {
+            now + seconds
+        };
+        self.0.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)
+            VALUES (?1,?2,?3,?4,?5)
+            ON CONFLICT(chat) DO UPDATE SET config=excluded.config, repeat_text=excluded.repeat_text,
+                period=excluded.period, next_send=CASE
+                    WHEN excluded.repeat_text!=repeat_text OR excluded.period!=period THEN excluded.next_send
+                    ELSE next_send END", params![chat,config.to_string(),text,seconds,next])?;
+        Ok(())
+    }
+
+    pub fn due_repeats(&self, now: i64) -> Result<Vec<(i64, String)>> {
+        let mut stmt = self.0.prepare(
+            "UPDATE settings SET next_send=?1+period
+            WHERE next_send>0 AND next_send<=?1 RETURNING chat,repeat_text",
+        )?;
+        Ok(stmt
+            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn record(&self, chat: i64, message: &Value, window: i64) -> Result<(i64, bool)> {
+        let now = match message["date"].as_i64() {
+            Some(date) => date,
+            None => SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64,
+        };
+        let sender = message["sender_chat"]["id"]
+            .as_i64()
+            .or_else(|| message["from"]["id"].as_i64())
+            .context("У сообщения нет отправителя")?;
+        let message_id = message["message_id"].as_i64().filter(|id| *id != 0);
+        let raw = message["text"]
+            .as_str()
+            .or_else(|| message["caption"].as_str())
+            .unwrap_or("")
+            .trim();
+        let body = (!raw.is_empty()).then(|| fingerprint(&raw.to_lowercase()));
+        let media = media_id(message).map(fingerprint);
+        let window = window.clamp(1, 300);
+        let tx = self.write()?;
+        tx.execute(
+            "INSERT INTO messages(chat,sender,message_id,at,body_key,media_key)
+            VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(chat,message_id) DO NOTHING",
+            params![chat, sender, message_id, now, body, media],
+        )?;
+        let result = tx
+            .prepare_cached(
+                "SELECT
+                COUNT(*) FILTER (WHERE at > ?3-?4),
+                COUNT(*) FILTER (WHERE at > ?3-30 AND (body_key=?5 OR media_key=?6)) > 1
+            FROM messages WHERE chat=?1 AND sender=?2 AND at > ?3-MAX(30,?4) AND at<=?3",
+            )?
+            .query_row(params![chat, sender, now, window, body, media], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub fn get(&self, key: &str, now: i64) -> Result<Value> {
+        let raw: Option<String> = self
+            .0
+            .prepare_cached("SELECT value FROM state WHERE key=?1 AND (expires=0 OR expires>?2)")?
+            .query_row(params![key, now], |r| r.get(0))
+            .optional()?;
+        match raw {
+            Some(data) => Ok(serde_json::from_str(&data)?),
+            None => Ok(Value::Null),
+        }
+    }
+
+    pub fn put(&self, key: &str, value: &Value, expires: i64) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO state(key,value,expires) VALUES (?1,?2,?3)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, expires=excluded.expires",
+            params![key, value.to_string(), expires],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove(&self, key: &str) -> Result<()> {
+        self.0.execute("DELETE FROM state WHERE key=?1", [key])?;
+        Ok(())
+    }
+
+    // Reading never consumes a task. Remove only after successful processing.
+    pub fn due(&self, prefix: &str, now: i64) -> Result<Vec<(String, Value)>> {
+        let mut stmt = self.0.prepare(
+            "SELECT key,value FROM state WHERE expires>0 AND expires<=?2
+            AND substr(key,1,length(?1))=?1 ORDER BY expires,key",
+        )?;
+        let rows = stmt.query_map(params![prefix, now], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (key, data) = row?;
+            Ok((key, serde_json::from_str(&data)?))
+        })
+        .collect()
+    }
+
+    pub fn cleanup(&self, now: i64) -> Result<()> {
+        let tx = self.write()?;
+        tx.execute("DELETE FROM messages WHERE at<=?1-300", [now])?;
+        tx.execute("DELETE FROM arrivals WHERE at<=?1-60", [now])?;
+        tx.execute(
+            "DELETE FROM state WHERE expires>0 AND expires<=?1
+            AND (substr(key,1,8)!='captcha:' OR expires<=?1-86400)",
+            [now],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const CHAT: i64 = -1001234567890;
+
+    #[test]
+    fn member_identity_roles_and_counts_are_local() -> Result<()> {
+        let store = Store::open(":memory:")?;
+        let mut user = json!({"id":8_000_000_001i64,"username":"Test_123","first_name":"Имя","last_name":"Фамилия"});
+        let id = user["id"].as_i64().unwrap();
+        assert_eq!(store.member(CHAT, id)?, Value::Null);
+        store.invite(CHAT, id)?;
+        store.set_role(CHAT, id, "moderator")?;
+        let member = store.observe(CHAT, &user, 1, "seen")?;
+        assert_eq!(member["name"], "Имя Фамилия");
+        assert_eq!(member["role"], "moderator");
+        assert_eq!(member["count"], 0);
+        assert_eq!(member["invited"], 1);
+        assert_eq!(store.by_username(CHAT, "@tEsT_123")?, member);
+        assert!(store.set_role(CHAT, id, "admin").is_err());
+        assert_eq!(store.observe(CHAT, &user, 2, "message")?["count"], 1);
+        assert_eq!(store.observe(CHAT, &user, 3, "message")?["last"], 3);
+        assert_eq!(store.observe(-2, &user, 6, "message")?["role"], "user");
+        assert_eq!(store.member(CHAT, id)?["count"], 2);
+        user["id"] = json!(2);
+        store.observe(CHAT, &user, 9, "seen")?;
+        assert_eq!(store.by_username(CHAT, "test_123")?["id"], 2);
+        assert_eq!(store.member(CHAT, id)?["username"], "");
+        assert_eq!(store.list(CHAT)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_membership_updates_and_window_cleanup() -> Result<()> {
+        let store = Store::open(":memory:")?;
+        let who = json!({"id":3,"first_name":"Тест"});
+        store.observe(CHAT, &who, 1, "seen")?;
+        store.observe(CHAT, &who, 2, "join")?;
+        store.observe(CHAT, &who, 2, "join")?;
+        store.observe(CHAT, &who, 4, "message")?;
+        assert_eq!(store.recent_joins(CHAT, 61)?, 1);
+        assert_eq!(store.recent_joins(CHAT, 62)?, 0);
+        assert_eq!(store.observe(CHAT, &who, 9, "leave")?["active"], false);
+        store.observe(CHAT, &who, 9, "leave")?;
+        let rejoined = store.observe(CHAT, &who, 86_400, "join")?;
+        assert_eq!(rejoined["joined"], 86400);
+        assert_eq!(rejoined["last"], 0);
+        assert_eq!(rejoined["active"], true);
+        store.cleanup(90_000)?;
+        assert_eq!(
+            store.trend(CHAT, 90_000)?,
+            vec![
+                json!({"day":"1970-01-01","joins":1,"leaves":1}),
+                json!({"day":"1970-01-02","joins":1,"leaves":0})
+            ]
+        );
+        assert_eq!(store.trend(CHAT, 30 * 86400)?.len(), 1);
+        assert!(store.trend(-7, 90_000)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn warning_threshold_is_consumed_once() -> Result<()> {
+        let store = Store::open(":memory:")?;
+        assert_eq!(store.warnings(CHAT, 1, -1)?, 0);
+        assert_eq!(store.warnings(CHAT, 1, 4)?, 4);
+        assert!(store.reset_warnings(CHAT, 1, 3)?);
+        assert!(!store.reset_warnings(CHAT, 1, 3)?);
+        assert_eq!(store.member(CHAT, 1)?["warns"], 1);
+        assert_eq!(store.warnings(CHAT, 1, -20)?, 0);
+        assert!(store.reset_warnings(CHAT, 1, 0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn post_reservations_survive_unrelated_setting_edits() -> Result<()> {
+        let store = Store::open(":memory:")?;
+        let mut config = json!({"repeatText":"Привет!", "repeatMinutes":5});
+        assert_eq!(store.config(CHAT)?, json!({}));
+        store.save(CHAT, &config, 100)?;
+        config["rules"] = json!("текст");
+        store.save(CHAT, &config, 350)?;
+        assert_eq!(store.config(CHAT)?, config);
+        assert!(store.due_repeats(399)?.is_empty());
+        assert_eq!(store.due_repeats(400)?, vec![(CHAT, "Привет!".into())]);
+        assert!(store.due_repeats(400)?.is_empty());
+        config["repeatMinutes"] = json!(1);
+        store.save(CHAT, &config, 500)?;
+        assert_eq!(store.due_repeats(560)?.len(), 1);
+        config["repeatText"] = json!("новый");
+        store.save(CHAT, &config, 600)?;
+        assert!(store.due_repeats(620)?.is_empty());
+        assert_eq!(store.due_repeats(660)?, vec![(CHAT, "новый".into())]);
+        store.save(CHAT, &json!({}), 661)?;
+        assert!(store.due_repeats(10000)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn rolling_counts_use_message_ids_senders_and_file_identity() -> Result<()> {
+        let store = Store::open(":memory:")?;
+        let event = |id, date, uid, text| json!({"message_id":id,"date":date,"from":{"id":uid},"text":text});
+        assert_eq!(store.record(CHAT, &event(1, 1, 5, "Текст"), 3)?, (1, false));
+        assert_eq!(store.record(CHAT, &event(1, 1, 5, "Текст"), 3)?, (1, false));
+        assert_eq!(store.record(CHAT, &event(2, 2, 5, "текст"), 3)?, (2, true));
+        assert_eq!(store.record(CHAT, &event(3, 2, 6, "текст"), 3)?, (1, false));
+        assert_eq!(store.record(-7, &event(1, 2, 5, "текст"), 3)?, (1, false));
+        assert_eq!(store.record(CHAT, &event(4, 4, 5, "текст"), 3)?, (2, true));
+        assert_eq!(
+            store.record(CHAT, &event(5, 34, 5, "текст"), 3)?,
+            (1, false)
+        );
+        let mut photo = json!({"date":35, "from":{"id":5},"photo":[{"file_unique_id":"abc"}]});
+        assert_eq!(store.record(CHAT, &photo, 3)?, (2, false));
+        photo["caption"] = json!("новая подпись");
+        assert_eq!(store.record(CHAT, &photo, 3)?, (3, true));
+        store.cleanup(335)?;
+        assert_eq!(
+            store
+                .0
+                .query_row("SELECT count(*) FROM messages", [], |row| row
+                    .get::<_, i64>(0))?,
+            0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn expiry_and_due_tasks_have_different_read_semantics() -> Result<()> {
+        let store = Store::open(":memory:")?;
+        store.put("captcha:one", &json!({"id":123}), 120)?;
+        store.put("session", &json!(1), 120)?;
+        store.put("always", &json!(2), 0)?;
+        assert_eq!(store.get("captcha:one", 119)?["id"], 123);
+        assert_eq!(store.get("captcha:one", 120)?, Value::Null);
+        assert!(store.due("captcha:", 119)?.is_empty());
+        store.cleanup(121)?;
+        assert_eq!(
+            store.due("captcha:", 121)?,
+            vec![("captcha:one".into(), json!({"id":123}))]
+        );
+        assert!(store.due("session", 121)?.is_empty());
+        assert_eq!(store.get("always", 12345)?, 2);
+        store.remove("always")?;
+        assert!(store.get("always", 0)?.is_null());
+        store.cleanup(120 + 86400)?;
+        assert!(store.due("captcha:", 120 + 86400)?.is_empty());
+        Ok(())
+    }
+}
