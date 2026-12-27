@@ -1072,6 +1072,9 @@ fn parse_bindings(text: &str, magic: bool) -> Option<Value> {
 }
 
 pub fn prompt(key: &str, config: &Value) -> Option<String> {
+    if let Some(request) = crate::bindings::prompt(key) {
+        return Some(request);
+    }
     let f = find(key)?;
     let l = Lang(config["lang"] == "en");
     let hint = f.hint(l)?;
@@ -1099,6 +1102,9 @@ fn removes_flood(config: &Value) -> bool {
 }
 
 pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    if let Some(result) = crate::bindings::change(config, key, value) {
+        return result;
+    }
     const BAD: &str = "Параметр недоступен. Откройте /settings заново.";
     if value.is_none()
         && let Some(data) = content_panels::change(config, key)
@@ -1518,6 +1524,7 @@ impl Menu<'_> {
             report_panels::render,
             content_panels::render,
             extra_panels::render,
+            crate::bindings::render,
         ] {
             if let Some(view) = show(self.chat_id, self.config, page) {
                 return view;

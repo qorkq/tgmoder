@@ -163,7 +163,7 @@ pub fn allowed(input: &Value) -> Value {
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
         "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "send"
         | "intervention" | "inactives" | "pin" | "editpin" | "delpin" | "repin" | "unpin"
-        | "list" | "graphic" | "trend" => admin,
+        | "list" | "graphic" | "trend" | "magic" | "unmagic" => admin,
         _ => false,
     };
     Value::Bool(permitted)

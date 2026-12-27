@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::Result;
 use serde_json::{Value, json};
-use tgmoderator::{commands, settings};
+use tgmoderator::{bindings, commands, settings};
 
 fn is_service(m: &Value) -> bool {
     [
@@ -34,10 +34,13 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
     let file = m["sticker"]["file_unique_id"]
         .as_str()
         .or_else(|| m["animation"]["file_unique_id"].as_str());
-    let magic = file.and_then(|id| config["magic"][id].as_str());
+    let magic = file
+        .filter(|_| config["magicOn"] != false)
+        .and_then(|id| config["magic"][id].as_str());
     let content = magic
         .map(|s| format!("/{s}"))
         .unwrap_or_else(|| text(&m["text"]).to_owned());
+    let content = bindings::expand(config, &content);
     let mut cmd = commands::parse(
         &json!({"text":content,"username":bot["username"],"hasReply":m["reply_to_message"].is_object()}),
     );
@@ -60,7 +63,7 @@ impl App {
         media.is_some_and(|key| {
             self.store
                 .config(num(&m["chat"]["id"]))
-                .is_ok_and(|config| config["magic"][key].is_string())
+                .is_ok_and(|config| config["magicOn"] != false && config["magic"][key].is_string())
         })
     }
 
@@ -234,7 +237,16 @@ impl App {
             .unwrap_or(0);
         let discussion = m["reply_to_message"]["is_automatic_forward"] == true
             || (thread > 0 && self.store.get(&format!("post:{id}:{thread}"), now)? == true);
-        if ctx.filter(edited, discussion).await? || name.is_empty() {
+        if ctx.filter(edited, discussion).await? {
+            return Ok(());
+        }
+        if name.is_empty() {
+            if !edited
+                && !by_channel
+                && let Some(template) = bindings::reply(&config, text(&m["text"]))
+            {
+                ctx.send(&render(template, user, chat), json!({})).await?;
+            }
             return Ok(());
         }
         if ctx.route_command(&cmd).await?
@@ -339,6 +351,24 @@ impl Context<'_> {
                 };
                 self.send(if value.is_empty() { &fallback } else { value }, json!({}))
                     .await?;
+            }
+            "magic" | "unmagic" => {
+                let response = if !self.allowed(name) {
+                    "У вас нет прав на эту команду.".to_owned()
+                } else {
+                    match bindings::magic(self.config, self.message, cmd) {
+                        Ok(config) => {
+                            self.store.save(chat, &config, self.now)?;
+                            if name == "magic" {
+                                "Команда привязана.".to_owned()
+                            } else {
+                                "Привязка удалена.".to_owned()
+                            }
+                        }
+                        Err(reason) => reason,
+                    }
+                };
+                self.send(&response, json!({})).await?;
             }
             "fileid" => {
                 let r = &self.message["reply_to_message"];

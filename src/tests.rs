@@ -255,3 +255,56 @@ async fn language_choice_is_private_to_the_user() -> Result<()> {
     assert!(!sent[2].to_string().contains("h:basic_en"));
     Ok(())
 }
+
+#[tokio::test]
+async fn custom_responses_and_aliases_use_the_group_and_sender_rights() -> Result<()> {
+    let f = Fixture::new()?;
+    for (key, body) in [
+        ("custom", "/site = Страница {name}"),
+        ("replies", "Добрый день = Привет, {name}!"),
+        ("aliases", "/тишина = /mute"),
+    ] {
+        f.click(10, 10, &format!("e:-1001:bind_{key}_add")).await?;
+        f.message(10, 10, 1, body).await?;
+    }
+    f.message(-1001, 11, 2, "!site").await?;
+    f.message(-1001, 11, 3, "добрый ДЕНЬ").await?;
+    let sent = f.requests("sendMessage");
+    assert_eq!(sent[sent.len() - 2]["text"], "Страница Test");
+    assert_eq!(sent.last().unwrap()["text"], "Привет, Test!");
+    f.message(-1002, 11, 4, "!site").await?;
+    assert_eq!(f.requests("sendMessage").len(), sent.len());
+    f.message(-1001, 11, 5, "/тишина 15 1ч").await?;
+    assert!(f.requests("restrictChatMember").is_empty());
+    f.message(-1001, 10, 6, "/тишина 15 1ч").await?;
+    assert_eq!(f.requests("restrictChatMember")[0]["user_id"], 15);
+    Ok(())
+}
+
+#[tokio::test]
+async fn magic_uses_the_sticker_senders_permissions() -> Result<()> {
+    let f = Fixture::new()?;
+    let sticker = json!({"file_unique_id":"sticker1"});
+    let mut bind = json!({"message":{"chat":chat_info(-1001),"message_id":1,"from":{"id":11},
+        "reply_to_message":{"message_id":2,"sticker":sticker},"text":"/magic !mute 15м"}});
+    f.app.update(&bind, 100).await?;
+    assert!(f.app.config(-1001)?["magic"]["sticker1"].is_null());
+    bind["message"]["from"]["id"] = 10.into();
+    f.app.update(&bind, 101).await?;
+    assert_eq!(f.app.config(-1001)?["magic"]["sticker1"], "mute 15м");
+    let send = |from| {
+        json!({"message":{"chat":chat_info(-1001),"message_id":3,"from":{"id":from},
+        "reply_to_message":{"message_id":4,"from":{"id":42}},"sticker":sticker}})
+    };
+    f.app.update(&send(11), 102).await?;
+    assert!(f.requests("restrictChatMember").is_empty());
+    f.app.update(&send(10), 103).await?;
+    assert_eq!(f.requests("restrictChatMember")[0]["user_id"], 42);
+    f.click(10, 10, "t:-1001:magicOn.off").await?;
+    f.app.update(&send(10), 104).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    bind["message"]["text"] = "/unmagic".into();
+    f.app.update(&bind, 105).await?;
+    assert!(f.app.config(-1001)?["magic"]["sticker1"].is_null());
+    Ok(())
+}
