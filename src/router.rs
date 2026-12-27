@@ -9,6 +9,35 @@ use tgmoderator::{bindings, commands, settings};
 fn is_service(m: &Value) -> bool {
     crate::cleanup::remove_service(m, &json!({"deleteService":true}))
 }
+// Telegram entity offsets count UTF-16 code units. Only replace a complete
+// first argument. A mention inside a reason must never change the target.
+fn mention_target(m: &Value) -> Option<String> {
+    let source = text(&m["text"]);
+    let (_, args) = source.trim_start().split_once(char::is_whitespace)?;
+    let args = args.trim_start();
+    let start = source.len() - args.len();
+    let offset = source[..start].encode_utf16().count() as i64;
+    let entity = m["entities"]
+        .as_array()?
+        .iter()
+        .find(|e| e["type"] == "text_mention" && e["offset"] == offset)?;
+    let id = num(&entity["user"]["id"]);
+    let mut remaining = num(&entity["length"]);
+    if id <= 0 || remaining <= 0 {
+        return None;
+    }
+    let mut rest = args;
+    while remaining > 0 {
+        let c = rest.chars().next()?;
+        remaining -= c.len_utf16() as i64;
+        rest = &rest[c.len_utf8()..];
+    }
+    if remaining != 0 || (!rest.is_empty() && !rest.starts_with(char::is_whitespace)) {
+        return None;
+    }
+    Some(format!("{}{id}{rest}", &source[..start]))
+}
+
 fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
     let file = m["sticker"]["file_unique_id"]
         .as_str()
@@ -23,6 +52,31 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
     let mut cmd = commands::parse(
         &json!({"text":content,"username":bot["username"],"hasReply":m["reply_to_message"].is_object()}),
     );
+    if matches!(
+        text(&cmd["name"]),
+        "mute"
+            | "unmute"
+            | "ban"
+            | "unban"
+            | "kick"
+            | "warn"
+            | "unwarn"
+            | "warns"
+            | "role"
+            | "mod"
+            | "unmod"
+            | "free"
+            | "unfree"
+            | "info"
+            | "infopvt"
+    ) && magic.is_none()
+        && m["reply_to_message"].is_null()
+        && let Some(substituted) = mention_target(m)
+    {
+        cmd = commands::parse(
+            &json!({"text":bindings::expand(config, &substituted),"username":bot["username"]}),
+        );
+    }
     if cmd.is_null()
         && content.split_whitespace().any(|part| {
             part.trim_matches([',', '!', '.', ':'])
@@ -191,7 +245,9 @@ impl App {
             "ban" | "unban" | "kick" | "mute" | "unmute" | "warn" | "unwarn" => {
                 config["anonBan"] == true
             }
-            "delwarn" => config["anonBan"] == true && config["anonDelete"] == true,
+            "delwarn" | "delmute" | "delban" | "delkick" => {
+                config["anonBan"] == true && config["anonDelete"] == true
+            }
             "del" | "logdel" => config["anonDelete"] == true,
             "pin" | "editpin" | "unpin" | "repin" => config["anonPin"] == true,
             "delpin" => config["anonPin"] == true && config["anonDelete"] == true,

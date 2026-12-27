@@ -195,14 +195,14 @@ impl Context<'_> {
 
     async fn sanction(&self, id: i64, action: &str, seconds: i64) -> Result<String> {
         ensure!(
-            seconds == 0 || (60..=31_536_000).contains(&seconds),
-            "Укажите срок от минуты до 365 дней."
+            seconds == 0 || (30..=31_536_000).contains(&seconds),
+            "Укажите срок от 30 секунд до 365 дней."
         );
         let mut body = json!({"chat_id":self.group(),"user_id":id});
         // Short restrictions must still be at least 30 seconds in the future
         // when Telegram receives them, even after slow membership lookups.
         let until = if seconds > 0 {
-            chrono::Utc::now().timestamp() + seconds
+            chrono::Utc::now().timestamp() + seconds.max(35)
         } else {
             0
         };

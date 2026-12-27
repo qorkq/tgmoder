@@ -592,3 +592,44 @@ async fn all_group_panels_open_in_private_without_mutating_the_group() -> Result
     assert!(f.requests("banChatMember").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn mentions_are_utf16_aware_and_never_redirect_the_reason() -> Result<()> {
+    let f = Fixture::new()?;
+    for (mid, body, offset, length, id) in [
+        (1, "/mute 👋 Тест 2m спам", 6, 7, 42),
+        (2, "/ban 44 2m за @name", 14, 5, 45),
+    ] {
+        f.app.update(&json!({"message":{"chat":chat_info(-1001),"from":{"id":10},"message_id":mid,
+        "date":100,"text":body,"entities":[{"type":"text_mention","offset":offset,"length":length,"user":{"id":id}}]}}),100).await?;
+    }
+    assert_eq!(f.requests("restrictChatMember")[0]["user_id"], 42);
+    assert_eq!(f.requests("banChatMember")[0]["user_id"], 44);
+    f.message(-1001, 10, 3, "/mute").await?;
+    f.message(-1001, 10, 4, "/ban @unknown").await?;
+    let out = f.requests("sendMessage");
+    for m in &out[out.len() - 2..] {
+        assert_eq!(m["ephemeral_message_parameters"]["receiver_user_id"], 10);
+    }
+    assert!(text(&out.last().unwrap()["text"]).contains("Операция (ban)"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn delmute_deletes_only_after_a_successful_restriction() -> Result<()> {
+    let f = Fixture::new()?;
+    for (mid, id, body) in [
+        (1, 10, "/delmute 5m"),
+        (2, 42, "/delmute 2s"),
+        (3, 42, "/delmute 1 hour"),
+    ] {
+        f.app.update(&json!({"message":{"chat":chat_info(-1001),"from":{"id":10},"message_id":mid,"date":100,
+            "text":body,"reply_to_message":{"message_id":mid+10,"from":{"id":id}}}}),100).await?;
+    }
+    assert_eq!(
+        f.requests("deleteMessage"),
+        vec![json!({"chat_id":-1001,"message_id":13})]
+    );
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    Ok(())
+}

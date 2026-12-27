@@ -22,6 +22,9 @@ pub fn canonical(name: &str) -> &str {
         "разварн" | "анварн" | "снятьварн" => "unwarn",
         "варны" | "преды" | "предупреждения" => "warns",
         "делварн" | "дв" => "delwarn",
+        "делбан" | "дбан" => "delban",
+        "делмут" | "дмут" => "delmute",
+        "делкик" | "дкик" => "delkick",
         "удалить" | "дел" => "del",
         "логдел" => "logdel",
         "инфо" | "кто" => "info",
@@ -50,11 +53,23 @@ fn first(s: &str) -> (&str, &str) {
 
 fn multiplier(unit: &str) -> Option<u32> {
     Some(match unit {
-        "s" | "sec" | "с" | "сек" | "секунда" | "секунды" | "секунд" => 1,
-        "m" | "min" | "м" | "мин" | "минута" | "минуты" | "минут" => 60,
-        "h" | "hr" | "ч" | "час" | "часа" | "часов" => 3_600,
-        "d" | "д" | "день" | "дня" | "дней" | "сутки" | "суток" => 86_400,
-        "w" | "н" | "нед" | "неделя" | "недели" | "недель" => 604_800,
+        "s" | "sec" | "secs" | "second" | "seconds" | "с" | "сек" | "секунда" | "секунды"
+        | "секунд" => 1,
+        "m" | "min" | "mins" | "minute" | "minutes" | "м" | "мин" | "минута" | "минуты"
+        | "минут" => 60,
+        "h" | "hr" | "hrs" | "hour" | "hours" | "ч" | "час" | "часа" | "часов" => {
+            3_600
+        }
+        "d" | "day" | "days" | "д" | "день" | "дня" | "дней" | "сутки" | "суток" => {
+            86_400
+        }
+        "w" | "week" | "weeks" | "н" | "нед" | "неделя" | "недели" | "недель" => {
+            604_800
+        }
+        "mo" | "month" | "months" | "мес" | "месяц" | "месяца" | "месяцев" => {
+            2_592_000
+        }
+        "y" | "year" | "years" | "г" | "год" | "года" | "лет" => MAX_DURATION,
         _ => return None,
     })
 }
@@ -83,13 +98,20 @@ fn duration(mut tail: &str) -> Option<(u32, &str)> {
         total = total.checked_add(amount.checked_mul(factor)?)?;
         found = true;
         tail = &piece[end..];
+        if let Some(next) = tail.strip_prefix(',') {
+            tail = next.trim_start();
+            if !tail.starts_with(|c: char| c.is_ascii_digit()) {
+                return None;
+            }
+            continue;
+        }
         if !tail.is_empty() && !tail.starts_with(|c: char| c.is_ascii_digit() || c.is_whitespace())
         {
             return None;
         }
         tail = tail.trim_start();
     }
-    if found && !(60..=MAX_DURATION).contains(&total) {
+    if found && !(30..=MAX_DURATION).contains(&total) {
         return None;
     }
     Some((total, tail))
@@ -162,9 +184,10 @@ pub fn allowed(input: &Value) -> Value {
         }
         "mute" | "unmute" => admin || matches!(role, "moderator" | "muter"),
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
-        "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "send"
-        | "intervention" | "inactives" | "pin" | "editpin" | "delpin" | "repin" | "unpin"
-        | "list" | "graphic" | "trend" | "magic" | "unmagic" | "topic_default" => admin,
+        "mod" | "unmod" | "free" | "unfree" | "role" | "settings" | "delwarn" | "delban"
+        | "delmute" | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin"
+        | "delpin" | "repin" | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic"
+        | "topic_default" => admin,
         _ => false,
     };
     Value::Bool(permitted)
@@ -203,6 +226,20 @@ mod tests {
         assert_eq!(cmd("/ban @a спам")["seconds"], 0);
         assert_eq!(cmd("/ban @a спам")["invalidDuration"], false);
         assert_eq!(cmd("/ban @a спам")["reason"], "спам");
+    }
+
+    #[test]
+    fn compact_and_spelled_durations_are_equivalent() {
+        let c = cmd("/ban @user 3 months, 2 days, 12 hours, 4 minutes, 34 seconds bot");
+        assert_eq!(c["seconds"], 3 * 2_592_000 + 2 * 86_400 + 43_200 + 274);
+        assert_eq!(c["reason"], "bot");
+        assert_eq!(
+            cmd("/mute 42 1 месяц 1 неделя 30 секунд")["seconds"],
+            3_196_830
+        );
+        assert_eq!(cmd("/mute @user 30s")["seconds"], 30);
+        assert_eq!(cmd("/mute @user 29s")["invalidDuration"], true);
+        assert_eq!(cmd("/mute @user 1d, 2bad")["invalidDuration"], true);
     }
 
     #[test]

@@ -298,6 +298,35 @@ impl Context<'_> {
         Ok(())
     }
 
+    async fn operation_error(&self, name: &str, missing: bool) -> Result<()> {
+        let body = if missing {
+            format!(
+                "<b>Пользователь не найден</b>\nКоманда /{name} должна использоваться с указанием пользователя username/id/упоминание или ответа на одно из его сообщений."
+            )
+        } else {
+            format!(
+                "<b><u>Операция ({name}) не выполнена</u></b>\nПричиной может быть то, что бот не является администратором группы или никогда не видел этого пользователя: перешлите одно из его сообщений в группу."
+            )
+        };
+        let mut extra = json!({"parse_mode":"HTML"});
+        if self.actor() > 0 && self.group() < 0 {
+            extra["ephemeral_message_parameters"] = json!({"receiver_user_id":self.actor()});
+            if self.send(&body, extra).await.is_ok() {
+                return Ok(());
+            }
+            if self
+                .api
+                .send(self.actor(), json!({"text":body,"parse_mode":"HTML"}))
+                .await
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        self.send(&body, json!({"parse_mode":"HTML"})).await?;
+        Ok(())
+    }
+
     fn hide_identities(&self) -> bool {
         flag(&self.config["hideUsers"]) && !matches!(self.role, "owner" | "admin" | "cofounder")
     }
@@ -340,7 +369,10 @@ impl Context<'_> {
                 return Ok(None);
             }
             num(&reply["from"]["id"])
-        } else if matches!(name, "del" | "logdel" | "delwarn") {
+        } else if matches!(
+            name,
+            "del" | "logdel" | "delwarn" | "delmute" | "delban" | "delkick"
+        ) {
             self.action_reply("Ответьте на сообщение участника.")
                 .await?;
             return Ok(None);
@@ -355,13 +387,17 @@ impl Context<'_> {
             target.parse().unwrap_or(0)
         };
         if id <= 0 {
-            self.action_reply("Ответьте на сообщение участника или укажите его ID. По @имени можно найти только известных боту участников.").await?;
+            self.operation_error(name, target.is_empty()).await?;
             return Ok(None);
         }
-        let live = self
+        let Ok(live) = self
             .api
             .call("getChatMember", json!({"chat_id":chat, "user_id":id}))
-            .await?;
+            .await
+        else {
+            self.operation_error(name, false).await?;
+            return Ok(None);
+        };
         let person = &live["user"];
         if num(&person["id"]) != id
             || handle.is_some_and(|h| !text(&person["username"]).eq_ignore_ascii_case(h))
@@ -454,11 +490,21 @@ impl Context<'_> {
             .await;
             return Ok(());
         }
-        let action = if name == "delwarn" { "warn" } else { name };
-        let mut result = self
+        let action = name.strip_prefix("del").unwrap_or(name);
+        let mut result = match self
             .punish(id, action, num(&cmd["seconds"]), text(&cmd["reason"]))
-            .await?;
-        if name == "delwarn" && self.api.call("deleteMessage", deletion).await.is_err() {
+            .await
+        {
+            Ok(result) => result,
+            Err(error)
+                if error.to_string().contains("Telegram")
+                    || error.to_string().contains("Нет доступа к чату") =>
+            {
+                return self.operation_error(name, false).await;
+            }
+            Err(error) => return Err(error),
+        };
+        if name != action && self.api.call("deleteMessage", deletion).await.is_err() {
             result.push_str("\n⚠️ Удалить сообщение не удалось.");
         }
         self.action_reply(&result).await
@@ -730,6 +776,9 @@ impl Context<'_> {
                 | "warn"
                 | "unwarn"
                 | "delwarn"
+                | "delmute"
+                | "delban"
+                | "delkick"
                 | "role"
                 | "mod"
                 | "unmod"
@@ -866,7 +915,7 @@ impl Context<'_> {
             }
             _ if cmd["invalidDuration"] == true => {
                 self.action_reply(
-                    "Проверьте срок. Укажите от 1 минуты до 365 дней, например 15м или 2ч 30м.",
+                    "Проверьте срок. Укажите от 30 секунд до 365 дней, например 15м или 2ч 30м.",
                 )
                 .await?;
             }
