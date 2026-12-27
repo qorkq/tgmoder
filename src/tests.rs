@@ -8400,3 +8400,6 @@ mod quick_exit_tests;
 
 #[path = "entry_limits_tests.rs"]
 mod entry_limits_tests;
+
+#[path = "group_action_tests.rs"]
+mod group_action_tests;

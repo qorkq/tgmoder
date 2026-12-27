@@ -25,7 +25,7 @@ fn count(cfg: &Value) -> i64 {
 fn window(cfg: &Value) -> i64 {
     cfg["massWindow"].as_i64().unwrap_or(60).clamp(1, 60)
 }
-fn duration(cfg: &Value) -> i64 {
+pub(crate) fn duration(cfg: &Value) -> i64 {
     cfg["massDuration"]
         .as_i64()
         .filter(|s| *s == 0 || (30..=31_536_000).contains(s))
@@ -83,15 +83,13 @@ impl App {
         chat: &Value,
         live: &Value,
         action: &str,
+        seconds: i64,
     ) -> Result<()> {
         ensure!(
             live["status"] != "administrator" || live["can_restrict_members"] == true,
             "Для этого правила нужно право ограничивать участников."
         );
-        ensure!(
-            action != "mute" || chat["type"] == "supergroup",
-            "Мут доступен только в супергруппах."
-        );
+        crate::moderation::check_group_action(text(&chat["type"]), action, seconds)?;
         let bot = self
             .api
             .call(

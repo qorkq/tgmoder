@@ -225,6 +225,9 @@ impl Context<'_> {
             ensure!(targets.len() <= 20, "{USAGE}");
         }
         ensure!(!targets.is_empty(), "{USAGE}");
+        if targets.iter().any(|t| t["channel"] != true) {
+            crate::moderation::check_group_action(text(&self.chat["type"]), kind, seconds)?;
+        }
         let nonce = format!("{:032x}", rand::random::<u128>());
         let mut state = json!({"name":name,"action":kind,"group":self.group(),"actor":self.actor(),"targets":targets,
             "seconds":seconds,"reason":reason,"nonce":nonce,"cursor":0,"results":[]});

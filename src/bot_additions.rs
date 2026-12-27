@@ -23,7 +23,7 @@ fn duration_key(action: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-fn duration(cfg: &Value, op: &str) -> i64 {
+pub(crate) fn duration(cfg: &Value, op: &str) -> i64 {
     let Some(key) = duration_key(op) else {
         return 0;
     };

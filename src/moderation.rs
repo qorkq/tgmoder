@@ -79,6 +79,28 @@ pub fn restriction_key(group: i64, uid: i64) -> String {
     format!("sanction:{group}:{uid}")
 }
 
+pub(crate) const BASIC_TIMED_BAN: &str =
+    "Бан на срок доступен только в супергруппе. Для разового исключения используйте /kick.";
+pub(crate) const BASIC_MUTE: &str = "Мут доступен только в супергруппах.";
+pub(crate) const BASIC_UNBAN: &str =
+    "Снять бан через бота можно только в супергруппе. Пригласите участника в группу заново.";
+
+pub(crate) fn check_group_action(kind: &str, action: &str, seconds: i64) -> Result<()> {
+    ensure!(
+        matches!(kind, "group" | "supergroup"),
+        "Не удалось определить тип группы."
+    );
+    if kind == "group" {
+        match action {
+            "ban" if seconds > 0 => bail!(BASIC_TIMED_BAN),
+            "mute" | "unmute" => bail!(BASIC_MUTE),
+            "unban" => bail!(BASIC_UNBAN),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 enum Condition<'a> {
     Any,
     Undo(&'a Value),
@@ -109,6 +131,28 @@ impl Context<'_> {
             seconds == 0 || (30..=31_536_000).contains(&seconds),
             "Укажите срок от 30 секунд до 365 дней."
         );
+        // Deferred jobs and private callbacks sometimes only carry the group ID.
+        // Resolve its type before calculating the deadline. The Bot API ignores
+        // until_date in basic groups and unbanChatMember rejects them outright.
+        let fetched;
+        let chat = if self.chat["type"].is_string() {
+            self.chat
+        } else {
+            fetched = self
+                .api
+                .call("getChat", json!({"chat_id":self.group()}))
+                .await?;
+            ensure!(
+                fetched["id"] == self.group(),
+                "Не удалось определить тип группы."
+            );
+            &fetched
+        };
+        check_group_action(
+            text(&chat["type"]),
+            action,
+            absolute_deadline.unwrap_or(seconds),
+        )?;
         let mut body = json!({"chat_id":self.group(),"user_id":id});
         // Telegram converts a remaining period below 30s to a permanent ban.
         let until = if let Some(deadline) = absolute_deadline {
@@ -157,6 +201,11 @@ impl Context<'_> {
             }
             "ban" => {
                 body["until_date"] = json!(until);
+                self.api.call("banChatMember", body).await?;
+            }
+            "kick" if chat["type"] == "group" => {
+                // In a basic group the ordinary removal method is banChatMember.
+                // There is no separate unban phase, expiry or undo ticket.
                 self.api.call("banChatMember", body).await?;
             }
             "kick" | "unban" => {
@@ -383,9 +432,13 @@ impl Context<'_> {
                         Err(e) => {
                             incomplete = true;
                             eprintln!("Не удалось применить наказание за предупреждения: {e}");
-                            answer.push_str(
-                                "\n⚠️ Не удалось применить наказание. Предупреждения сохранены.",
-                            );
+                            if matches!(e.to_string().as_str(), BASIC_TIMED_BAN | BASIC_MUTE) {
+                                answer.push_str(&format!("\n⚠️ {e} Предупреждения сохранены."));
+                            } else {
+                                answer.push_str(
+                                    "\n⚠️ Не удалось применить наказание. Предупреждения сохранены.",
+                                );
+                            }
                             summary.push_str(" · наказание не применено");
                         }
                     }

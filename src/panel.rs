@@ -366,7 +366,7 @@ impl App {
         if group == id && m["reply_to_message"]["message_id"] != state["prompt"] {
             return Ok(false);
         }
-        let chat = self.panel_chat(group, uid).await?;
+        let (chat, live) = self.panel_access(group, uid).await?;
         let field = text(&state["key"]);
         if crate::authority::founder_setting(field) || crate::named_roles::handles(field) {
             self.require_founder(group, uid).await?;
@@ -433,6 +433,26 @@ impl App {
                     && (field != "logChat" || me["can_post_messages"] == true),
                 "Добавьте бота в указанный чат как администратора и проверьте его права."
             );
+        }
+        if field == "massDuration" && config["lockMass"] == true {
+            self.entry_rights(
+                &chat,
+                &live,
+                crate::entry_limits::mass_action(&config),
+                num(&config[field]),
+            )
+            .await?;
+        }
+        if matches!(field, "botBanTime" | "botMuteTime" | "botWarnTime")
+            && config["blockBots"] == true
+        {
+            self.entry_rights(
+                &chat,
+                &live,
+                text(&config["botPenalty"]),
+                num(&config[field]),
+            )
+            .await?;
         }
         if field == "deleteAfter" && num(&config[field]) > 0 {
             self.cleanup_rights(group, uid).await?;
@@ -774,14 +794,25 @@ impl App {
                 if (key.starts_with("massAction.") || key.split('.').next() == Some("lockMass"))
                     && next["lockMass"] == true
                 {
-                    self.entry_rights(&chat, &live, crate::entry_limits::mass_action(&next))
-                        .await?;
+                    self.entry_rights(
+                        &chat,
+                        &live,
+                        crate::entry_limits::mass_action(&next),
+                        crate::entry_limits::duration(&next),
+                    )
+                    .await?;
                 }
                 if (key == "botGate.on" || key == "blockBots" || key.starts_with("botPenalty."))
                     && next["blockBots"] == true
                 {
-                    self.entry_rights(&chat, &live, text(&next["botPenalty"]))
-                        .await?;
+                    let action = text(&next["botPenalty"]);
+                    self.entry_rights(
+                        &chat,
+                        &live,
+                        action,
+                        crate::bot_additions::duration(&next, action),
+                    )
+                    .await?;
                 }
                 if key == "checkInvite.gate" {
                     self.check_invite_rights(&chat).await?;

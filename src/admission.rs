@@ -1455,6 +1455,7 @@ mod tests {
                 | "sendAudio" | "sendDocument" => {
                     json!({"message_id":50 + rows.len(),"chat":{"id":body["chat_id"]}})
                 }
+                "getChat" => json!({"id":body["chat_id"],"type":"supergroup"}),
                 "getChatMember" => {
                     let last = rows
                         .iter()

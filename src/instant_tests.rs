@@ -203,7 +203,7 @@ async fn only_a_definite_rate_limit_retries_an_in_flight_list_ban() -> Result<()
 async fn short_remaining_periods_and_basic_groups_never_produce_a_lifetime_ban() -> Result<()> {
     for (kind, lifetime, expected) in [
         ("supergroup", 55, "kick"),
-        ("group", 7200, "kick"),
+        ("group", 7200, "basic_removal"),
         ("supergroup", 180, "ban"),
         ("supergroup", 0, "ban"),
         ("supergroup", -5, "expired"),
@@ -232,7 +232,7 @@ async fn short_remaining_periods_and_basic_groups_never_produce_a_lifetime_ban()
         );
         assert_eq!(
             bans.len(),
-            usize::from(expected == "ban"),
+            usize::from(matches!(expected, "ban" | "basic_removal")),
             "{kind} · {lifetime}"
         );
         if expected == "ban" {
@@ -240,6 +240,9 @@ async fn short_remaining_periods_and_basic_groups_never_produce_a_lifetime_ban()
             assert_eq!(db.get("sanction:-1001:42", now)?["until"], end);
         } else {
             assert!(db.get("sanction:-1001:42", now)?.is_null());
+        }
+        if expected == "basic_removal" {
+            assert_eq!(bans[0], json!({"chat_id":G,"user_id":42}));
         }
         if expected == "kick" {
             assert_eq!(kicks[0]["only_if_banned"], false);
