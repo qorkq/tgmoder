@@ -1035,3 +1035,74 @@ async fn automatic_approval_respects_the_group_captcha_before_admission() -> Res
     assert_eq!(f.requests("approveChatJoinRequest").len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn captcha_settings_preview_and_timers_match_the_active_configuration() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "s:-1001:captcha").await?;
+    let off = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(callback_for(&off, "✅ Активировать"), "t:-1001:captcha.on");
+    f.click(10, 10, "t:-1001:captcha.on").await?;
+    f.click(10, 10, "s:-1001:cap_modes").await?;
+    let modes = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(
+        modes["reply_markup"]["inline_keyboard"][1][0]["style"],
+        "primary"
+    );
+    assert_eq!(
+        callback_for(&modes, "6 Викторина"),
+        "t:-1001:captchaMode.quiz"
+    );
+    f.click(10, 10, "t:-1001:captchaMode.quiz").await?;
+    f.click(10, 10, "t:-1001:captchaTime.1800").await?;
+    f.click(10, 10, "t:-1001:captchaAction.ban").await?;
+    f.click(10, 10, "e:-1001:captchaDuration").await?;
+    f.message(10, 10, 3, "20м").await?;
+    f.click(10, 10, "e:-1001:captchaQuestion").await?;
+    f.message(10, 10, 4, "{MENTION} <Выбери один вариант>")
+        .await?;
+    f.click(10, 10, "e:-1001:captchaAnswers").await?;
+    f.message(10, 10, 5, "да\nДА").await?;
+    assert!(f.app.config(-1001)?["captchaAnswers"].is_null());
+    f.message(10, 10, 6, "первый\nвторой\nтретий").await?;
+    f.click(10, 10, "s:-1001:cap_preview").await?;
+    let view = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&view["text"]).contains("&lt;Выбери один вариант&gt;"));
+    assert_eq!(callback_for(&view, "первый"), "demo:-1001:noop");
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["captchaMode"], "quiz");
+    assert_eq!(cfg["captchaDuration"], 1200);
+    assert_eq!(cfg["captchaTime"], 1800);
+    assert_eq!(cfg["captchaAction"], "ban");
+    assert_eq!(cfg["guardCaptcha"], false);
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn guard_switches_do_not_enable_post_join_captcha_or_change_approval() -> Result<()> {
+    let f = Fixture::new()?;
+    for op in [
+        "guardMode.quiz",
+        "guardCaptcha.on",
+        "guardRules.on",
+        "guardWelcomeLocation.group",
+        "guardPenalty.ban",
+    ] {
+        f.click(10, 10, &format!("t:-1001:{op}")).await?;
+    }
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["botGuard"], true);
+    assert_eq!(cfg["guardRules"], true);
+    assert_eq!(cfg["guardCaptcha"], true);
+    assert_eq!(cfg["guardWelcomeLocation"], "group");
+    assert_eq!(cfg["guardPenalty"], "ban");
+    assert_eq!(cfg["captcha"], false);
+    assert_eq!(cfg["approval"], "off");
+    f.click(10, 10, "t:-1001:guardRules.off").await?;
+    assert_eq!(f.app.config(-1001)?["botGuard"], true);
+    f.click(10, 10, "t:-1001:guardCaptcha.off").await?;
+    assert_eq!(f.app.config(-1001)?["botGuard"], false);
+    Ok(())
+}

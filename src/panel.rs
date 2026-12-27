@@ -13,7 +13,9 @@ fn change(
     key: &str,
     value: Option<&str>,
 ) -> std::result::Result<(Value, String), String> {
-    if repeat::handles(key) {
+    if let Some(result) = crate::admission_menu::change(config, key, value) {
+        result
+    } else if repeat::handles(key) {
         repeat::change(config, key, value)
     } else {
         settings::change(config, key, value)
@@ -73,6 +75,7 @@ use tgmoderator::{commands, settings};
 fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
     repeat::render(id, config, page)
+        .or_else(|| crate::admission_menu::render(id, config, page))
         .or_else(|| crate::warning_panel::render(id, config, page))
         .or_else(|| crate::cleanup::render(id, config, page))
         .or_else(|| crate::users::render(id, config, page))
@@ -319,6 +322,9 @@ impl App {
                 .await?;
             return Ok(String::new());
         }
+        if op == "demo" {
+            return Ok("Это предпросмотр. Проверка не запущена.".into());
+        }
         let chat = self.panel_chat(group, uid).await?;
         let state = pending(id, uid);
         match op {
@@ -336,6 +342,8 @@ impl App {
                 self.store.remove(&state)?;
                 let payload = if key == "choose" {
                     choose(group, &self.bot)
+                } else if matches!(key, "guard_preview" | "cap_preview") {
+                    crate::admission_menu::preview(&chat, user, &config, key == "guard_preview")
                 } else if key == "warning_list"
                     || key.starts_with("warning_list.")
                     || key.starts_with("warning_user.")
@@ -380,7 +388,7 @@ impl App {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
                     "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(format!("Пришлите через запятую слова и фразы, которые нужно {}. Для отмены — /cancel.",if op=="a" {"добавить"} else {"удалить"})),
-                    "e"=>repeat::prompt(key).or_else(||settings::prompt(key,&config)),
+                    "e"=>repeat::prompt(key).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
                     _=>None,
                 };
                 let Some(prompt) = prompt else {

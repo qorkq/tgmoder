@@ -451,6 +451,10 @@ fn public_error(error: &anyhow::Error) -> String {
     let s = error.to_string();
     if [
         "Telegram ",
+        "Для Cloudflare Turnstile ",
+        "Для Google reCAPTCHA ",
+        "Для hCaptcha ",
+        "Ограничение скоро",
         "Кнопка ",
         "Участник ",
         "Настройки ",

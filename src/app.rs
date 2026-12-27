@@ -100,6 +100,9 @@ impl App {
         let mut config = settings::defaults();
         if let (Some(base), Some(other)) = (config.as_object_mut(), saved.as_object()) {
             base.extend(other.clone());
+            if !other.contains_key("guardWelcomeLocation") && !other.contains_key("guardWelcome") {
+                base.insert("guardWelcomeLocation".into(), json!("private"));
+            }
             // Existing groups used one duration for filters and the warning limit.
             if !other.contains_key("warnDuration")
                 && let Some(duration) = other.get("duration")

@@ -1,5 +1,6 @@
 mod actions;
 mod admission;
+mod admission_menu;
 mod api;
 mod app;
 mod challenges;
@@ -19,6 +20,7 @@ mod tests;
 mod translation;
 mod users;
 mod warning_panel;
+mod web_config;
 
 use anyhow::{Context as _, Result, ensure};
 use api::Api;
