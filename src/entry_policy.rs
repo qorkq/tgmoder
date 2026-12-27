@@ -77,6 +77,7 @@ fn title(cfg: &Value, part: &str) -> String {
         },
         "leaveBlock" if cfg["lockLeave"] == true => "🚷",
         "quickBlock" if cfg["lockRejoin"] == true => "🚷",
+        "quickBlock" if cfg["quickClean"] == true => "🧹",
         _ => "❌",
     };
     format!("{label} · {flag}")
@@ -156,12 +157,29 @@ pub(crate) fn render(group: i64, cfg: &Value, page: &str) -> Option<Value> {
             rows.push(vec![
                 set(
                     &format!("{page}.off"),
-                    tr("❌ Выключить", "❌ Off"),
+                    if quick {
+                        tr("Без бана", "No ban")
+                    } else {
+                        tr("❌ Выключить", "❌ Off")
+                    },
                     !active,
                 ),
                 set(&format!("{page}.on"), tr("🚷 Бан", "🚷 Ban"), active),
             ]);
             if quick {
+                let clean = cfg["quickClean"] == true;
+                rows.push(vec![set(
+                    if clean {
+                        "quickClean.off"
+                    } else {
+                        "quickClean.on"
+                    },
+                    tr(
+                        "Убрать приветствие и события входа и выхода",
+                        "Remove welcome and join/leave messages",
+                    ),
+                    clean,
+                )]);
                 rows.push(vec![time(WINDOW, tr("После входа", "After joining"))]);
             }
             rows.push(vec![time(
@@ -170,8 +188,8 @@ pub(crate) fn render(group: i64, cfg: &Value, page: &str) -> Option<Value> {
             )]);
             let about = if quick {
                 tr(
-                    "Блокировать только тех, кто сам вышел вскоре после вступления. Интервал отсчитывается с момента входа. Если подходят оба правила выхода, действует более долгий бан.",
-                    "Ban people who leave voluntarily soon after joining. If both leave rules apply, the longer ban wins.",
+                    "Если новичок сам выйдет вскоре после вступления, я могу убрать его приветствие и служебные сообщения. В таком случае публичного прощания не будет. Сохраняю общие объявления о входе нескольких людей.\n\nБан включается отдельно. При двух правилах выхода действует более долгий срок.",
+                    "When someone leaves soon after joining, I can remove their welcome and service messages and skip the public goodbye. A join message covering multiple people stays in the chat.\n\nBans are optional. If both leave rules apply, the longer ban wins.",
                 )
             } else {
                 tr(
@@ -282,7 +300,7 @@ pub(crate) fn handles(key: &str) -> bool {
     let part = key.split('.').next().unwrap_or_default();
     matches!(
         part,
-        MODE | ACCESS | "leaveBlock" | "quickBlock" | JOIN | LEAVE | QUICK | WINDOW
+        MODE | ACCESS | "leaveBlock" | "quickBlock" | "quickClean" | JOIN | LEAVE | QUICK | WINDOW
     )
 }
 
@@ -317,6 +335,10 @@ pub(crate) fn change(
         MODE if matches!(op, "off" | "kick" | "ban" | "mute") => {
             next[MODE] = json!(op);
             next["lockJoin"] = json!(matches!(op, "kick" | "ban"));
+        }
+        "quickClean" if matches!(op, "on" | "off") => {
+            next[part] = json!(op == "on");
+            return Ok((next, "quickBlock".into()));
         }
         "leaveBlock" | "quickBlock" if matches!(op, "on" | "off") => {
             next[if part == "leaveBlock" {

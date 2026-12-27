@@ -41,6 +41,7 @@ mod panel;
 mod permissions;
 mod personal;
 mod profile_reminders;
+mod quick_exit;
 mod reactions;
 mod repeat;
 mod reports;

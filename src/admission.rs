@@ -257,6 +257,9 @@ impl Context<'_> {
         // Never retire the previous post or mark someone as greeted when the
         // replacement failed partway through (for example after a long caption).
         if key == "welcome" {
+            if target == self.group() && target < 0 {
+                self.record_welcome(&sent)?;
+            }
             self.store
                 .put(&self.admission_key("welcomed"), &json!(true), 0)?;
         }
@@ -505,8 +508,11 @@ impl Context<'_> {
         } else {
             id(self.message)
         };
-        if self.role == "user"
-            && (actor == 0 || actor == uid)
+        let voluntary = self.role == "user" && (actor == 0 || actor == uid);
+        let cleaned = self
+            .clear_arrival(&recent, quick && voluntary && self.user["is_bot"] != true)
+            .await?;
+        if voluntary
             && let Some((seconds,reason))=crate::entry_policy::departure(self.config,quick)
             // A timed ban or an already completed rejoin must not silently
             // become a permanent ban when a delayed departure event arrives.
@@ -514,7 +520,7 @@ impl Context<'_> {
         {
             self.punish(uid, "ban", seconds, reason).await?;
         }
-        if self.config["goodbyeOn"] == true {
+        if self.config["goodbyeOn"] == true && (!cleaned || self.config["goodbyePrivate"] == true) {
             let target = if self.config["goodbyePrivate"] == true {
                 uid
             } else {

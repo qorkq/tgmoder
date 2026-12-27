@@ -464,6 +464,14 @@ impl Store {
         if config["checkInvite"] != "gate" {
             Self::drop_invite_gates(tx, chat)?;
         }
+        if config["quickClean"] != true {
+            for prefix in ["quick-posts", "quick-left"] {
+                tx.execute(
+                    "DELETE FROM state WHERE key GLOB ?1",
+                    [format!("{prefix}:{chat}:*")],
+                )?;
+            }
+        }
         // Preserve the original table layout when upgrading existing databases.
         // Each recurring publication now has its own persistent state entry.
         tx.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)

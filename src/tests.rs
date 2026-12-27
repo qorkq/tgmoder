@@ -8394,3 +8394,6 @@ async fn invite_gate_checks_rights_and_discards_progress_when_disabled_or_on_exi
     assert!(f.app.store.get("invite-gate:-1001:42", 100)?.is_null());
     Ok(())
 }
+
+#[path = "quick_exit_tests.rs"]
+mod quick_exit_tests;

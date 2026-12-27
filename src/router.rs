@@ -439,7 +439,8 @@ impl App {
             if let Some(left) = m.get("left_chat_member") {
                 self.membership(chat, left, m, false, "", now).await?;
             }
-            if crate::cleanup::remove_service(m, &self.config(id)?) {
+            let config = self.config(id)?;
+            if crate::cleanup::remove_service(m, &config) || self.quick_service(m, &config, now)? {
                 self.api
                     .call(
                         "deleteMessage",
