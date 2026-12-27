@@ -7379,16 +7379,16 @@ async fn a_channel_exception_requires_a_real_forward_and_private_confirmation() 
     let post = json!({"message":{"from":{"id":10},"chat":chat_info(10),"message_id":4,"date":100,
         "forward_origin":{"type":"channel","chat":channel},"caption":"Не сохранять текст","photo":[{"file_id":"data"}]}});
     let key = panel::pending(10, 10);
-    let page = panel::view(&chat_info(group), &f.app.config(group)?, "spam");
-    let open = callback_for(&page, "📢 Разрешённые каналы · 0");
+    let page = panel::view(&chat_info(group), &f.app.config(group)?, "action_forward");
+    let open = callback_for(&page, "🔖 Исключения · 0");
     f.click(group, 10, &open).await?;
     let menu = f.events_in("sendMessage", 10).pop().unwrap();
     assert_eq!(menu["protect_content"], true);
     assert!(f.events_in("sendMessage", group).is_empty());
-    let add = callback_for(&menu, "＋ Добавить канал");
+    let add = callback_for(&menu, "＋ Добавить источник");
     f.click(10, 10, &add).await?;
     f.message(10, 10, 3, "@news").await?;
-    assert!(f.app.store.get(&key, 100)?["id"].is_null());
+    assert!(f.app.store.get(&key, 100)?["entries"].is_null());
     f.app.update(&post, 100).await?;
     let review = f.requests("sendMessage").pop().unwrap();
     assert!(text(&review["text"]).contains("СМИ &lt;&amp;&gt;"));
@@ -7662,5 +7662,193 @@ async fn the_link_editor_keeps_private_exceptions_out_of_the_group_and_rechecks_
     f.click(10, 10, "t:-1001:telegramDelete").await?;
     assert_eq!(f.app.config(-1001)?["telegramDelete"], false);
     assert_eq!(f.app.config(-1001)?["telegram"], "mute");
+    Ok(())
+}
+
+impl Fixture {
+    // Public addresses can be transferred without changing the new chat's
+    // display name. Model both a username change and duplicate addresses.
+    fn source_directory(&mut self) -> Rc<Cell<i64>> {
+        let id = Rc::new(Cell::new(-100900));
+        let current = id.clone();
+        let base = self.app.api.mock.take().unwrap();
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let fallback = base(method, body)?;
+            if method == "getChat" {
+                match text(&body["chat_id"]) {
+                    "@channel_one" => {
+                        return Ok(
+                            json!({"type":"channel","id":current.get(),"title":"Канал <1>","username":"Channel_one"}),
+                        );
+                    }
+                    "@group_two" => {
+                        return Ok(
+                            json!({"type":"supergroup","id":-100800,"title":"Группа & обсуждение","username":"new_group","active_usernames":["new_group","Group_two"]}),
+                        );
+                    }
+                    "@pretend" => {
+                        return Ok(
+                            json!({"type":"private","id":41,"username":"pretend","first_name":"Не добавлять"}),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Ok(fallback)
+        }));
+        id
+    }
+}
+
+#[tokio::test]
+async fn source_list_checks_public_address_and_requires_an_atomic_confirmation() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.source_directory();
+    let group = -1001;
+    let key = panel::pending(10, 10);
+    f.click(10, 10, "trust:-1001:q.add").await?;
+    for (i, s) in [
+        "@channel_one\n@pretend",
+        "@channel_one https://example.org",
+        "https://t.me/+PrivateInvite",
+        "@one @two @three @four @five @six @seven @eight @nine",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        f.message(10, 10, 101 + i as i64, s).await?;
+        assert!(f.app.store.get(&key, 100)?["entries"].is_null());
+        assert!(f.app.store.config(group)?["trustedQuotes"].is_null());
+    }
+    f.message(
+        10,
+        10,
+        110,
+        "@Channel_One, t.me/s/Group_Two/79\nhttps://t.me/Channel_One/3",
+    )
+    .await?;
+    assert_eq!(
+        f.app.store.get(&key, 100)?["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let menu = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&menu["text"]).contains("Канал &lt;1&gt;"));
+    assert!(text(&menu["text"]).contains("Группа &amp; обсуждение"));
+    assert!(text(&menu["text"]).contains("t.me/group_two"));
+    assert_eq!(menu["protect_content"], true);
+    let accept = callback_for(&menu, "Разрешить ссылки, пересылки и цитаты");
+    owner.set(-100901);
+    f.click(10, 10, &accept).await?;
+    for k in ["trustedQuotes", "trustedForwards", "allowedLinks"] {
+        assert!(f.app.store.config(group)?[k].is_null(), "{k}");
+    }
+    assert!(f.app.store.get(&key, 100)?["entries"].is_array());
+    owner.set(-100900);
+    f.click(10, 10, &accept.replace(":q.", ":")).await?;
+    assert!(f.app.store.config(group)?["trustedForwards"].is_null());
+    f.click(10, 10, &accept).await?;
+    assert!(f.app.store.get(&key, 100)?.is_null());
+    let saved = f.app.store.config(group)?;
+    for k in ["trustedQuotes", "trustedForwards"] {
+        assert_eq!(saved[k]["-100900"]["kind"], "channel");
+        assert_eq!(saved[k]["-100800"]["kind"], "group");
+        assert_eq!(saved[k].as_object().unwrap().len(), 2);
+    }
+    assert_eq!(
+        saved["allowedLinks"],
+        json!(["t.me/channel_one", "t.me/group_two"])
+    );
+    assert!(f.app.store.config(-1002)?["trustedQuotes"].is_null());
+    let menu = f.requests("editMessageText").pop().unwrap();
+    let remove = callback_for(&menu, "✕ Канал <1>");
+    f.click(10, 10, &remove).await?;
+    let saved = f.app.store.config(group)?;
+    assert!(saved["trustedQuotes"]["-100900"].is_null());
+    assert!(saved["trustedForwards"]["-100900"].is_object());
+    assert_eq!(saved["allowedLinks"].as_array().unwrap().len(), 2);
+    f.click(10, 10, &accept).await?;
+    assert!(f.app.store.config(group)?["trustedQuotes"]["-100900"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_forward_in_the_link_editor_proposes_only_the_origin_and_can_be_cancelled() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    let _ = f.source_directory();
+    let group = -1001;
+    let enter = "e:-1001:allow_telegram_add";
+    let key = panel::pending(10, 10);
+    let post = json!({"message":{"chat":chat_info(10),"from":{"id":10},"message_id":112,"date":100,
+        "forward_origin":{"type":"channel","chat":{"id":-100900,"type":"channel","username":"channel_one","title":"Новости"}},"text":"/ban 42 https://t.me/some_ad"}});
+    f.click(10, 10, enter).await?;
+    f.app.update(&post, 100).await?;
+    let proposal = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&proposal["text"]).contains("t.me/channel_one"));
+    assert!(!proposal.to_string().contains("some_ad"));
+    let cancel = callback_for(&proposal, "Отмена");
+    let accept = callback_for(&proposal, "Разрешить");
+    f.click(10, 10, &cancel).await?;
+    f.click(10, 10, &accept).await?;
+    assert!(f.app.store.get(&key, 100)?.is_null());
+    assert!(f.app.store.config(group)?["allowedLinks"].is_null());
+    f.click(10, 10, enter).await?;
+    f.app.update(&post, 100).await?;
+    let allow = callback_for(&f.requests("sendMessage").pop().unwrap(), "Разрешить");
+    f.click(10, 10, &allow).await?;
+    let saved = f.app.store.config(group)?;
+    assert_eq!(saved["allowedLinks"], json!(["t.me/channel_one"]));
+    assert!(saved["trustedForwards"].is_null());
+    assert!(saved["trustedQuotes"].is_null());
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(!saved.to_string().contains("some_ad"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn quote_screen_checks_authority_and_keeps_other_checks_enabled_for_an_exception()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let group = -1001;
+    let cfg = json!({"quote":"off","links":"delete","quoteRules":{"group":{"action":"ban"}}});
+    f.app.store.save(group, &cfg, 1)?;
+    let menu = panel::view(&chat_info(group), &f.app.config(group)?, "quote:group");
+    let open = callback_for(&menu, "🔖 Исключения · 0");
+    f.click(group, 42, &open).await?;
+    assert!(f.events_in("sendMessage", 42).is_empty());
+    f.click(group, 10, &open).await?;
+    let list = f.events_in("sendMessage", 10).pop().unwrap();
+    assert_eq!(list["protect_content"], true);
+    f.click(10, 10, &callback_for(&list, "＋ Добавить источник"))
+        .await?;
+    let other = json!({"id":-100500,"type":"supergroup","title":"Соседи"});
+    f.app
+        .update(
+            &json!({"message":{"message_id":122,"from":{"id":10},"chat":chat_info(10),"date":100,
+        "forward_origin":{"type":"chat","sender_chat":other},"text":"пост"}}),
+            100,
+        )
+        .await?;
+    let button = callback_for(
+        &f.requests("sendMessage").pop().unwrap(),
+        "Разрешить и пересылки, и цитаты",
+    );
+    f.click(10, 10, &button).await?;
+    let cfg = f.app.store.config(group)?;
+    assert_eq!(cfg["trustedQuotes"]["-100500"]["kind"], "group");
+    assert_eq!(cfg["trustedForwards"]["-100500"]["kind"], "group");
+    for (id, body) in [
+        (125, "Мы встречаемся завтра"),
+        (126, "Читайте https://example.org"),
+    ] {
+        f.app.update(&json!({"message":{"chat":chat_info(group),"from":{"id":42},"message_id":id,"date":100,
+            "external_reply":{"chat":other,"origin":{"type":"user","sender_user":{"id":78}}},"text":body}}),100).await?;
+    }
+    assert!(f.requests("banChatMember").is_empty());
+    assert_eq!(f.requests("deleteMessage").len(), 1);
+    assert_eq!(f.requests("deleteMessage")[0]["message_id"], 126);
     Ok(())
 }

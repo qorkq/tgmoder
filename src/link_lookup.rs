@@ -34,16 +34,7 @@ impl Context<'_> {
         )
         .await;
         let found = match result {
-            Ok(Ok(chat))
-                if matches!(text(&chat["type"]), "supergroup" | "channel")
-                    && num(&chat["id"]) < 0
-                    && (text(&chat["username"]).eq_ignore_ascii_case(name)
-                        || chat["active_usernames"].as_array().is_some_and(|v| {
-                            v.iter().any(|a| text(a).eq_ignore_ascii_case(name))
-                        })) =>
-            {
-                num(&chat["id"])
-            }
+            Ok(Ok(chat)) if link_policy::matches_public_name(&chat, name) => num(&chat["id"]),
             Ok(Err(e)) if api::rejected(&e, "getChat", 400) => 0,
             Ok(Err(e)) => {
                 if let Some(seconds) = api::retry_after(&e) {

@@ -55,6 +55,55 @@ pub fn normalize_exception(raw: &str) -> Option<String> {
     Some(raw.to_owned())
 }
 
+/// Address suitable for getChat, without following arbitrary links. An invite
+/// hash cannot be resolved this way and is never sent as a public username.
+pub fn source_address(raw: &str) -> Option<Value> {
+    let raw = raw.trim();
+    if let Ok(id) = raw.parse::<i64>() {
+        return (-9_007_199_254_740_991..0)
+            .contains(&id)
+            .then_some(Value::from(id));
+    }
+    if let Some(name) = raw.strip_prefix('@') {
+        return valid_handle(name).then(|| Value::from(format!("@{}", name.to_ascii_lowercase())));
+    }
+    let link = Link::parse(raw, true)?;
+    if let Some(id) = link.internal_id() {
+        return Some(Value::from(id));
+    }
+    link.account().map(|name| Value::from(format!("@{name}")))
+}
+
+pub fn matches_public_name(chat: &Value, name: &str) -> bool {
+    valid_handle(name)
+        && matches!(chat["type"].as_str(), Some("supergroup" | "channel"))
+        && chat["id"]
+            .as_i64()
+            .is_some_and(|id| (-9_007_199_254_740_991..0).contains(&id))
+        && std::iter::once(&chat["username"])
+            .chain(items(&chat["active_usernames"]))
+            .filter_map(Value::as_str)
+            .any(|s| s.eq_ignore_ascii_case(name))
+}
+
+/// A link exception is tied to the displayed address. For a private source,
+/// only its internal message links are covered, never unknown invitations.
+pub fn source_link(chat: &Value) -> Option<String> {
+    if let Some(name) = chat["username"]
+        .as_str()
+        .filter(|n| matches_public_name(chat, n))
+    {
+        return Some(format!("t.me/{}", name.to_ascii_lowercase()));
+    }
+    let id = chat["id"].as_i64()?;
+    if matches!(chat["type"].as_str(), Some("supergroup" | "channel"))
+        && (-1_999_999_999_999..-1_000_000_000_000).contains(&id)
+    {
+        return Some(format!("t.me/c/{}", -id - 1_000_000_000_000));
+    }
+    None
+}
+
 pub fn telegram_exception(raw: &str) -> bool {
     raw.starts_with('@') || Link::parse(raw, true).is_some_and(|v| v.telegram)
 }

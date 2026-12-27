@@ -467,7 +467,10 @@ impl App {
             let field = tgmoderator::settings::field_label(key).unwrap_or_else(|| {
                 match key {
                     _ if key.starts_with("allow_") => "Антиспам → Исключения",
-                    "trustedForwards" => "Антиспам → Разрешённые каналы",
+                    "trustedForwards" => "Антиспам → Исключения для пересылок",
+                    "trustedQuotes" => "Антиспам → Исключения для цитат",
+                    "trustedBoth" => "Антиспам → Исключения для пересылок и цитат",
+                    "trustedAll" => "Антиспам → Исключения для ссылок, пересылок и цитат",
                     "nightPair" | "nightDay" | "nightSet" => "Ночной режим → Расписание",
                     "resp" => "Команды и автоответы",
                     "roleset" => "Свои роли",

@@ -211,8 +211,8 @@ impl Menu<'_> {
             self.header(title),
             entries.len(),
             if tg {
-                l.pick("Добавьте @имя или ссылку на группу, канал или бота. Для пересылок из конкретного канала есть отдельный список.",
-                "Add a group, channel or bot by @name or link. Allowed forwards have their own list.")
+                l.pick("Пришлите адрес или @имя. Можно и переслать публикацию из канала. Тогда я покажу источник и предложу выбрать, где действует исключение.",
+                "Enter an @name or a link. You can also forward a post to review the source and choose which rules to exempt.")
             } else {
                 l.pick("Если указать домен, я разрешу и его поддомены. Адрес с путём разрешит только этот раздел указанного сайта.",
             "A domain includes its subdomains. A link with a path allows only that section of that host.")
@@ -271,7 +271,12 @@ pub(super) fn prompt(key: &str, cfg: &Value) -> Option<String> {
             "Which entries should I remove? Send them as shown in the list.",
         )
     };
-    let format = if rule == "telegram" {
+    let format = if rule == "telegram" && add {
+        l.pick(
+            "Пришлите адрес, @имя или перешлите публикацию с видимым источником.",
+            "Send a link, an @name or a forwarded post with a visible source.",
+        )
+    } else if rule == "telegram" {
         l.pick(
             "Подойдут @имя или ссылка, например t.me/Example.",
             "Enter an @name or a link such as t.me/Example.",

@@ -701,6 +701,29 @@ impl Store {
 
     // Consume the exact snapshot before contacting Telegram, so duplicated
     // updates and simultaneous clicks cannot submit the same request twice.
+    /// Saving all selected source exceptions and consuming the private preview
+    /// form a single transaction. A failed write leaves a usable confirmation.
+    pub fn commit_source_exceptions(
+        &self,
+        key: &str,
+        ticket: &Value,
+        cfg: &Value,
+        now: i64,
+    ) -> Result<bool> {
+        let group = ticket["chat"].as_i64().unwrap_or_default();
+        ensure!(
+            ticket["op"] == "trust" && group < 0,
+            "Недействительное подтверждение."
+        );
+        let tx = self.write()?;
+        if !self.consume_preview(key, ticket, now)? {
+            return Ok(false);
+        }
+        Self::write_settings(&tx, group, cfg)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn consume_preview(&self, key: &str, state: &Value, now: i64) -> Result<bool> {
         Ok(self.0.execute(
             "DELETE FROM state WHERE key=?1 AND value=?2 AND expires>?3",
@@ -756,6 +779,26 @@ impl Store {
 mod tests {
     use super::*;
     const CHAT: i64 = -1001234567890;
+
+    #[test]
+    fn failed_source_exception_write_does_not_consume_the_preview() -> Result<()> {
+        let store = Store::open(":memory:")?;
+        let key = "edit:10:10";
+        let ticket = json!({"op":"trust","chat":CHAT,"revision":"abc"});
+        store.put(key, &ticket, 300)?;
+        assert!(
+            store
+                .commit_source_exceptions(key, &ticket, &Value::Null, 100)
+                .is_err()
+        );
+        assert_eq!(store.get(key, 100)?, ticket);
+        let cfg = json!({"trustedQuotes":{"-55":{"revision":"test"}}});
+        assert!(store.commit_source_exceptions(key, &ticket, &cfg, 110)?);
+        assert!(store.get(key, 111)?.is_null());
+        assert!(!store.commit_source_exceptions(key, &ticket, &json!({}), 120)?);
+        assert_eq!(store.config(CHAT)?, cfg);
+        Ok(())
+    }
 
     #[test]
     fn member_identity_roles_and_counts_are_local() -> Result<()> {
