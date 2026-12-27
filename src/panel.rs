@@ -130,7 +130,8 @@ pub(crate) fn apply_input(
                 updated[field] = json!(post.body);
                 updated["formatting"][field] = post.formatting;
             } else if template(field) {
-                let rich = crate::rich_text::excerpt(m, text(&updated[field]));
+                let rich = crate::rich_text::authored(m, text(&updated[field]));
+                updated[field] = json!(rich.body);
                 updated["formatting"][field] = json!(rich.entities);
             }
             if !template(field) || config["lang"] == "en" {

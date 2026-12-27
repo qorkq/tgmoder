@@ -223,3 +223,32 @@ async fn hashtags_only_resolve_to_personal_responses_in_the_addressed_group() ->
     assert_eq!(f.requests("restrictChatMember")[0]["user_id"], 42);
     Ok(())
 }
+
+#[tokio::test]
+async fn saving_html_uses_telegram_entities_in_rules_and_personal_replies() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "e:-1001:rules").await?;
+    f.message(10, 10, 1, "<b>Привет</b>, {MENTION}!").await?;
+    let cfg = f.app.config(G)?;
+    assert_eq!(cfg["rules"], "Привет, {MENTION}!");
+    assert_eq!(
+        cfg["formatting"]["rules"],
+        json!([{"type":"bold","offset":0,"length":6}])
+    );
+    f.message(
+        G,
+        10,
+        2,
+        "/personal погода = 🌞 <i>{NAME}</i>, <a href='https://example.org'>прогноз</a>",
+    )
+    .await?;
+    f.message(G, 42, 3, "#погода").await?;
+    let sent = f.events_in("sendMessage", G).pop().unwrap();
+    assert_eq!(sent["text"], "🌞 Test, прогноз");
+    assert_eq!(
+        sent["entities"],
+        json!([{"type":"italic","offset":3,"length":4},{"type":"text_link","url":"https://example.org","offset":9,"length":7}])
+    );
+    assert!(sent["parse_mode"].is_null());
+    Ok(())
+}

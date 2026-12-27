@@ -46,7 +46,7 @@ fn content(source: &Value, part: &str) -> std::result::Result<Value, String> {
         );
     }
     let media = templates::attachment(source);
-    let rich = rich_text::excerpt(source, part.trim());
+    let rich = rich_text::authored(source, part.trim());
     if rich.body.is_empty() && media.is_none() {
         return Err("Укажите текст или прикрепите медиа.".into());
     }

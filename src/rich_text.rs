@@ -6,6 +6,9 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
+#[path = "template_html.rs"]
+mod template_html;
+
 #[derive(Clone, Debug)]
 pub struct RichText {
     pub body: String,
@@ -79,6 +82,19 @@ fn clean(e: &Value) -> Option<Value> {
         {
             new["custom_emoji_id"] = e["custom_emoji_id"].clone()
         }
+        "date_time" => {
+            static FORMAT: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r"^(?:r|w?[dD]?[tT]?)$").unwrap());
+            let unix = e["unix_time"].as_i64()?;
+            let format = e["date_time_format"].as_str().unwrap_or("");
+            if !(1..=i32::MAX as i64).contains(&unix) || !FORMAT.is_match(format) {
+                return None;
+            }
+            new["unix_time"] = json!(unix);
+            if !format.is_empty() {
+                new["date_time_format"] = json!(format);
+            }
+        }
         "code" | "blockquote" | "expandable_blockquote" => {}
         _ if style(kind) => {}
         _ => return None,
@@ -133,6 +149,18 @@ pub(crate) fn excerpt(message: &Value, part: &str) -> RichText {
         protected: false,
         entities: clip(&source.entities, from, part.encode_utf16().count()),
     }
+}
+
+/// Only parse HTML when the author did not already provide formatting
+/// through Telegram. Broken or unsupported markup stays visible as written.
+pub(crate) fn authored(message: &Value, part: &str) -> RichText {
+    let literal = excerpt(message, part);
+    if literal.entities.is_empty()
+        && let Some(parsed) = template_html::parse(part)
+    {
+        return parsed;
+    }
+    literal
 }
 
 /// Interpret author-supplied delivery tags but leave placeholders literal
