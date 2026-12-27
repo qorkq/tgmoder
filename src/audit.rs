@@ -196,7 +196,7 @@ impl Context<'_> {
 
     // A channel can change owner or become public after it was linked.
     // None is an explicit /log or /logdel, independent of automatic evidence.
-    async fn check_log(&self, dest: i64, kind: Option<Event>) -> Result<()> {
+    pub(crate) async fn check_log(&self, dest: i64, kind: Option<Event>) -> Result<Value> {
         let group = self.group();
         let linked = num(&self.config["logLinkedBy"]);
         let owner = if linked > 0 {
@@ -259,7 +259,7 @@ impl Context<'_> {
             },
             "Владелец канала больше не управляет группой."
         );
-        Ok(())
+        Ok(channel)
     }
 
     pub(crate) async fn copy_log(&self, source: &Value, automatic: bool) -> Result<()> {

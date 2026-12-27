@@ -48,6 +48,7 @@ mod tests;
 mod translation;
 mod trial;
 mod users;
+mod view_counter;
 mod warning_panel;
 mod web;
 mod web_config;

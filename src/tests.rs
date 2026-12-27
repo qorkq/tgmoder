@@ -5435,3 +5435,136 @@ async fn invite_name_input_rejects_long_or_multiline_values_and_preserves_a_comp
     );
     Ok(())
 }
+
+impl Fixture {
+    fn views_log(&mut self) -> Result<Rc<Cell<&'static str>>> {
+        let mode = self.log_channel();
+        let current = mode.clone();
+        let base = self.app.api.mock.take().unwrap();
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let mut out = base(method, body)?;
+            match method {
+                "getChat" if body["chat_id"] == -1009 => match current.get() {
+                    "linked" => out["linked_chat_id"] = json!(-222),
+                    "protected" => out["has_protected_content"] = json!(true),
+                    _ => {}
+                },
+                "copyMessage" => out = json!({"message_id":1002}),
+                "forwardMessage" if current.get() == "forward_failed" => anyhow::bail!("rejected"),
+                "forwardMessage" => {
+                    out = json!({"message_id":1003,"forward_origin":{"type":"channel"}})
+                }
+                _ => {}
+            }
+            Ok(out)
+        }));
+        self.app.store.save(
+            -1001,
+            &json!({"logChat":-1009,"logLinkedBy":10,"logLink":"first"}),
+            90,
+        )?;
+        Ok(mode)
+    }
+    async fn counter(&self, source: &Value) -> Result<Value> {
+        self.app.update(&json!({"message":{"chat":chat_info(-1001),"message_id":21,"text":"/views","from":{"id":10},
+            "is_topic_message":true,"message_thread_id":71,"reply_to_message":source}}),100).await?;
+        let card = self.requests("sendMessage").pop().unwrap();
+        let button = callback_for(&card, "👀 Опубликовать");
+        Ok(
+            json!({"from":{"id":10},"data":button,"id":"x","message":{"chat":chat_info(-1001),
+            "message_id":88,"from":{"id":999},"reply_to_message":source}}),
+        )
+    }
+}
+
+#[tokio::test]
+async fn views_counter_uses_a_new_channel_post_only_after_confirmation_and_keeps_the_topic()
+-> Result<()> {
+    for reply in [
+        Value::Null,
+        json!({"message_id":20,"chat":chat_info(-1001),"text":"Объявление"}),
+    ] {
+        let mut f = Fixture::new()?;
+        f.views_log()?;
+        let mut q = f.counter(&reply).await?;
+        assert!(f.requests("forwardMessage").is_empty());
+        assert!(f.requests("copyMessage").is_empty());
+        assert!(
+            !f.requests("sendMessage")
+                .iter()
+                .any(|m| m["chat_id"] == -1009)
+        );
+        q["from"]["id"] = json!(11);
+        assert!(f.app.counter_button(&q, 101).await.is_err());
+        q["from"]["id"] = json!(10);
+        f.app.counter_button(&q, 102).await?;
+        assert!(f.app.counter_button(&q, 103).await.is_err());
+        let message = if reply.is_null() { 88 } else { 1002 };
+        assert_eq!(
+            f.requests("forwardMessage"),
+            [
+                json!({"chat_id":-1001,"from_chat_id":-1009,"message_id":message,"message_thread_id":71,"disable_notification":true})
+            ]
+        );
+        if !reply.is_null() {
+            assert_eq!(
+                f.requests("copyMessage"),
+                [
+                    json!({"chat_id":-1009,"from_chat_id":-1001,"message_id":20,"disable_notification":true})
+                ]
+            );
+        }
+        assert!(f.requests("deleteMessage").is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_counter_is_cancelled_if_access_protection_or_the_source_changed() -> Result<()> {
+    for case in [
+        "linked",
+        "public",
+        "transferred",
+        "protected",
+        "demoted",
+        "edited",
+        "different",
+        "expired",
+        "reconnected",
+        "forward_failed",
+    ] {
+        let mut f = Fixture::new()?;
+        let mode = f.views_log()?;
+        let msg = json!({"message_id":20,"chat":chat_info(-1001),"text":"Объявление"});
+        let mut q = f.counter(&msg).await?;
+        match case {
+            "demoted" => f.admin.set(false),
+            "edited" => q["message"]["reply_to_message"]["edit_date"] = json!(101),
+            "different" => q["message"]["reply_to_message"]["chat"] = chat_info(-1002),
+            "reconnected" => f.app.store.save(
+                -1001,
+                &json!({"logChat":-1009,"logLinkedBy":10,"logLink":"changed"}),
+                101,
+            )?,
+            other => mode.set(other),
+        }
+        assert!(
+            f.app
+                .counter_button(&q, if case == "expired" { 220 } else { 101 })
+                .await
+                .is_err(),
+            "{case}"
+        );
+        if case == "forward_failed" {
+            assert_eq!(
+                f.requests("deleteMessage"),
+                [json!({"chat_id":-1009,"message_id":1002})]
+            );
+        } else {
+            assert!(f.requests("forwardMessage").is_empty());
+            assert!(f.requests("copyMessage").is_empty());
+            assert!(f.requests("deleteMessage").is_empty());
+        }
+    }
+    Ok(())
+}

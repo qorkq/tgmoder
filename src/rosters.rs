@@ -291,6 +291,9 @@ impl App {
                 .await?;
             return Ok(());
         }
+        if matches!(command, "views" | "addviews") && text(&cmd["args"]).trim().is_empty() {
+            return ctx.request_counter().await;
+        }
         if command == "chatid" {
             let mut body = format!("🆔 <b>ID группы:</b> <code>{group}</code>");
             if ctx.message["is_topic_message"] == true
