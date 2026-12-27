@@ -404,7 +404,8 @@ impl App {
         }
         if id > 0 && id == uid && chat["type"] == "private" && !by_channel {
             self.store.put(&format!("private:{uid}"), &json!(true), 0)?;
-            if self.trial_introduction(m, now).await?
+            if (!edited && self.list_message(m, now).await?)
+                || self.trial_introduction(m, now).await?
                 || self.selected_group(m, now).await?
                 || self.private_post(m, now).await?
             {
@@ -564,6 +565,12 @@ impl App {
                 .await?;
             }
             true
+        } else if name == "blacklist" {
+            if admin(&role) {
+                self.open_group_lists(id, uid, now).await?;
+                ctx.sent_privately().await?;
+            }
+            true
         } else if name == "reload" {
             self.reload_group(&ctx).await?;
             true
@@ -629,7 +636,7 @@ impl App {
     }
 }
 
-fn public_error(error: &anyhow::Error) -> String {
+pub(crate) fn public_error(error: &anyhow::Error) -> String {
     let s = error.to_string();
     if [
         "Telegram ",
@@ -667,6 +674,13 @@ fn public_error(error: &anyhow::Error) -> String {
         "Эта проверка ",
         "Пробная проверка ",
         "Список администраторов недоступен.",
+        "Список изменился.",
+        "Список уже подключён",
+        "Код списка ",
+        "Название уже занято",
+        "В списке может быть",
+        "Проверьте ID",
+        "Не удалось подключить список.",
         "Получен неполный список администраторов.",
         "Проверка уже ",
         "Откройте ",

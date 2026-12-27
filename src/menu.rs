@@ -178,7 +178,13 @@ pub async fn initialize(api: &Api) -> Result<()> {
                 items.extend(entries(ADMIN_TOOLS));
             }
         }
-        if *existing == items || (!existing.is_empty() && !original && !previous && !prior) {
+        let previous_tools = *existing == items;
+        if kind != "all_group_chats" {
+            items.push(json!({"command":"blacklist","description":"Общие чёрные списки"}));
+        }
+        if *existing == items
+            || (!existing.is_empty() && !original && !previous && !prior && !previous_tools)
+        {
             continue;
         }
         api.call("setMyCommands", json!({"scope":scope, "commands":items}))

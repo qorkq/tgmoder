@@ -152,6 +152,7 @@ pub fn help(page: &str) -> Value {
 👑 /backup отправляет в личку копию настроек, команд и волшебных стикеров. Перешлите её в группу для восстановления.
 🕵🏻 /silence 15м включает полную тишину, /unsilence возвращает переписку.
 🕵🏻 /protection 1ч усиливает проверку новичков, /unprotection завершает её досрочно.
+📛 /blacklist в личке открывает общие чёрные списки. Подключить список можно из настроек группы в разделе «Блокировки».
 
 👮🏻 /ban запрещает пользователю возвращаться в группу.
 👮🏻 /mute разрешает только чтение.
@@ -180,6 +181,7 @@ pub fn help(page: &str) -> Value {
 👑 /backup sends your settings, commands and magic stickers privately. Forward the message to a group to restore them.
 🕵🏻 /silence 15m keeps the group quiet, /unsilence lets members post again.
 🕵🏻 /protection 1h enables temporary join protection, /unprotection ends it early.
+📛 /blacklist opens shared blacklists in private. Connect a list under Blocks in the group settings.
 👮🏻 /ban prevents a member from rejoining.
 👮🏻 /mute restricts a member to reading.
 👮🏻 /kick removes a member who may rejoin later.

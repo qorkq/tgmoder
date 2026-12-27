@@ -25,6 +25,7 @@ pub fn canonical(name: &str) -> &str {
         "настройки" | "параметры" | "config" => "settings",
         "обновить" => "reload",
         "рассылка" => "multisend",
+        "чс" | "bl" => "blacklist",
         "копия" | "бэкап" => "backup",
         "восстановить" => "restore",
         "язык" | "language" => "lang",
@@ -279,7 +280,7 @@ pub fn allowed(input: &Value) -> Value {
         "ammoniti" | "top10" | "views" | "addviews" | "chatid" => admin,
         "cofounder" | "uncofounder" | "admin" | "unadmin" => role == "owner",
         "whosettings" | "backup" => matches!(role, "owner" | "cofounder"),
-        "restore" | "multisend" => admin,
+        "restore" | "multisend" | "blacklist" => admin,
         "lang" => admin,
         _ if role_shortcut(name).is_some() => admin,
         "role" | "unrole" | "listroles" | "settings" | "pvtconfig" | "delwarn" | "delban"

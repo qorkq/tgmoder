@@ -123,7 +123,21 @@ pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
                 },
             )
         });
-    crate::subscriptions::decorate(view, id, config, page)
+    let mut view = crate::subscriptions::decorate(view, id, config, page);
+    if page == "block"
+        && let Some(rows) = view["reply_markup"]["inline_keyboard"].as_array_mut()
+    {
+        let label = if config["lang"] == "en" {
+            "📛 Shared blacklists"
+        } else {
+            "📛 Общие чёрные списки"
+        };
+        rows.insert(
+            rows.len().min(1),
+            json!([{"text":label,"callback_data":format!("blg:{id}:open")}]),
+        );
+    }
+    view
 }
 
 fn edit_page<'a>(field: &str, page: &'a str) -> &'a str {
@@ -388,6 +402,12 @@ impl App {
         );
         if data.starts_with("popup:") || data.starts_with("dismiss:") {
             return self.response_button(q, now).await;
+        }
+        if data.starts_with("bl:") {
+            return self.list_callback(q, now).await;
+        }
+        if data.starts_with("blg:") {
+            return self.group_list_callback(q, now).await;
         }
         if data.starts_with("trial:") {
             return self.trial_button(q, now).await;

@@ -4693,3 +4693,139 @@ async fn sharing_a_new_entry_during_a_guard_check_prevents_acceptance() -> Resul
     assert!(db.get("verified:-1001:42", 102)?.is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn owners_manage_entries_and_editors_only_in_private_chats_with_current_confirmations()
+-> Result<()> {
+    let f = Fixture::new()?;
+    f.message(50, 50, 1, "/blacklist").await?;
+    let root = f.requests("sendMessage").pop().unwrap();
+    let create = callback_for(&root, "➕ Создать список");
+    f.click(-1001, 50, &create).await?;
+    assert!(f.app.store.get(&panel::pending(50, 50), 100)?.is_null());
+    f.click(50, 50, &create).await?;
+    f.message(50, 50, 2, "Антиспам <1>").await?;
+    let card = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&card["text"]).contains("&lt;1&gt;"));
+    let id = f.app.store.manageable_lists(50, 0, 100)?[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let add = callback_for(&card, "➕ Добавить");
+    f.click(50, 50, &add).await?;
+    f.message(50, 50, 3, "42 1ч перекрёстная реклама\n43")
+        .await?;
+    let confirmation = f.requests("sendMessage").pop().unwrap();
+    let apply = callback_for(&confirmation, "✅ Подтвердить");
+    f.click(51, 51, &apply).await?;
+    assert!(f.app.store.list_entries(&id, 50, 0, 100)?.is_empty());
+    f.click(50, 50, &apply).await?;
+    f.click(50, 50, &apply).await?;
+    let rows = f.app.store.list_entries(&id, 50, 0, 100)?;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["expires"], 3700);
+    assert_eq!(rows[0]["note"], "перекрёстная реклама");
+    f.click(50, 50, &callback_for(&card, "👥 Редакторы"))
+        .await?;
+    let editors = f.requests("editMessageText").pop().unwrap();
+    f.click(50, 50, &callback_for(&editors, "➕ Добавить редактора"))
+        .await?;
+    f.message(50, 50, 4, "51").await?;
+    let confirm = f.requests("sendMessage").pop().unwrap();
+    f.click(50, 50, &callback_for(&confirm, "✅ Подтвердить"))
+        .await?;
+    let list = f.requests("editMessageText").pop().unwrap();
+    let remove = callback_for(&list, "➖ 51");
+    f.click(51, 51, &add).await?;
+    f.message(51, 51, 5, "44").await?;
+    let old = f.requests("sendMessage").pop().unwrap();
+    f.click(50, 50, &remove).await?;
+    let check = f.requests("editMessageText").pop().unwrap();
+    f.click(50, 50, &callback_for(&check, "✅ Подтвердить"))
+        .await?;
+    f.click(51, 51, &callback_for(&old, "✅ Подтвердить"))
+        .await?;
+    assert!(f.app.store.editable_list(&id, 51, 101).is_err());
+    assert_eq!(f.app.store.list_entries(&id, 50, 0, 101)?.len(), 2);
+    f.click(50, 50, &callback_for(&card, "🗑 Удалить список"))
+        .await?;
+    let check = f.requests("editMessageText").pop().unwrap();
+    f.click(50, 50, &callback_for(&check, "❌ Отмена")).await?;
+    f.click(50, 50, &callback_for(&check, "✅ Подтвердить"))
+        .await?;
+    assert!(f.app.store.editable_list(&id, 50, 101).is_ok());
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_code_grants_a_single_group_link_only_after_fresh_telegram_authorization() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    let bot = f.bot_admin();
+    let db = &f.app.store;
+    db.remember_group(-1001, 10)?;
+    let id = db.create_list(55, "Внешний список")?;
+    db.edit_list_entries(
+        &id,
+        55,
+        1,
+        &[tgmoderator::storage::ListEntry {
+            member: 42,
+            expires: 0,
+            note: "не показывать".into(),
+        }],
+        false,
+        90,
+    )?;
+    f.click(55, 55, &format!("bl:share.{id}")).await?;
+    let photo = f.requests("sendPhoto").pop().unwrap();
+    assert_eq!(photo["chat_id"], 55);
+    assert!(!photo.to_string().contains("не показывать"));
+    let code = text(&photo["reply_markup"]["inline_keyboard"][1][0]["copy_text"]["text"]);
+    f.message(10, 10, 1, &format!("/start bl_{code}")).await?;
+    let group_picker = f.requests("sendMessage").pop().unwrap();
+    let target = callback_for(&group_picker, "Группа");
+    assert!(target.len() <= 64);
+    f.click(10, 10, &target).await?;
+    let preview = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&preview["text"]).contains("<code>55</code>"));
+    assert!(!preview.to_string().contains("не показывать"));
+    let confirm = callback_for(&preview, "Подключить");
+    f.click(-1001, 10, &confirm).await?;
+    f.click(9, 9, &confirm).await?;
+    f.admin.set(false);
+    f.click(10, 10, &confirm).await?;
+    assert!(!db.on_shared_list(-1001, 42, 110)?);
+    f.admin.set(true);
+    bot.borrow_mut()["can_restrict_members"] = json!(false);
+    f.click(10, 10, &confirm).await?;
+    assert!(!db.on_shared_list(-1001, 42, 110)?);
+    bot.borrow_mut()["can_restrict_members"] = json!(true);
+    f.click(55, 55, &format!("bl:revoke.{id}")).await?;
+    f.click(10, 10, &confirm).await?;
+    assert!(!db.on_shared_list(-1001, 42, 110)?);
+    let code = db.list_share_code(&id, 55, 600)?.unwrap();
+    f.click(10, 10, "blg:-1001:scan").await?;
+    f.message(
+        10,
+        10,
+        3,
+        &format!("https://t.me/ExampleBot?start=bl_{code}"),
+    )
+    .await?;
+    let prompt = f.requests("sendMessage").pop().unwrap();
+    let accept = callback_for(&prompt, "Подключить");
+    f.click(10, 10, &accept).await?;
+    let connected = f.requests("editMessageText").pop().unwrap();
+    assert!(db.on_shared_list(-1001, 42, 110)?);
+    assert!(!db.on_shared_list(-1002, 42, 110)?);
+    assert!(db.list_entries(&id, 10, 0, 110).is_err());
+    let ask = callback_for(&connected, "➖ 📛 Внешний список · 1");
+    f.click(10, 10, &ask).await?;
+    let unbind = f.requests("editMessageText").pop().unwrap();
+    f.click(10, 10, &callback_for(&unbind, "Отключить")).await?;
+    f.click(10, 10, &accept).await?;
+    assert!(!db.on_shared_list(-1001, 42, 111)?);
+    assert_eq!(db.editable_list(&id, 55, 111)?["count"], 1);
+    Ok(())
+}

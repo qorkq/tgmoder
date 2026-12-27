@@ -7,6 +7,7 @@ mod article_template;
 mod audit;
 mod authority;
 mod backup;
+mod blacklists;
 mod blocked_media;
 mod challenges;
 mod cleanup;
