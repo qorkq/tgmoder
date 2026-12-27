@@ -170,7 +170,11 @@ impl Context<'_> {
                 line = format!("🗑 Последние реакции пользователя {line} удалены.");
             }
             "rmute" => {
-                let until = self.block_reactions(id, num(&cmd["seconds"])).await?;
+                let seconds = num(&cmd["seconds"]);
+                let until = match self.newcomer_reaction(id, Some(seconds)).await? {
+                    Some(t) => t,
+                    None => self.block_reactions(id, seconds).await?,
+                };
                 line.push_str(" больше не может оставлять реакции.");
                 if until > 0 {
                     line.push_str(&format!(
@@ -184,13 +188,16 @@ impl Context<'_> {
                 }
             }
             "runmute" => {
-                let k = key(group, id);
-                let state = self.store.get(&k, self.now)?;
-                ensure!(
-                    state.is_object() && restore(self.api, self.store, &state, self.now).await?,
-                    "Нельзя снять запрет отдельно. Проверьте текущие разрешения участника."
-                );
-                self.store.remove(&k)?;
+                if self.newcomer_reaction(id, None).await?.is_none() {
+                    let k = key(group, id);
+                    let state = self.store.get(&k, self.now)?;
+                    ensure!(
+                        state.is_object()
+                            && restore(self.api, self.store, &state, self.now).await?,
+                        "Нельзя снять запрет отдельно. Проверьте текущие разрешения участника."
+                    );
+                    self.store.remove_state(&k, &state)?;
+                }
                 line.push_str(" снова может оставлять реакции.");
             }
             _ => anyhow::bail!("Неизвестная команда."),

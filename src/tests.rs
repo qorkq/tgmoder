@@ -6166,3 +6166,366 @@ async fn opening_the_settings_panel_is_an_optional_event_per_actor_and_message()
     assert_eq!(f.events_in("sendMessage", -1009).len(), 3);
     Ok(())
 }
+
+fn visual_policy(seconds: i64, reactions: i64) -> Value {
+    json!({"joinBlock":"mute","joinBlockTime":seconds,"joinAccess":["can_send_photos","can_send_videos"],"checkJoin":false,"reactionDelay":reactions})
+}
+
+#[tokio::test]
+async fn entry_panels_configure_permissions_and_independent_leave_durations() -> Result<()> {
+    let f = Fixture::new()?;
+    f.click(10, 10, "s:-1001:block").await?;
+    let block = f.requests("editMessageText").pop().unwrap();
+    let access = callback_for(&block, "📥 Вход в группу · ❌");
+    f.click(10, 10, &access).await?;
+    let join = f.requests("editMessageText").pop().unwrap();
+    f.click(10, 10, &callback_for(&join, "🔇 Мут")).await?;
+    let mute = f.requests("editMessageText").pop().unwrap();
+    f.click(10, 10, &callback_for(&mute, "🕹 Разрешения"))
+        .await?;
+    let menu = f.requests("editMessageText").pop().unwrap();
+    f.click(10, 10, &callback_for(&menu, "📷 Без фото и видео"))
+        .await?;
+    let photo = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(
+        callback_for(&photo, "❌ Фото"),
+        "t:-1001:joinAccess.1.allow"
+    );
+    assert_eq!(
+        callback_for(&photo, "✅ Текстовые сообщения"),
+        "t:-1001:joinAccess.0.deny"
+    );
+    for op in [
+        "t:-1001:leaveBlock.on",
+        "t:-1001:leaveBlockTime.900",
+        "t:-1001:quickBlock.on",
+        "t:-1001:quickBlockTime.3600",
+        "e:-1001:quickWindow",
+    ] {
+        f.click(10, 10, op).await?;
+    }
+    f.message(10, 10, 44, "4м 30с").await?;
+    f.click(10, 10, "e:-1001:joinBlockTime").await?;
+    f.message(10, 10, 45, "1д 6ч").await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(entry_policy::join(&cfg), "mute");
+    assert_eq!(entry_policy::join_time(&cfg), 108000);
+    assert_eq!(entry_policy::window(&cfg), 270);
+    assert_eq!(
+        entry_policy::denied(&cfg),
+        ["can_send_photos", "can_send_videos"]
+    );
+    assert_eq!(entry_policy::departure(&cfg, false).unwrap().0, 900);
+    assert_eq!(entry_policy::departure(&cfg, true).unwrap().0, 3600);
+    for cmd in [
+        "quickWindow.0",
+        "quickWindow.604801",
+        "quickBlockTime.-1",
+        "joinAccess.99.allow",
+        "joinBlock.admin",
+    ] {
+        f.click(10, 10, &format!("t:-1001:{cmd}")).await?;
+        assert_eq!(
+            f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+            true
+        );
+        assert_eq!(f.app.config(-1001)?, cfg);
+    }
+    f.admin.set(false);
+    f.click(10, 10, "t:-1001:joinBlock.ban").await?;
+    assert_eq!(f.app.config(-1001)?, cfg);
+    Ok(())
+}
+
+#[tokio::test]
+async fn newcomer_restrictions_expire_by_permission_without_raising_group_defaults() -> Result<()> {
+    use crate::moderation::restriction_key;
+    for (period, delay) in [(86400, 900), (300, 3600), (0, 600)] {
+        let mut f = Fixture::new()?;
+        let live = f.track_target(42);
+        let base = f.app.api.mock.take().unwrap();
+        f.app.api.mock = Some(Box::new(move |method, body| {
+            let mut out = base(method, body)?;
+            if method == "getChat" {
+                out["permissions"]["can_invite_users"] = json!(false);
+                out["permissions"]["can_send_polls"] = json!(false);
+            }
+            Ok(out)
+        }));
+        f.app.store.save(-1001, &visual_policy(period, delay), 95)?;
+        f.join(-1001, 42, 19).await?;
+        let key = restriction_key(-1001, 42);
+        let first = f.app.store.get(&key, 0)?;
+        let issued = num(&first["issued"]);
+        assert!(issued > 0);
+        let until = if period == 0 {
+            0
+        } else {
+            issued + period.max(delay)
+        };
+        assert_eq!(first["until"], until);
+        let next = if period == 0 {
+            issued + delay
+        } else {
+            issued + period.min(delay)
+        };
+        assert_eq!(first["next"], next);
+        assert_eq!(f.requests("restrictChatMember").len(), 1);
+        assert_eq!(live.borrow()["until_date"], until);
+        assert_eq!(live.borrow()["can_send_messages"], true);
+        for k in [
+            "can_send_photos",
+            "can_send_videos",
+            "can_react_to_messages",
+            "can_invite_users",
+            "can_send_polls",
+        ] {
+            assert_eq!(live.borrow()[k], false, "{k}");
+        }
+        f.app.sweep_sanctions(next - 1).await?;
+        assert_eq!(f.requests("restrictChatMember").len(), 1);
+        f.app.sweep_sanctions(next).await?;
+        f.app.sweep_sanctions(next + 1).await?;
+        assert_eq!(f.requests("restrictChatMember").len(), 2);
+        let after = f.app.store.get(&key, 0)?;
+        assert_eq!(after["next"], until);
+        assert_eq!(live.borrow()["until_date"], until);
+        assert_eq!(
+            live.borrow()["can_react_to_messages"],
+            period == 0 || delay < period
+        );
+        assert_eq!(
+            live.borrow()["can_send_photos"],
+            period != 0 && period < delay
+        );
+        assert_eq!(live.borrow()["can_invite_users"], false);
+        if until > 0 {
+            f.app.sweep_sanctions(until).await?;
+            assert!(f.app.store.get(&key, 0)?.is_null());
+            assert_eq!(f.requests("restrictChatMember").len(), 2);
+        } else {
+            f.app.sweep_sanctions(next + 86400).await?;
+            assert_eq!(f.app.store.get(&key, 0)?, after);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn passing_captcha_applies_the_newcomer_permissions_without_an_unlocked_gap() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    let mut cfg = visual_policy(86400, 900);
+    cfg["captcha"] = json!(true);
+    cfg["captchaMode"] = json!("button");
+    f.app.store.save(-1001, &cfg, 95)?;
+    f.join(-1001, 42, 3).await?;
+    let question = f.events_in("sendMessage", -1001).pop().unwrap();
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    f.click(-1001, 42, &callback_for(&question, "👉🏻 Я не бот! 👈🏻"))
+        .await?;
+    let updates = f.requests("restrictChatMember");
+    assert_eq!(updates.len(), 2);
+    assert_eq!(live.borrow()["can_send_messages"], true);
+    assert_eq!(live.borrow()["can_send_photos"], false);
+    assert_eq!(live.borrow()["can_react_to_messages"], false);
+    assert!(
+        updates
+            .iter()
+            .all(|u| u["permissions"]["can_send_photos"] == false)
+    );
+    assert!(f.app.store.get("captcha:-1001:42", 0)?.is_null());
+    assert!(
+        text(&f.requests("answerCallbackQuery").last().unwrap()["text"])
+            .contains("для новых участников")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_mute_restores_only_still_active_newcomer_rules() -> Result<()> {
+    for manual in [true, false] {
+        let mut f = Fixture::new()?;
+        let live = f.track_target(42);
+        f.app.store.save(-1001, &visual_policy(86400, 600), 95)?;
+        f.join(-1001, 42, 23).await?;
+        let key = moderation::restriction_key(-1001, 42);
+        let prior = f.app.store.get(&key, 0)?;
+        f.message(-1001, 10, 51, "/mute 42 1ч проверка").await?;
+        let full = f.app.store.get(&key, 0)?;
+        assert_eq!(full["previous"]["resume"], prior);
+        assert_eq!(full["telegramUntil"], prior["until"]);
+        assert_eq!(live.borrow()["can_send_messages"], false);
+        if manual {
+            f.message(-1001, 10, 52, "/unmute 42").await?;
+        } else {
+            f.app.sweep_sanctions(num(&full["until"])).await?;
+        }
+        let restored = f.app.store.get(&key, 0)?;
+        assert!(restored["newcomer"].is_object());
+        assert_eq!(restored["until"], prior["until"]);
+        assert_eq!(live.borrow()["can_send_messages"], true);
+        assert_eq!(live.borrow()["can_send_photos"], false);
+        assert_eq!(live.borrow()["can_react_to_messages"], !manual);
+        assert!(mute::matches_live(&live.borrow(), &restored));
+        assert_eq!(f.requests("restrictChatMember").len(), 3);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn newcomer_deadlines_and_reaction_commands_preserve_external_edits() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    f.app.store.save(-1001, &visual_policy(3600, 0), 95)?;
+    f.join(-1001, 42, 23).await?;
+    f.message(-1001, 10, 30, "/rmute 42 15м").await?;
+    assert_eq!(live.borrow()["can_react_to_messages"], false);
+    f.message(-1001, 10, 31, "/runmute 42").await?;
+    assert_eq!(live.borrow()["can_react_to_messages"], true);
+    assert_eq!(live.borrow()["can_send_videos"], false);
+    f.message(-1001, 10, 32, "/rmute 42 10м").await?;
+    let key = moderation::restriction_key(-1001, 42);
+    let receipt = f.app.store.get(&key, 0)?;
+    live.borrow_mut()["can_send_audios"] = json!(false);
+    let external = live.borrow().clone();
+    f.app.sweep_sanctions(num(&receipt["next"])).await?;
+    assert_eq!(*live.borrow(), external);
+    assert_eq!(f.requests("restrictChatMember").len(), 4);
+    assert!(f.app.store.get(&key, 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn voluntary_departure_uses_the_stricter_active_rule_and_never_extends_a_kick_or_ban()
+-> Result<()> {
+    for (actor, when, status, permanent, expected) in [
+        (42, 399, "left", false, Some(86400)),
+        (42, 400, "left", false, Some(900)),
+        (42, 1000, "left", false, Some(900)),
+        (42, 120, "left", true, Some(0)),
+        (10, 130, "left", false, None),
+        (42, 122, "kicked", false, None),
+        (42, 147, "member", false, None),
+    ] {
+        let mut f = Fixture::new()?;
+        let live = f.track_target(42);
+        let cfg = json!({"checkJoin":false,"lockLeave":true,"lockRejoin":true,"quickWindow":300,
+            "quickBlockTime":86400,"leaveBlockTime":if permanent{0}else{900}});
+        f.app.store.save(-1001, &cfg, 90)?;
+        f.join(-1001, 42, 18).await?;
+        live.borrow_mut()["status"] = json!(status);
+        let user = json!({"id":42,"first_name":"Тест"});
+        let event = json!({"chat_member":{"chat":chat_info(-1001),"date":when,"from":{"id":actor},
+                "old_chat_member":{"user":user,"status":"member"},"new_chat_member":{"user":user,"status":"left"}}});
+        let before = Utc::now().timestamp();
+        f.app.update(&event, when).await?;
+        f.app.update(&event, when + 1).await?;
+        let bans = f.requests("banChatMember");
+        assert_eq!(
+            bans.len(),
+            usize::from(expected.is_some()),
+            "{actor} {when} {status}"
+        );
+        if let Some(duration) = expected {
+            let end = num(&bans[0]["until_date"]);
+            if duration == 0 {
+                assert_eq!(end, 0);
+            } else {
+                assert!(
+                    (before + duration..=Utc::now().timestamp() + duration).contains(&end),
+                    "{end}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn entry_ban_is_timed_and_does_not_weaken_blacklists_or_decline_muted_applicants()
+-> Result<()> {
+    for mode in ["kick", "ban", "mute", "legacy", "list"] {
+        let mut f = Fixture::new()?;
+        let live = f.track_target(42);
+        let mut cfg = json!({"joinBlockTime":600,"approval":"auto","checkJoin":false});
+        match mode {
+            "legacy" => cfg["lockJoin"] = json!(true),
+            "list" => {
+                cfg["joinBlock"] = json!("ban");
+                cfg["blacklist"] = json!([42]);
+            }
+            _ => cfg["joinBlock"] = json!(mode),
+        }
+        f.app.store.save(-1001, &cfg, 90)?;
+        f.app.update(&json!({"chat_join_request":{"chat":chat_info(-1001),"from":{"id":42},"date":98,"query_id":"first","user_chat_id":42000}}),99).await?;
+        assert_eq!(
+            f.requests("answerChatJoinRequestQuery")[0]["result"],
+            if mode == "mute" { "approve" } else { "decline" }
+        );
+        let before = Utc::now().timestamp();
+        f.join(-1001, 42, 92).await?;
+        match mode {
+            "legacy" | "kick" => {
+                assert_eq!(f.requests("unbanChatMember")[0]["only_if_banned"], false)
+            }
+            "ban" => {
+                let until = num(&live.borrow()["until_date"]);
+                assert!((before + 600..=Utc::now().timestamp() + 600).contains(&until));
+                assert_eq!(live.borrow()["status"], "kicked");
+            }
+            "list" => {
+                assert_eq!(live.borrow()["until_date"], 0);
+                assert_eq!(live.borrow()["status"], "kicked");
+            }
+            "mute" => {
+                assert_eq!(live.borrow()["can_send_messages"], false);
+                assert!(f.requests("banChatMember").is_empty());
+            }
+            _ => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn join_restrictions_skip_staff_bots_and_preexisting_individual_limits() -> Result<()> {
+    for state in ["administrator", "restricted", "helper", "bot"] {
+        let mut f = Fixture::new()?;
+        let live = f.track_target(42);
+        match state {
+            "administrator" | "restricted" => live.borrow_mut()["status"] = json!(state),
+            "helper" => f.app.store.set_role(-1001, 42, "helper")?,
+            _ => {}
+        }
+        f.app.store.save(-1001, &visual_policy(3600, 0), 95)?;
+        let user = json!({"id":42,"is_bot":state=="bot","first_name":"Test"});
+        f.app.update(&json!({"message":{"chat":chat_info(-1001),"date":100,"message_id":19,"from":user,"new_chat_members":[user]}}),100).await?;
+        assert!(f.requests("restrictChatMember").is_empty(), "{state}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_delayed_batch_uses_telegram_event_times_for_the_quick_exit_rule() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    let user = json!({"id":42});
+    f.app.store.save(
+        -1001,
+        &json!({"lockRejoin":true,"quickWindow":60,"checkJoin":false}),
+        50,
+    )?;
+    let event = |at: i64, from: &str, to: &str| {
+        json!({"chat_member":{"chat":chat_info(-1001),"date":at,"from":user,
+        "old_chat_member":{"user":user,"status":from},"new_chat_member":{"user":user,"status":to}}})
+    };
+    f.app.update(&event(100, "left", "member"), 500).await?;
+    live.borrow_mut()["status"] = json!("left");
+    f.app.update(&event(250, "member", "left"), 501).await?;
+    assert!(f.requests("banChatMember").is_empty());
+    assert_eq!(f.app.store.member(-1001, 42)?["active"], false);
+    f.app.update(&event(100, "left", "member"), 502).await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["active"], false);
+    Ok(())
+}

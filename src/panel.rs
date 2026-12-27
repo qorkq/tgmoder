@@ -13,7 +13,16 @@ fn change(
     key: &str,
     value: Option<&str>,
 ) -> std::result::Result<(Value, String), String> {
-    if crate::named_roles::handles(key) {
+    if key.split('.').next() == Some("lockJoin") {
+        // A button from a panel created before per-entry modes existed.
+        let (mut next, page) = settings::change(config, key, value)?;
+        if let Some(fields) = next.as_object_mut() {
+            fields.remove("joinBlock");
+        }
+        Ok((next, page))
+    } else if crate::entry_policy::handles(key) {
+        crate::entry_policy::change(config, key, value)
+    } else if crate::named_roles::handles(key) {
         crate::named_roles::change(config, key, value)
     } else if let Some(result) = crate::admission_menu::change(config, key, value) {
         result
@@ -108,6 +117,7 @@ use tgmoderator::{commands, settings};
 pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
     let view = crate::named_roles::render(id, config, page)
+        .or_else(|| crate::entry_policy::render(id, config, page))
         .or_else(|| crate::subscriptions::render(id, config, page))
         .or_else(|| crate::audit::render(id, config, page))
         .or_else(|| crate::group_modes::render(id, config, page, chrono::Utc::now().timestamp()))
@@ -133,6 +143,7 @@ pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     if page == "block"
         && let Some(rows) = view["reply_markup"]["inline_keyboard"].as_array_mut()
     {
+        crate::entry_policy::decorate(rows, id, config);
         let label = if config["lang"] == "en" {
             "📛 Shared blacklists"
         } else {
@@ -689,7 +700,7 @@ impl App {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
                     "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(format!("Пришлите через запятую слова и фразы, которые нужно {}. Для отмены — /cancel.",if op=="a" {"добавить"} else {"удалить"})),
-                    "e"=>crate::named_roles::prompt(key).or_else(||crate::subscriptions::prompt(key)).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
+                    "e"=>crate::entry_policy::prompt(key).or_else(||crate::named_roles::prompt(key)).or_else(||crate::subscriptions::prompt(key)).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
                     _=>None,
                 };
                 let Some(prompt) = prompt else {

@@ -99,6 +99,12 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "guardAnswers"
                 | "guardWelcomeLocation"
                 | "approvalWelcome"
+                | "joinBlock"
+                | "joinAccess"
+                | "joinBlockTime"
+                | "leaveBlockTime"
+                | "quickBlockTime"
+                | "quickWindow"
                 | "guardPenalty"
         )
 }
@@ -366,6 +372,14 @@ impl App {
                 &[
                     "approval",
                     "lockJoin",
+                    "joinBlock",
+                    "joinAccess",
+                    "joinBlockTime",
+                    "lockLeave",
+                    "lockRejoin",
+                    "leaveBlockTime",
+                    "quickBlockTime",
+                    "quickWindow",
                     "lockMass",
                     "captcha",
                     "captchaMode",

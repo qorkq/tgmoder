@@ -563,6 +563,9 @@ impl App {
                 match key {
                     "resp" => "Персональные команды",
                     "roleset" => "Свои роли",
+                    "joinBlock" | "joinAccess" | "joinBlockTime" => "Блокировки → Вход в группу",
+                    "leaveBlock" | "leaveBlockTime" => "Блокировки → Выход из группы",
+                    "quickBlock" | "quickBlockTime" | "quickWindow" => "Блокировки → Быстрый выход",
                     "period" => "Настройки наказания",
                     _ if key.starts_with("captcha") => "Капча",
                     _ if key.starts_with("guard") => "Бот-страж",

@@ -34,7 +34,10 @@ enum Request {
 
 fn request_mode(cfg: &Value, uid: i64) -> Request {
     let approval = cfg["approval"].as_str().unwrap_or("off");
-    if blocked(cfg, uid) || cfg["lockJoin"] == true || approval == "decline" {
+    if blocked(cfg, uid)
+        || matches!(crate::entry_policy::join(cfg), "kick" | "ban")
+        || approval == "decline"
+    {
         return Request::Decline;
     }
     let guard = cfg["botGuard"] == true;
@@ -137,14 +140,26 @@ impl Context<'_> {
         })
     }
 
+    fn event_time(&self) -> i64 {
+        self.message["date"]
+            .as_i64()
+            .filter(|v| *v > 0 && *v <= self.now.saturating_add(60))
+            .unwrap_or(self.now)
+    }
+
     fn membership_change(&self, kind: &str) -> Result<bool> {
         let key = self.admission_key("membership");
-        if self.store.get(&key, self.now)? == kind {
+        let prev = self.store.get(&key, self.now)?;
+        let at = self.event_time();
+        if prev == kind
+            || prev["kind"] == kind
+            || prev["date"].as_i64().is_some_and(|date| date > at)
+        {
             return Ok(false);
         }
+        self.store.observe(id(self.chat), self.user, at, kind)?;
         self.store
-            .observe(id(self.chat), self.user, self.now, kind)?;
-        self.store.put(&key, &json!(kind), self.now + 300)?;
+            .put(&key, &json!({"kind":kind,"date":at}), self.now + 300)?;
         Ok(true)
     }
 
@@ -296,8 +311,8 @@ impl Context<'_> {
         self.log_join().await;
         self.store.put(
             &self.admission_key("recentJoin"),
-            &Value::Bool(true),
-            self.now + 60,
+            &json!(self.event_time()),
+            self.now + crate::entry_policy::window(self.config),
         )?;
         let verified_key = self.admission_key("verified");
         let confirmation = self.store.get(&verified_key, self.now)?;
@@ -315,26 +330,35 @@ impl Context<'_> {
         let bot = self.user["is_bot"] == true;
         let cfg = self.config;
         let sanction = if blocked(cfg, uid) || self.shared_block()? {
-            Some(("ban", "Чёрный список"))
-        } else if cfg["lockJoin"] == true {
-            Some(("kick", "Вступление закрыто"))
+            Some(("ban", 0, "Чёрный список"))
+        } else if matches!(crate::entry_policy::join(cfg), "kick" | "ban") {
+            let action = crate::entry_policy::join(cfg);
+            Some((
+                action,
+                if action == "ban" {
+                    crate::entry_policy::join_time(cfg)
+                } else {
+                    0
+                },
+                "Вступление закрыто",
+            ))
         } else if cfg["lockMass"] == true
             && self.store.recent_joins(chat, self.now)?
                 >= cfg["massLimit"].as_i64().unwrap_or(10).clamp(2, 1000)
         {
-            Some(("kick", "Массовое вступление"))
+            Some(("kick", 0, "Массовое вступление"))
         } else if bot && cfg["blockBots"] == true {
             let by_admin = inviter_id > 0
                 && matches!(
                     self.admission_member(inviter_id).await?["status"].as_str(),
                     Some("creator" | "administrator")
                 );
-            (!by_admin).then_some(("kick", "Добавлять ботов могут только администраторы"))
+            (!by_admin).then_some(("kick", 0, "Добавлять ботов могут только администраторы"))
         } else {
             None
         };
-        if let Some((action, reason)) = sanction {
-            self.punish(uid, action, 0, reason).await?;
+        if let Some((action, period, reason)) = sanction {
+            self.punish(uid, action, period, reason).await?;
             return Ok(());
         }
         if bot {
@@ -355,8 +379,8 @@ impl Context<'_> {
                 return Ok(());
             }
         }
-        if let Err(e) = self.newcomer_reactions().await {
-            eprintln!("Не удалось временно ограничить реакции: {e}");
+        if let Err(e) = self.newcomer_limits().await {
+            eprintln!("Не удалось применить ограничения для новичков: {e}");
         }
         let greeted = self.admission_key("guard-greeted");
         if verified && self.store.get(&greeted, self.now)? == true {
@@ -366,13 +390,20 @@ impl Context<'_> {
         self.welcome_member().await
     }
 
+    async fn newcomer_limits(&self) -> Result<()> {
+        if !self.join_permissions(None).await? {
+            self.newcomer_reactions().await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn resume_join(&self, verified: bool) -> Result<()> {
         if self.config["captcha"] == true && !verified {
             return self
                 .issue_challenge(self.group(), true, false, false, None)
                 .await;
         }
-        self.newcomer_reactions().await?;
+        self.newcomer_limits().await?;
         self.welcome_member().await
     }
 
@@ -393,18 +424,26 @@ impl Context<'_> {
         self.store.remove(&self.admission_key("request-greeted"))?;
         self.store.remove(&self.admission_key("guard-greeted"))?;
         let key = self.admission_key("recentJoin");
-        let quick = self.store.get(&key, self.now)? == true;
+        let recent = self.store.get(&key, self.now)?;
+        let quick = recent == true
+            || recent.as_i64().is_some_and(|at| {
+                let elapsed = self.event_time().saturating_sub(at);
+                (0..crate::entry_policy::window(self.config)).contains(&elapsed)
+            });
         self.store.remove(&key)?;
-        let actor = id(self.message);
+        let actor = if self.message["from"].is_object() {
+            id(&self.message["from"])
+        } else {
+            id(self.message)
+        };
         if self.role == "user"
             && (actor == 0 || actor == uid)
-            && (self.config["lockLeave"] == true || (self.config["lockRejoin"] == true && quick))
+            && let Some((seconds,reason))=crate::entry_policy::departure(self.config,quick)
             // A timed ban or an already completed rejoin must not silently
             // become a permanent ban when a delayed departure event arrives.
             && self.admission_member(uid).await?["status"] == "left"
         {
-            self.punish(uid, "ban", 0, "Блокировка после выхода")
-                .await?;
+            self.punish(uid, "ban", seconds, reason).await?;
         }
         if self.config["goodbyeOn"] == true {
             let target = if self.config["goodbyePrivate"] == true {
@@ -1236,25 +1275,31 @@ impl Context<'_> {
                 .await;
                 return Ok("Права уже изменены администратором.".into());
             }
-            self.api.call("restrictChatMember",json!({
-                "chat_id":self.group(),"user_id":self.actor(),"permissions":permissions(true),
-                "use_independent_chat_permissions":true
-            })).await?;
-            self.admission_event(Metric::Passed);
-            // A failed greeting must never make the solved challenge reusable.
             let group = Context {
                 chat: &state["chat"],
+                user: &state["user"],
                 ..*self
             };
-            if let Err(e) = group.newcomer_reactions().await {
-                eprintln!("Не удалось временно ограничить реакции: {e}");
+            let limited = group.join_permissions(Some(state)).await?;
+            if !limited {
+                self.api.call("restrictChatMember",json!({
+                    "chat_id":self.group(),"user_id":self.actor(),"permissions":permissions(true),
+                    "use_independent_chat_permissions":true
+                })).await?;
+                if let Err(e) = group.newcomer_reactions().await {
+                    eprintln!("Не удалось временно ограничить реакции: {e}");
+                }
             }
+            self.admission_event(Metric::Passed);
+            // A failed greeting must never make the solved challenge reusable.
             if let Err(error) = group.welcome_member().await {
                 eprintln!("Не удалось отправить приветствие: {error}");
             }
             self.log_captcha(state, "✅ Капча пройдена.").await;
             Ok(if crate::group_modes::quiet(self.config, self.now) {
                 "Проверка пройдена. В группе пока действует режим полной тишины."
+            } else if limited {
+                "Проверка пройдена! В группе действуют ограничения для новых участников."
             } else {
                 "Проверка пройдена! Теперь можно писать."
             }

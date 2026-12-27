@@ -218,7 +218,7 @@ impl App {
                 self.membership(
                     chat,
                     &new["user"],
-                    &event["from"],
+                    event,
                     present(new),
                     text(&member["status"]),
                     now,
@@ -257,7 +257,7 @@ impl App {
         &self,
         chat: &Value,
         user: &Value,
-        inviter: &Value,
+        event: &Value,
         joined: bool,
         status: &str,
         now: i64,
@@ -281,9 +281,9 @@ impl App {
         } else {
             role
         };
-        let ctx = self.context(chat, user, inviter, &config, role, now);
+        let ctx = self.context(chat, user, event, &config, role, now);
         if joined {
-            ctx.joined(inviter).await
+            ctx.joined(&event["from"]).await
         } else {
             ctx.left().await
         }
@@ -422,10 +422,10 @@ impl App {
                     self.store
                         .put(&format!("joinmsg:{id}:{uid}"), &m["message_id"], now + 3600)?;
                 }
-                self.membership(chat, who, user, true, "", now).await?;
+                self.membership(chat, who, m, true, "", now).await?;
             }
             if let Some(left) = m.get("left_chat_member") {
-                self.membership(chat, left, user, false, "", now).await?;
+                self.membership(chat, left, m, false, "", now).await?;
             }
             if crate::cleanup::remove_service(m, &self.config(id)?) {
                 self.api

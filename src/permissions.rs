@@ -8,7 +8,7 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 
-const FIELDS: &[(&str, &str)] = &[
+pub(crate) const FIELDS: &[(&str, &str)] = &[
     ("can_send_messages", "Текстовые сообщения"),
     ("can_send_photos", "Фото"),
     ("can_send_videos", "Видео"),

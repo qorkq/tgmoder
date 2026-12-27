@@ -120,6 +120,7 @@ impl Context<'_> {
             "unmute" => {
                 crate::mute::release(
                     self.api,
+                    self.store,
                     self.group(),
                     id,
                     live,
@@ -149,7 +150,7 @@ impl Context<'_> {
             || (action == "unban" && current["action"] == "ban")
             || action == "kick"
         {
-            self.store.remove(&key)?;
+            self.store.remove_state(&key, &current)?;
         }
         Ok(state)
     }

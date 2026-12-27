@@ -19,6 +19,11 @@ pub(crate) fn matches_live(live: &Value, ticket: &Value) -> bool {
     live["until_date"] == telegram_until(ticket)
         && match text(&ticket["action"]) {
             "ban" => live["status"] == "kicked",
+            "mute" if ticket["newcomer"].is_object() => {
+                live["status"] == "restricted"
+                    && present(live)
+                    && normalized(live) == ticket["applied"]
+            }
             "mute" => {
                 live["status"] == "restricted"
                     && present(live)
@@ -33,7 +38,11 @@ pub(crate) fn matches_live(live: &Value, ticket: &Value) -> bool {
 
 pub(crate) fn plan(live: &Value, current: &Value, ends: i64) -> Value {
     let original = if current["action"] == "mute" && matches_live(live, current) {
-        current["previous"].clone()
+        if current["newcomer"].is_object() {
+            json!({"permissions":normalized(live),"until":telegram_until(current),"resume":current})
+        } else {
+            current["previous"].clone()
+        }
     } else if live["status"] == "restricted" && present(live) {
         json!({"permissions":normalized(live),"until":num(&live["until_date"])})
     } else {
@@ -50,6 +59,7 @@ pub(crate) fn plan(live: &Value, current: &Value, ends: i64) -> Value {
 
 pub(crate) async fn release(
     api: &Api,
+    store: &tgmoderator::storage::Store,
     group: i64,
     id: i64,
     live: &Value,
@@ -69,6 +79,14 @@ pub(crate) async fn release(
                 until == 0 || until >= now + 35,
                 "До окончания прежнего ограничения осталось меньше 35 секунд. Дождитесь его снятия."
             );
+            if previous["resume"]["newcomer"].is_object() {
+                ensure!(
+                    crate::newcomers::refresh(api, store, current, &previous["resume"], now)
+                        .await?,
+                    "Права участника уже изменились. Проверьте их через /info."
+                );
+                return Ok(());
+            }
             body["permissions"] = previous["permissions"].clone();
             body["until_date"] = json!(until);
         }
@@ -102,12 +120,18 @@ impl App {
         let id = num(&ticket["id"]);
         let until = telegram_until(ticket);
         if ticket["action"] != "mute"
-            || !ticket["previous"].is_object()
             || id <= 0
             || group >= 0
             || key != restriction_key(group, id)
             || (until != 0 && until < now + 35)
         {
+            return Ok(());
+        }
+        if ticket["newcomer"].is_object() {
+            crate::newcomers::refresh(&self.api, &self.store, ticket, ticket, now).await?;
+            return Ok(());
+        }
+        if !ticket["previous"].is_object() {
             return Ok(());
         }
         let live = self
@@ -118,7 +142,7 @@ impl App {
             && matches_live(&live, ticket)
             && self.store.get(key, 0)? == *ticket
         {
-            release(&self.api, group, id, &live, ticket, now).await?;
+            release(&self.api, &self.store, group, id, &live, ticket, now).await?;
         }
         Ok(())
     }

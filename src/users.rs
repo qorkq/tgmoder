@@ -340,6 +340,7 @@ impl App {
         if action == Action::Unmute {
             crate::mute::release(
                 &self.api,
+                &self.store,
                 group,
                 id,
                 &live,
