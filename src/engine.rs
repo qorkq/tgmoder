@@ -140,7 +140,10 @@ fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
                 .trim_start_matches('@');
             if blocked_word(&name, &config["bannedWords2"])
                 || (!handle.is_empty()
-                    && blocked_word(&visible(&format!("@{handle}")), &config["bannedWords2"]))
+                    && crate::word_rules::blocked_handle(
+                        &visible(&format!("@{handle}")),
+                        &config["bannedWords2"],
+                    ))
             {
                 hit("words2", "Запрещённое слово в профиле");
             }

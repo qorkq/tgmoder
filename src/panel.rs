@@ -724,6 +724,40 @@ impl App {
             self.require_founder(group, uid).await?;
         }
         match op {
+            "wordhelp" => {
+                let current = self.store.get(&state, now)?;
+                let field = text(&current["key"]);
+                let operation = text(&current["op"]);
+                ensure!(
+                    id == uid
+                        && m["chat"]["type"] == "private"
+                        && current["chat"] == group
+                        && num(&current["prompt"]) > 0
+                        && current["prompt"] == m["message_id"]
+                        && matches!(field, "bannedWords" | "bannedWords2")
+                        && matches!(operation, "a" | "d"),
+                    "Эта форма уже закрыта. Откройте список заново."
+                );
+                let payload = if key == "cancel" {
+                    ensure!(
+                        self.store.remove_state(&state, &current)?,
+                        "Форма уже закрыта."
+                    );
+                    let page = if field == "bannedWords2" {
+                        "words2"
+                    } else {
+                        "words"
+                    };
+                    view(&chat, &config, page)
+                } else {
+                    ensure!(
+                        operation == "a" && matches!(key, "examples" | "short"),
+                        "Кнопка недоступна."
+                    );
+                    settings::word_prompt(group, &config, field, operation, key == "examples")
+                };
+                self.edit(m, payload).await?;
+            }
             "try" => {
                 self.store.remove(&state)?;
                 return self.start_trial(&chat, user, &config, key, now, None).await;
@@ -921,17 +955,22 @@ impl App {
                     !repeat::poll::attached(&config, key),
                     "К опросу нельзя прикрепить текст, медиа или кнопки."
                 );
-                let prompt=match op {
+                let mut payload = if matches!(op, "a" | "d")
+                    && matches!(key, "bannedWords" | "bannedWords2")
+                {
+                    settings::word_prompt(group, &config, key, op, id == group)
+                } else {
+                    let prompt=match op {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
-                    "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(if op=="a" {"Пришлите слова и фразы через запятую или с новой строки.\n\nрек(*)ма — пропустить часть слова без пробелов\nприз && перевод — найти все слова в любом порядке\n\"добрый день\" — проверить всё сообщение целиком\n\nДля отмены — /cancel."} else {"Пришлите через запятую записи, которые нужно удалить. Сохраните кавычки, (*) и && как в списке. Для отмены — /cancel."}.to_string()),
                     "e"=>crate::bot_additions::prompt(key,&config).or_else(||crate::entry_limits::prompt(key,&config)).or_else(||crate::entry_policy::prompt(key)).or_else(||crate::named_roles::prompt(key)).or_else(||crate::subscriptions::prompt(key)).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
                     _=>None,
                 };
-                let Some(prompt) = prompt else {
-                    return Ok("Выберите параметр заново.".into());
+                    let Some(prompt) = prompt else {
+                        return Ok("Выберите параметр заново.".into());
+                    };
+                    json!({"text":prompt})
                 };
-                let mut payload = json!({"text":prompt});
                 if op == "e" && key == "timezone" && id == uid && id > 0 {
                     payload["reply_markup"] = crate::zone_editor::keyboard(&config);
                 }

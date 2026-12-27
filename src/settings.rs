@@ -5,6 +5,7 @@ mod checks_panel;
 pub use checks_panel::PROFILE_KEYS;
 #[path = "content_panels.rs"]
 mod content_panels;
+pub use content_panels::word_prompt;
 #[path = "extra_panels.rs"]
 mod extra_panels;
 #[path = "forwarding.rs"]
@@ -1407,7 +1408,7 @@ impl Field {
             Text if matches!(self.key, "welcome"|"goodbye"|"rules"|"commentText") => l.pick("Пришлите текст с оформлением Telegram, HTML или статью. Доступны {MENTION}, {NAME}, {SURNAME}, {FULLNAME}, {USERNAME}, {ID}, {GROUP} и {CHATID}.", "Send formatted text, Telegram HTML or a rich message. Use {MENTION}, {NAME}, {SURNAME}, {FULLNAME}, {USERNAME}, {ID}, {GROUP} and {CHATID}."),
             Text => l.pick("Пришлите текст одним сообщением.", "Send the text in one message."),
             Domains => l.pick("Пришлите домены или ссылки через запятую, например example.org, t.me/example.", "Send domains or links separated by commas, e.g. example.org, t.me/example."),
-            Words => l.pick("До 100 фраз по 100 символов. Разделяйте запятыми или переносами строк. Для точного совпадения возьмите фразу в двойные кавычки. Между частями слова можно вставить (*), а между обязательными словами — &&.", "Up to 100 words or phrases, 100 characters each. Use commas or new lines."),
+            Words => l.pick("До 100 фраз по 100 символов. Разделяйте запятыми или переносами строк. Для точного совпадения возьмите фразу в двойные кавычки. Знак (+) заменяет один или несколько символов без пробелов, (*) — любой фрагмент, в том числе пустой. Свяжите обязательные слова через &&.", "Up to 100 entries of 100 characters each. Use (+) for one or more non-space characters, (*) for any gap, && to require multiple words and double quotes for a full match."),
             Commands => l.pick("Укажите команды без слэша через запятую, например staff, link, admin.", "List command names without the slash, separated by commas, e.g. staff, link, admin."),
             Ids if self.key=="exceptChannels" => l.pick("Отправьте отрицательные ID каналов через запятую. Этот список заменит все текущие исключения для сообщений от каналов. Чтобы очистить список, отправьте «-».","Enter negative channel IDs separated by commas. This replaces all current sender exceptions. Send - to clear the list."),
             Ids => l.pick("Отправьте до 100 числовых ID через запятую.", "Send up to 100 numeric IDs separated by commas."),

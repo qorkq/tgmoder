@@ -1,4 +1,4 @@
-//! Rules shared by both lists and profile checks. Only three operators are
+//! Rules shared by both lists and profile checks. Only documented operators are
 //! special. Text supplied by a moderator is never used as a regular expression.
 use crate::engine::visible;
 use regex::Regex;
@@ -6,7 +6,42 @@ use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
-const WILD: &str = "(*)";
+const ANY: &str = "(*)";
+const TOKEN: &str = "(+)";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    Words,
+    Handle,
+    Entire,
+}
+
+// Match Unicode word boundaries, including combining marks. Keep literal
+// rules on a fast path without compiling a separate regex per entry.
+fn word(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_alphanumeric() || c == '_';
+    }
+    static WORD: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^\w$").expect("Unicode word character"));
+    c.is_alphanumeric() || WORD.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+fn literal(body: &str, phrase: &str, left: bool, right: bool) -> bool {
+    let mut at = 0;
+    while let Some(i) = body[at..].find(phrase) {
+        let start = at + i;
+        let end = start + phrase.len();
+        if (!left || !body[..start].chars().next_back().is_some_and(word))
+            && (!right || !body[end..].chars().next().is_some_and(word))
+        {
+            return true;
+        }
+        // A match starting inside the previous candidate can be valid.
+        at = start + phrase.chars().next().expect("non-empty rule").len_utf8();
+    }
+    false
+}
 
 /// Commas separate entries, except inside an exact phrase. A newline always
 /// starts a new entry. Keep the quotes in storage and in /bdel.
@@ -48,34 +83,49 @@ pub(crate) fn valid(rule: &str) -> bool {
 thread_local! {
     // Limit both the per-worker cache and each compiled program. Normal
     // literal and whole-message rules need no allocation or compilation here.
-    static PATTERNS: RefCell<VecDeque<(String, bool, Regex)>> = const { RefCell::new(VecDeque::new()) };
+    static PATTERNS: RefCell<VecDeque<(String, Scope, Regex)>> = const { RefCell::new(VecDeque::new()) };
 }
 
-fn matches(text: &str, phrase: &str, entire: bool) -> bool {
+fn matches(text: &str, phrase: &str, scope: Scope) -> bool {
     if phrase.is_empty() {
         return false;
     }
-    if !phrase.contains(WILD) {
-        return if entire {
-            text == phrase
-        } else {
-            text.contains(phrase)
+    let left = scope == Scope::Words && phrase.chars().next().is_some_and(word);
+    let right = scope == Scope::Words && phrase.chars().next_back().is_some_and(word);
+    if !phrase.contains(ANY) && !phrase.contains(TOKEN) {
+        return match scope {
+            Scope::Entire => text == phrase,
+            Scope::Handle => text.contains(phrase),
+            Scope::Words => literal(text, phrase, left, right),
         };
     }
     PATTERNS.with_borrow_mut(|cache| {
         if let Some((_, _, pattern)) = cache
             .iter()
-            .find(|(key, full, _)| *full == entire && key == phrase)
+            .find(|(key, kind, _)| *kind == scope && key == phrase)
         {
             return pattern.is_match(text);
         }
+        // Escape every literal segment before adding our own fixed operators.
         let mut pattern = phrase
-            .split(WILD)
-            .map(regex::escape)
+            .split(ANY)
+            .map(|part| {
+                part.split(TOKEN)
+                    .map(regex::escape)
+                    .collect::<Vec<_>>()
+                    .join(r"\S+")
+            })
             .collect::<Vec<_>>()
-            .join(r"\S+");
-        if entire {
+            .join(r"(?s:.*)");
+        if scope == Scope::Entire {
             pattern = format!(r"\A{pattern}\z");
+        } else {
+            if left {
+                pattern.insert_str(0, r"\b");
+            }
+            if right {
+                pattern.push_str(r"\b");
+            }
         }
         let Ok(re) = regex::RegexBuilder::new(&pattern)
             .size_limit(512 * 1024)
@@ -88,12 +138,22 @@ fn matches(text: &str, phrase: &str, entire: bool) -> bool {
         if cache.len() >= 200 {
             cache.pop_front();
         }
-        cache.push_back((phrase.to_owned(), entire, re));
+        cache.push_back((phrase.to_owned(), scope, re));
         found
     })
 }
 
 pub(crate) fn blocked(text: &str, banned: &Value) -> bool {
+    check(text, banned, Scope::Words)
+}
+
+// A username is one token. Keep partial handle checks useful, e.g.
+// @shop also matches @shop01. Quoted entries are always exact.
+pub(crate) fn blocked_handle(text: &str, banned: &Value) -> bool {
+    check(text, banned, Scope::Handle)
+}
+
+fn check(text: &str, banned: &Value, scope: Scope) -> bool {
     let Some(entries) = banned.as_array().filter(|v| !v.is_empty()) else {
         return false;
     };
@@ -105,7 +165,7 @@ pub(crate) fn blocked(text: &str, banned: &Value) -> bool {
         let clean = visible(entry).to_lowercase();
         let rule = clean.trim();
         if let Some(phrase) = exact(rule) {
-            return matches(&text, phrase.trim(), true);
+            return matches(&text, phrase.trim(), Scope::Entire);
         }
         // A malformed legacy expression must never degrade to a broader
         // sanction. It still matches its original literal spelling.
@@ -113,7 +173,7 @@ pub(crate) fn blocked(text: &str, banned: &Value) -> bool {
             return !rule.is_empty() && text.contains(rule);
         }
         rule.split("&&")
-            .all(|part| matches(&text, part.trim(), false))
+            .all(|part| matches(&text, part.trim(), scope))
     })
 }
 
@@ -141,10 +201,24 @@ mod tests {
             ("(*)", "", false),
             ("[a-z]+|.*", "hello", false),
             ("a(*)b", "a😀b", true),
-            ("a(*)b", "ab", false),
-            ("a(*)b", "a b", false),
-            ("a(*)b", "a1\n2b", false),
-            ("a(*)b", "a1\u{a0}2b", false),
+            ("a(*)b", "ab", true),
+            ("a(*)b", "a b", true),
+            ("a(*)b", "a1\n2b", true),
+            ("a(*)b", "a1\u{a0}2b", true),
+            ("a(+)b", "a😀b", true),
+            ("a(+)b", "ab", false),
+            ("a(+)b", "a b", false),
+            ("a(+)b", "a1\n2b", false),
+            ("a(+)b", "a1\u{a0}2b", false),
+            ("а(+)б(*)в", "а3б и в", true),
+            ("а(+)б(*)в", "аб и в", false),
+            ("а(+)б(*)в", "преа3б и в", false),
+            ("рек(+)ма", "рекламами", false),
+            ("(*)рек(+)ма(*)", "антирекламами", true),
+            ("рек(+)ма && акция", "акция! Реклама.", true),
+            ("рек(+)ма && акция", "акция! Рек ма.", false),
+            (r#""а(+)б(*)в""#, "а2б и в!", false),
+            (r#""а(+)б(*)в""#, "а2б и в", true),
             ("а(*)б(*)в", "а3б4в", true),
             (r#""п(*)т""#, "привет всем", false),
             (r#""п(*)т""#, "привет", true),
@@ -154,6 +228,35 @@ mod tests {
         ] {
             assert_eq!(blocked(body, &json!([rule])), ok, "{rule:?} {body:?}");
         }
+    }
+
+    #[test]
+    fn plain_words_have_boundaries_in_both_lists_but_usernames_can_match_partially() {
+        for (rule, body, ok) in [
+            ("кот", "Там кот.", true),
+            ("кот", "КОТёнок", false),
+            ("кот", "бойкот", false),
+            ("кот", "бойкот котёнок кот", true),
+            ("кот", "мой_кот", false),
+            ("кот", "кот123", false),
+            ("кот", "💡кот!", true),
+            ("кот", "кот\u{301}", false),
+            ("кот(*)", "котёнок", true),
+            ("(*)кот", "бойкот", true),
+            ("a a", "aa a a", true),
+            ("a a", "aa a", false),
+            ("a.b", "a.b!", true),
+            ("a.b", "axb!", false),
+            ("C++", "я учу C++", true),
+            ("@shop", "@shop01", false),
+            ("приз && оплата", "призёр, оплата", false),
+        ] {
+            assert_eq!(blocked(body, &json!([rule])), ok, "{rule:?} {body:?}");
+        }
+        assert!(blocked_handle("@Shop01", &json!(["@shop"])));
+        assert!(!blocked_handle("@Shop01", &json!(["\"@shop\""])));
+        assert!(!blocked("суперприз", &json!(["пр(+)з"])));
+        assert!(blocked_handle("суперприз", &json!(["пр(+)з"])));
     }
 
     #[test]

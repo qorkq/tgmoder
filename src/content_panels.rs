@@ -433,55 +433,114 @@ fn length_panel(chat: i64, config: &Value, page: &str) -> Value {
 }
 
 fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
+    let l = Lang(config["lang"] == "en");
     let (action, delete) = filter_action(config, page);
-    let mut rows = sanction_rows(Lang(false), chat, action, delete, |key| {
+    let mut rows = sanction_rows(l, chat, action, delete, |key| {
         if key == "delete" {
             format!("{page}Delete")
         } else {
             format!("{page}.{key}")
         }
     });
-    let penalty = status(Lang(false), action, false, true);
-    let removal = if delete { "Да" } else { "Нет" };
-    let state = format!("<b>Наказание:</b> {penalty}\n<b>Удалять сообщения:</b> {removal}");
-    let (body, parent) = {
-        let second = page == "words2";
-        let (_, field, words) = word_list(config, second);
-        let label = if second {
-            "2️⃣ Запрещённые слова"
-        } else {
-            "🔤 Запрещённые слова"
-        };
-        rows.push(vec![
-            button("➕ Добавить", format!("a:{chat}:{field}")),
-            button("➖ Удалить", format!("d:{chat}:{field}")),
-        ]);
-        rows.push(vec![button("🔤 Список", format!("s:{chat}:{page}:list:0"))]);
-        if second {
-            let mark = if config["words2Profile"] == true {
-                "✅"
-            } else {
-                "✖️"
-            };
-            rows.push(vec![button(
-                &format!("Проверять имя и @username {mark}"),
+    let second = page == "words2";
+    let (_, field, words) = word_list(config, second);
+    let label = if second {
+        l.pick("2️⃣ Запрещённые слова", "2️⃣ Blocked words")
+    } else {
+        l.pick("🔤 Запрещённые слова", "🔤 Blocked words")
+    };
+    rows.push(vec![
+        button(l.pick("➕ Добавить", "➕ Add"), format!("a:{chat}:{field}")),
+        button(
+            l.pick("➖ Удалить", "➖ Remove"),
+            format!("d:{chat}:{field}"),
+        ),
+    ]);
+    rows.push(vec![button(
+        l.pick("🔤 Список", "🔤 List"),
+        format!("s:{chat}:{page}:list:0"),
+    )]);
+    if second {
+        rows.push(vec![mark(
+            button(
+                l.pick("Проверять имя и @username", "Check name and @username"),
                 format!("t:{chat}:words2Profile"),
-            )]);
-        } else {
-            rows.push(vec![button(
-                "2️⃣ Запрещённые слова",
-                format!("s:{chat}:words2"),
-            )]);
-        }
-        (
-            format!(
-                "<b>{label}</b>\n\nВыберите наказание за запрещённые слова или фразы.\n\n<code>рек(*)ма</code> — один или несколько символов без пробелов\n<code>приз &amp;&amp; перевод</code> — оба слова в любом порядке\n<code>\"добрый день\"</code> — только это сообщение.\n\n{state}\n<b>Слов и фраз в списке:</b> {}",
-                words.len()
             ),
-            if second { "words" } else { "more" },
+            config["words2Profile"] == true,
+        )]);
+    } else {
+        rows.push(vec![button(
+            l.pick("2️⃣ Запрещённые слова", "2️⃣ Blocked words"),
+            format!("s:{chat}:words2"),
+        )]);
+    }
+    let description = if second {
+        l.pick("У второго списка свои настройки. Можно также проверять имя и часть @username. В кавычках @username должен совпасть целиком.",
+            "The second list has its own action. You can also check names and partial @usernames. Put an @username in quotes for an exact match.")
+    } else {
+        l.pick("Проверяю слова и фразы в сообщениях и подписях. Слово «кот» не совпадёт с «котёнок». Чтобы задать шаблон, нажмите «Добавить».",
+            "I check whole words and phrases in messages and captions. “Cat” won’t match “catalog”. Choose Add for pattern examples.")
+    };
+    let parent = if second { "words" } else { "more" };
+    rows.push(vec![button(
+        l.pick("🔙 Назад", "🔙 Back"),
+        format!("s:{chat}:{parent}"),
+    )]);
+    screen(
+        &format!(
+            "<b>{label}</b>\n\n{description}\n\n<b>{}</b>  {}\n<b>{}</b>  {} / 100",
+            l.pick("Действие", "Action"),
+            status(l, action, delete, true),
+            l.pick("Записей", "Entries"),
+            words.len()
+        ),
+        rows,
+    )
+}
+
+pub fn word_prompt(chat: i64, config: &Value, field: &str, op: &str, examples: bool) -> Value {
+    let l = Lang(config["lang"] == "en");
+    let add = op == "a";
+    let title = if field == "bannedWords2" {
+        l.pick("Второй список", "Second list")
+    } else {
+        l.pick("Первый список", "First list")
+    };
+    let body = if add {
+        l.pick(
+            "Пришлите слова и фразы, по одной записи в строке или через запятую. В списке помещается 100 записей, в каждой до 100 символов. Регистр не важен.",
+            "Send words or phrases, one per line or separated by commas. Each list holds 100 entries of up to 100 characters each. Case doesn’t matter.",
+        )
+    } else {
+        l.pick(
+            "Скопируйте из списка записи для удаления. Сохраните кавычки и знаки шаблона. Каждую запись можно отправить с новой строки.",
+            "Copy the entries to remove, including quotes and pattern symbols. You can send several entries on separate lines.",
         )
     };
-    rows.push(vec![button("🔙 Назад", format!("s:{chat}:{parent}"))]);
+    let mut body = format!("🔤 <b>{title}</b>\n\n{body}");
+    if add && examples {
+        body.push_str(l.pick(
+            "\n\n<b>Как работают шаблоны</b>\n\n<code>приз</code> — отдельное слово. «Приз!» подойдёт, «призёр» не подойдёт.\n\n<code>он(*)лайн</code> — между частями может быть что угодно, даже пробелы или пустая строка. Подойдут «онлайн» и «он лайн».\n\n<code>рек(+)ма</code> — хотя бы один символ без пробелов. Подойдёт «реклама».\n\n<code>бонус &amp;&amp; карта</code> — оба слова в любом порядке. Так можно связать и больше слов.\n\n<code>\"добрый день\"</code> — всё сообщение должно совпасть с фразой в кавычках.",
+            "\n\n<b>How patterns work</b>\n\n<code>cat</code> matches a whole word, such as “cat!”, but skips “catalog”.\n\n<code>on(*)line</code> allows any gap, even spaces or no gap. It matches “online” and “on line”.\n\n<code>pr(+)ze</code> needs at least one non-space character in the gap. It matches “prize”.\n\n<code>bonus &amp;&amp; card</code> requires both words, in any order. You can include more words.\n\n<code>\"good morning\"</code> must match the entire message.",
+        ));
+    }
+    body.push_str(l.pick("\n\nДля отмены — /cancel.", "\n\nUse /cancel to stop."));
+    let mut rows = Rows::new();
+    if add {
+        let (label, key) = if examples {
+            (l.pick("Скрыть примеры", "Hide examples"), "short")
+        } else {
+            (
+                l.pick("🔎 Как работают шаблоны", "🔎 How patterns work"),
+                "examples",
+            )
+        };
+        rows.push(vec![button(label, format!("wordhelp:{chat}:{key}"))]);
+    }
+    rows.push(vec![button(
+        l.pick("✖️ Отмена", "✖️ Cancel"),
+        format!("wordhelp:{chat}:cancel"),
+    )]);
     screen(&body, rows)
 }
 
@@ -489,16 +548,17 @@ fn list_panel(chat: i64, config: &Value, second: bool, index: usize) -> Value {
     // At most 12 phrases of 100 characters, even for non-BMP text.
     const LIMIT: usize = 12;
     let (page, _, words) = word_list(config, second);
-    let mut body = if second {
-        "2️⃣ <b>Запрещённые слова · Список</b>\n".to_string()
-    } else {
-        "🔤 <b>Запрещённые слова · Список</b>\n".to_string()
-    };
+    let l = Lang(config["lang"] == "en");
+    let icon = if second { "2️⃣" } else { "🔤" };
+    let mut body = format!(
+        "{icon} <b>{}</b>\n",
+        l.pick("Запрещённые слова · Список", "Blocked words · List")
+    );
     let pages = words.len().div_ceil(LIMIT).max(1);
     let index = index.min(pages - 1);
     let mut rows = Rows::new();
     if words.is_empty() {
-        body.push_str("\nСписок пуст.");
+        body.push_str(l.pick("\nСписок пуст.", "\nThe list is empty."));
     } else {
         for (i, word) in words.iter().enumerate().skip(index * LIMIT).take(LIMIT) {
             let _ = write!(
@@ -521,7 +581,10 @@ fn list_panel(chat: i64, config: &Value, second: bool, index: usize) -> Value {
         }
         rows.push(row);
     }
-    rows.push(vec![button("🔙 Назад", format!("s:{chat}:{page}"))]);
+    rows.push(vec![button(
+        l.pick("🔙 Назад", "🔙 Back"),
+        format!("s:{chat}:{page}"),
+    )]);
     screen(&body, rows)
 }
 

@@ -8720,3 +8720,54 @@ async fn guard_timer_is_independent_and_manual_trial_results_do_not_promise_a_ba
     assert!(f.requests("declineChatJoinRequest").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn word_examples_keep_the_prompt_and_old_buttons_cannot_cancel_other_edits() -> Result<()> {
+    let f = Fixture::new()?;
+    let key = panel::pending(10, 10);
+    f.click(10, 10, "a:-1001:bannedWords2").await?;
+    let prompt = f.requests("sendMessage").pop().unwrap();
+    let open = callback_for(&prompt, "🔎 Как работают шаблоны");
+    assert_eq!(open, "wordhelp:-1001:examples");
+    let state = f.app.store.get(&key, 101)?;
+    f.click(10, 10, &open).await?;
+    let expanded = f.requests("editMessageText").pop().unwrap();
+    for token in ["(*)", "(+)", "&amp;&amp;", "\"добрый день\""] {
+        assert!(text(&expanded["text"]).contains(token));
+    }
+    assert_eq!(f.app.store.get(&key, 101)?, state);
+    f.click(10, 10, &callback_for(&expanded, "Скрыть примеры"))
+        .await?;
+    let short = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(short["text"], prompt["text"]);
+    f.message(10, 10, 89, "он(*)лайн\nрек(+)ма").await?;
+    assert_eq!(
+        f.app.config(-1001)?["bannedWords2"],
+        json!(["он(*)лайн", "рек(+)ма"])
+    );
+    assert!(f.app.store.get(&key, 101)?.is_null());
+    let cancel = callback_for(&prompt, "✖️ Отмена");
+    f.click(10, 10, "d:-1001:bannedWords").await?;
+    let mut newer = f.app.store.get(&key, 101)?;
+    newer["prompt"] = json!(95);
+    f.app.store.put(&key, &newer, 700)?;
+    f.click(10, 10, &cancel).await?;
+    assert_eq!(f.app.store.get(&key, 101)?, newer);
+    f.click(10, 10, "d:-1001:bannedWords2").await?;
+    f.click(10, 10, &cancel).await?;
+    assert!(f.app.store.get(&key, 101)?.is_null());
+    assert_eq!(
+        f.app.config(-1001)?["bannedWords2"],
+        json!(["он(*)лайн", "рек(+)ма"])
+    );
+    assert!(
+        f.requests("editMessageText").last().unwrap()["reply_markup"]
+            .to_string()
+            .contains("a:-1001:bannedWords2")
+    );
+    f.click(-1001, 10, "a:-1001:bannedWords").await?;
+    let group = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(group["reply_markup"]["force_reply"], true);
+    assert!(text(&group["text"]).contains("рек(+)ма"));
+    Ok(())
+}

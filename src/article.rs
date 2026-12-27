@@ -233,7 +233,7 @@ mod moderation {
             {"type":"heading","text":{"type":"custom_emoji","alternative_text":"🛡","custom_emoji_id":"123"}},
             {"type":"blockquote","blocks":[{"type":"paragraph","text":[
                 {"type":"text_mention","text":"А","user":{"id":1}},
-                {"type":"text_mention","text":"Б","user":{"id":2}},
+                {"type":"text_mention","text":"Б","user":{"id":2}}, " ",
                 {"type":"spoiler","text":"Скрытый текст"}]}]},
             {"type":"slideshow","blocks":[{"type":"video","video":{"file_id":"v"},"has_spoiler":true},
                 {"type":"voice_note","voice_note":{"file_id":"x"}}]}]}});
