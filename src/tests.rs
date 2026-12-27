@@ -2401,3 +2401,32 @@ async fn gif_blocks_survive_file_id_changes_but_never_turn_into_global_media_ban
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn guard_batch_preserves_per_applicant_order_barriers_and_restart_offset() -> Result<()> {
+    let f = Fixture::new()?;
+    let make = |id, uid| {
+        json!({"update_id":id,"chat_join_request":{
+        "chat":chat_info(-1001),"from":{"id":uid},"user_chat_id":uid,"query_id":format!("q{id}")}})
+    };
+    let mut batch = vec![make(10, 4), make(11, 42), make(12, 43), make(13, 42)];
+    batch.push(json!({"update_id":14,"message":{"chat":chat_info(-1001),"from":{"id":10},"message_id":51,"text":"/help","date":100}}));
+    batch.push(make(15, 51));
+    let offset = f.app.dispatch_batch(&batch, "offset:test", 11).await?;
+    assert_eq!(offset, 16);
+    assert_eq!(f.app.store.get("offset:test", 0)?, 16);
+    f.app.dispatch_batch(&batch, "offset:test", 11).await?;
+    let responses = f.requests("answerChatJoinRequestQuery");
+    assert_eq!(responses.len(), 4);
+    let logged = f.calls.borrow();
+    let position = |name| {
+        logged
+            .iter()
+            .position(|(_, v)| v["chat_join_request_query_id"] == name)
+            .unwrap()
+    };
+    let help = logged.iter().position(|(m, _)| m == "sendMessage").unwrap();
+    assert!(position("q11") < position("q13") && position("q13") < help);
+    assert!(position("q12") < help && help < position("q15"));
+    Ok(())
+}

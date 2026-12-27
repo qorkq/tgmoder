@@ -7,6 +7,7 @@ mod authority;
 mod blocked_media;
 mod challenges;
 mod cleanup;
+mod dispatch;
 mod groups;
 mod guard_status;
 mod image_challenge;
@@ -85,7 +86,7 @@ impl App {
         Ok(())
     }
 
-    async fn poll(&self) -> Result<()> {
+    async fn maintenance(&self) -> Result<()> {
         let now = Utc::now().timestamp();
         for chat in self.store.configured_chats()? {
             self.schedule_repeats(chat, &self.config(chat)?, now)?;
@@ -93,6 +94,18 @@ impl App {
         let mut tick = time::interval(Duration::from_secs(2));
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut last_cleanup = 0;
+        loop {
+            tick.tick().await;
+            let now = Utc::now().timestamp();
+            self.sweep(now).await?;
+            if now - last_cleanup >= 300 {
+                self.store.cleanup(now)?;
+                last_cleanup = now;
+            }
+        }
+    }
+
+    async fn poll(&self) -> Result<()> {
         let key = format!("offset:{}", self.bot["id"]);
         let mut offset = num(&self.store.get(&key, Utc::now().timestamp())?);
         let mut failures = 0;
@@ -102,18 +115,7 @@ impl App {
                 "getUpdates",
                 json!({"timeout":if connected {30} else {0},"offset":offset,"allowed_updates":UPDATES}),
             );
-            tokio::pin!(call);
-            let result = loop {
-                tokio::select! {
-                    res=&mut call=>break res,
-                    _=tick.tick()=>{
-                        let now=Utc::now().timestamp();
-                        self.sweep(now).await?;
-                        if now-last_cleanup>=300 {self.store.cleanup(now)?;last_cleanup=now;}
-                    }
-                }
-            };
-            let batch = match result {
+            let batch = match call.await {
                 Ok(v) => {
                     if !connected {
                         eprintln!("Telegram принимает запросы на получение обновлений.");
@@ -132,25 +134,15 @@ impl App {
                     continue;
                 }
             };
-            for update in batch
-                .as_array()
-                .context("Telegram вернул некорректный список обновлений")?
-            {
-                let Some(id) = update["update_id"].as_i64() else {
-                    continue;
-                };
-                if id < offset {
-                    continue;
-                }
-                let now = Utc::now().timestamp();
-                if let Err(e) = self.update(update, now).await {
-                    eprintln!("Не удалось обработать событие {id}: {e}");
-                }
-                // Do not replay actions after restarts. Telegram may randomize
-                // the next ID after a week without updates.
-                offset = id + 1;
-                self.store.put(&key, &json!(offset), now + 6 * 86400)?;
-            }
+            offset = self
+                .dispatch_batch(
+                    batch
+                        .as_array()
+                        .context("Telegram вернул некорректный список обновлений")?,
+                    &key,
+                    offset,
+                )
+                .await?;
         }
     }
 }
@@ -205,6 +197,7 @@ async fn main() -> Result<()> {
     );
     tokio::select! {
         result=app.poll()=>result,
+        result=app.maintenance()=>result,
         result=app.multi_loop()=>result,
         result=web::serve(&app,token.trim())=>result,
         result=local_models::run(&app,path,rx)=>result,

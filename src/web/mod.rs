@@ -19,6 +19,7 @@ use axum::{
     routing::{get, post},
 };
 use chrono::Utc;
+use futures_util::{StreamExt, stream::FuturesUnordered};
 use reqwest::redirect::Policy;
 use ring::{digest, hmac};
 use serde_json::{Value, json};
@@ -225,20 +226,35 @@ fn state(token: &str) -> Result<(Web, mpsc::Receiver<Job>)> {
 async fn serve_on(app: &App, token: &str, listener: tokio::net::TcpListener) -> Result<()> {
     let (web, mut jobs) = state(token)?;
     let backend = async {
-        while let Some(job) = jobs.recv().await {
-            if job.answer.is_closed() {
-                continue;
-            }
-            let now = Utc::now().timestamp();
-            let response = match job.request {
-                Operation::Read { token, identity } => {
-                    session::inspect(app, &token, &identity, now)
+        let mut submissions = FuturesUnordered::new();
+        loop {
+            tokio::select! {
+                Some(_) = submissions.next(), if !submissions.is_empty() => {},
+                next = jobs.recv() => {
+                    let Some(job) = next else {return Ok(())};
+                    if job.answer.is_closed() {
+                        continue;
+                    }
+                    match job.request {
+                        Operation::Read { token, identity } => {
+                            let answer = session::inspect(app, &token, &identity, Utc::now().timestamp());
+                            let _ = job.answer.send(answer);
+                        }
+                        Operation::Submit(submission) if submissions.len() < 8 => {
+                            submissions.push(async move {
+                                let result = session::finish(app, submission, Utc::now().timestamp()).await;
+                                let _ = job.answer.send(result);
+                            });
+                        }
+                        Operation::Submit(_) => {
+                            // Dropping the sender returns 503; never queue a
+                            // stale answer while the caller has already left.
+                            drop(job.answer);
+                        }
+                    }
                 }
-                Operation::Submit(submission) => session::finish(app, submission, now).await,
-            };
-            let _ = job.answer.send(response);
+            }
         }
-        Ok(())
     };
     tokio::select! {
         result=axum::serve(listener,router(web))=>Ok(result?),

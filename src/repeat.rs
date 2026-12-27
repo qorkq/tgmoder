@@ -402,6 +402,12 @@ impl App {
             } else {
                 json!({"id":chat})
             };
+            // Settings may change during getChat. Do not send an old
+            // announcement after it has been disabled or edited.
+            let latest = self.config(chat)?;
+            if cfg != latest || self.store.get(&key, 0)?["next"] != job["next"] {
+                continue;
+            }
             let outcome = templates::send(
                 &self.api,
                 chat,
@@ -412,6 +418,13 @@ impl App {
                 cfg["defaultTopic"].as_i64(),
             )
             .await;
+            // Retain messages counted during the upload without overwriting a
+            // schedule changed by an administrator.
+            let saved = self.store.get(&key, 0)?;
+            if saved["next"] != job["next"] || !matches_schedule(&saved, &cfg, n) {
+                continue;
+            }
+            job = saved;
             let next = match outcome {
                 Err(err) => {
                     eprintln!("Не удалось отправить повторяющееся сообщение: {err}");

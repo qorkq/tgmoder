@@ -321,7 +321,18 @@ impl App {
             .api
             .call("getChatMember", json!({"chat_id":group,"user_id":id}))
             .await?;
-        if !action.eligible(&live, id) {
+        if !action.eligible(&live, id)
+            || self.store.get(&format!("{PREFIX}{group}"), 0)? != *state
+            || !self
+                .store
+                .get(&format!("captcha:{group}:{id}"), 0)?
+                .is_null()
+            || !candidate(
+                &self.store.member(group, id)?,
+                num(&state["actor"]),
+                num(&self.bot["id"]),
+            )
+        {
             return Ok(false);
         }
         let key = crate::moderation::restriction_key(group, id);
@@ -358,10 +369,16 @@ impl App {
         let msg = json!({"chat":{"id":state["origin"]},"message_id":state["mid"]});
         // A due timestamp is a wakeup, not the operation's authorization TTL.
         // Claim this exact cursor before making any irreversible request.
-        if !self.store.consume_preview(key, &state, 0)? {
+        let mut reservation = state.clone();
+        reservation["running"] = true.into();
+        if !self
+            .store
+            .replace_state(key, &state, &reservation, now + 120)?
+        {
             return Ok(());
         }
         if now >= num(&state["deadline"]) || state["running"] == true {
+            self.store.remove_state(key, &reservation)?;
             self.edit(
                 &msg,
                 progress(&state, "Проверка прервана. Запустите её заново.", false)?,
@@ -370,6 +387,9 @@ impl App {
             return Ok(());
         }
         if !first && self.users_rights(group, actor).await.is_err() {
+            if !self.store.remove_state(key, &reservation)? {
+                return Ok(());
+            }
             self.edit(
                 &msg,
                 progress(
@@ -387,22 +407,22 @@ impl App {
         let ids = chunk.as_array().context(STALE)?;
         let end = count.min(cursor + BATCH);
         // A crash after Telegram accepts a change must not replay the batch.
-        let mut reservation = state.clone();
-        reservation["running"] = true.into();
-        self.store.put(key, &reservation, now + 120)?;
         for pos in cursor..end {
+            if self.store.get(key, 0)? != reservation {
+                return Ok(());
+            }
             let id = ids
                 .get(pos % CHUNK)
                 .and_then(Value::as_i64)
                 .context(STALE)?;
-            match self.users_apply(&state, id, action).await {
+            match self.users_apply(&reservation, id, action).await {
                 Ok(true) => state["success"] = (num(&state["success"]) + 1).into(),
                 Ok(false) => {}
                 Err(_) => state["errors"] = (num(&state["errors"]) + 1).into(),
             }
             state["cursor"] = (pos + 1).into();
         }
-        if !self.store.consume_preview(key, &reservation, 0)? {
+        if self.store.get(key, 0)? != reservation {
             return Ok(());
         }
         if end.is_multiple_of(CHUNK) || end == count {
@@ -415,13 +435,17 @@ impl App {
             } else {
                 "Проверка завершена."
             };
-            self.edit(&msg, progress(&state, status, running)?).await?;
+            if let Err(e) = self.edit(&msg, progress(&state, status, running)?).await {
+                self.store.remove_state(key, &reservation)?;
+                return Err(e);
+            }
         }
         // Do not continue a bulk action if the progress message (and hence
         // the administrator's Stop button) could not be delivered.
         if running {
-            self.store.put(key, &state, now + 1)?;
-        } else {
+            self.store
+                .replace_state(key, &reservation, &state, now + 1)?;
+        } else if self.store.remove_state(key, &reservation)? {
             let cfg = self.config(group)?;
             let chat = json!({"id":group});
             let user = json!({"id":actor});

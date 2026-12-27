@@ -214,11 +214,11 @@ impl App {
             {
                 eprintln!("Не удалось вернуть право на реакции: {e}");
                 if now - num(&state["expires"]) < 3600 {
-                    self.store.put(&k, &state, now + 30)?;
+                    self.store.replace_state(&k, &state, &state, now + 30)?;
                     continue;
                 }
             }
-            self.store.remove(&k)?;
+            self.store.remove_state(&k, &state)?;
         }
         Ok(())
     }
