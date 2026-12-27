@@ -3308,3 +3308,71 @@ async fn calendar_controls_round_trip_in_private_settings() -> Result<()> {
     assert!(f.app.config(-1001)?["repeatDays50"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn reply_chains_keep_private_delivery_and_cooldowns_per_participant() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(-1001,&json!({
+        "replies":{"ссылка":"Напоминание"},
+        "custom":{"faq":"Материалы группы {GROUP}"},
+        "responseOptions":{"replies":{"ссылка":{"then":"faq","match":"word","private":true,"cooldown":60}}}
+    }),90)?;
+    f.message(-1001, 11, 1, "ссылками").await?;
+    assert!(f.requests("sendMessage").is_empty());
+    f.message(-1001, 11, 2, "А где ссылка?").await?;
+    f.message(-1001, 11, 3, "Ещё ссылка?").await?;
+    f.message(-1001, 12, 4, "Ссылка.").await?;
+    let sent = f.requests("sendMessage");
+    assert_eq!(sent.len(), 4);
+    assert_eq!(sent[1]["text"], "Материалы группы Test");
+    assert_eq!(
+        sent.iter().map(|s| num(&s["chat_id"])).collect::<Vec<_>>(),
+        [11, 11, 12, 12]
+    );
+    let mut cfg = f.app.config(-1001)?;
+    cfg["responseOptions"]["custom"]["faq"]["staff"] = json!(true);
+    f.app.store.save(-1001, &cfg, 110)?;
+    f.message(-1001, 13, 5, "Ссылка").await?;
+    assert_eq!(f.requests("sendMessage").len(), 4);
+    f.message(-1001, 10, 6, "Вот ссылка!").await?;
+    assert_eq!(f.requests("sendMessage").len(), 6);
+    Ok(())
+}
+
+#[tokio::test]
+async fn keyword_editor_wires_an_existing_command_and_handles_media_captions() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/personal contact = Отправьте /staff")
+        .await?;
+    f.message(-1001, 10, 2, "/reply справка = Инструкция")
+        .await?;
+    let first = f.requests("sendMessage").pop().unwrap();
+    f.click(10, 10, &callback_for(&first, "🔎 Точное совпадение"))
+        .await?;
+    let changed = f.requests("editMessageText").pop().unwrap();
+    f.click(
+        10,
+        10,
+        &callback_for(&changed, "🔗 Следующая команда · нет"),
+    )
+    .await?;
+    f.message(10, 10, 3, "/contact").await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(
+        cfg["responseOptions"]["replies"]["справка"]["then"],
+        "contact"
+    );
+    let before = f.requests("sendMessage").len();
+    f.app
+        .update(
+            &json!({"message":{"chat":chat_info(-1001),"message_id":4,"from":{"id":17},
+        "caption":"Тут нужна справка!","photo":[{"file_id":"f","file_unique_id":"p"}]}}),
+            120,
+        )
+        .await?;
+    let posted = f.requests("sendMessage");
+    assert_eq!(posted.len(), before + 2);
+    assert_eq!(posted[before]["text"], "Инструкция");
+    assert_eq!(posted[before + 1]["text"], "Отправьте /staff");
+    Ok(())
+}

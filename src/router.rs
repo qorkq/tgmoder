@@ -480,13 +480,12 @@ impl App {
             }
             if !edited
                 && !by_channel
-                && !text(&m["text"]).trim_start().starts_with(['/', '!', '.'])
-                && config["replies"].is_object()
+                && let Some(trigger) = bindings::trigger(
+                    &config,
+                    m["text"].as_str().unwrap_or_else(|| text(&m["caption"])),
+                )
             {
-                let trigger = bindings::phrase(text(&m["text"]));
-                if !trigger.is_empty() && config["replies"][&trigger].is_string() {
-                    ctx.respond("replies", &trigger).await?;
-                }
+                ctx.respond("replies", trigger).await?;
             }
             return Ok(());
         }

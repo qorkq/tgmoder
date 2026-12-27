@@ -1,4 +1,4 @@
-//! Settings for a named command or exact phrase. Keep the primary text in
+//! Settings for a named command or phrase. Keep the primary text in
 //! the original map so existing aliases and pre-upgrade groups keep working.
 use super::{BAD_FORM, PAGE, button, key_name, page, preview, update};
 use serde_json::{Value, json};
@@ -144,6 +144,33 @@ pub fn render(group: i64, cfg: &Value, key: &str) -> Option<Value> {
             "👤 Кто вызывает · Все",
         ),
     ];
+    if id == "replies" {
+        let which = match opts["match"].as_str() {
+            Some("word") => "Отдельные слова",
+            Some("contains") => "Часть текста",
+            _ => "Точное совпадение",
+        };
+        rows.push(vec![go("t", "match", &format!("🔎 {which}"))]);
+    }
+    let next = opts["then"]
+        .as_str()
+        .map(|s| format!("/{s}"))
+        .unwrap_or_else(|| "нет".into());
+    let cooldown = opts["cooldown"]
+        .as_i64()
+        .filter(|s| *s > 0)
+        .map(|s| format!("{s} сек."))
+        .unwrap_or_else(|| "нет".into());
+    rows.push(vec![go(
+        "e",
+        "then",
+        &format!("🔗 Следующая команда · {next}"),
+    )]);
+    rows.push(vec![go(
+        "e",
+        "cooldown",
+        &format!("⏱ Пауза между вызовами · {cooldown}"),
+    )]);
     if entries.len() > 1 {
         rows.push(toggle(
             "random",
@@ -185,7 +212,11 @@ pub fn render(group: i64, cfg: &Value, key: &str) -> Option<Value> {
 pub fn prompt(cfg: &Value, key: &str) -> Option<String> {
     let (base, op) = key.split_once(':')?;
     resolve(cfg, base)?;
-    let body = if op == "append" || op.starts_with("edit.") {
+    let body = if op == "then" {
+        "Пришлите имя ещё одной персональной команды, например /faq. Бот отправит её после текущего ответа, сохранив ограничения доступа. В цепочке может быть до пяти записей. Чтобы убрать связь, отправьте «-»."
+    } else if op == "cooldown" {
+        "Укажите паузу для одного участника от 30 секунд до суток. Например, 5м. Чтобы отключить паузу, отправьте 0."
+    } else if op == "append" || op.starts_with("edit.") {
         "Пришлите новое сообщение. Подойдут текст с оформлением, фото, видео, GIF, документ, аудио или голосовое сообщение. Текст под медиа станет подписью."
     } else if op.starts_with("buttons.") {
         "Отправьте кнопки в формате «Название - https://example.org». Ряды разделяйте переносами строк, кнопки в ряду — « | ». Для удаления кнопок отправьте «-»."
@@ -221,6 +252,23 @@ pub fn modify(cfg: &Value, key: &str, content: Option<&Value>) -> Result<(Value,
     let mut show = None;
     match (op, content) {
         ("delete", None) => return update(cfg, id, "remove", Some(name)),
+        ("match", None) if id == "replies" => {
+            result["responseOptions"][id][name]["match"] =
+                json!(match option(cfg, id, name)["match"].as_str() {
+                    Some("word") => "contains",
+                    Some("contains") => "exact",
+                    _ => "word",
+                });
+        }
+        ("then", Some(item)) => super::response_chain::set_link(&mut result, id, name, item)?,
+        ("cooldown", Some(item)) => {
+            let value = item["text"]
+                .as_str()
+                .and_then(crate::commands::duration_seconds)
+                .filter(|s| *s <= 86400)
+                .ok_or("Укажите время от 30 секунд до суток или 0.")?;
+            result["responseOptions"][id][name]["cooldown"] = json!(value);
+        }
         ("private" | "staff" | "random", None) => {
             result["responseOptions"][id][name][op] = json!(option(cfg, id, name)[op] != true);
         }

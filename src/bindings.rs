@@ -1,5 +1,8 @@
-//! Group-local commands, exact phrase replies, aliases and media shortcuts.
+//! Group-local commands, phrase replies, aliases and media shortcuts.
 //! Expansions always return to the ordinary command parser and permission check.
+#[path = "response_chain.rs"]
+mod response_chain;
+pub use response_chain::{chain, trigger};
 #[path = "response_options.rs"]
 pub mod responses;
 use crate::commands;
@@ -97,7 +100,7 @@ fn category_list(chat: i64, config: &Value, id: &str, title: &str, index: usize)
 }
 
 fn custom_menu(chat: i64, active: &str) -> Value {
-    let body = "📱 <b>Персональные команды</b>\nБот отправляет заданный текст по команде.\n\n📞 <b>Персональные ответы</b>\nБот отвечает на сообщение, если оно целиком совпадает с заданной фразой.\n\n👣 <b>Псевдонимы команд</b>\nДобавьте другое имя существующей команды. Права и аргументы сохраняются.";
+    let body = "📱 <b>Персональные команды</b>\nБот отправляет заданный текст по команде.\n\n📞 <b>Персональные ответы</b>\nВыберите точную фразу, отдельное слово или часть текста. К ответу можно добавить другую персональную команду.\n\n👣 <b>Псевдонимы команд</b>\nДобавьте другое имя существующей команды. Права и аргументы сохраняются.";
     let mut rows = vec![];
     for (id, icon, title) in CATEGORIES {
         let selected = active == id;
@@ -320,6 +323,9 @@ fn update(
         previous.retain(|name, _| entries.get(name).is_some_and(|v| *v == config[id][name]));
     }
     next[id] = Value::Object(entries);
+    if id == "custom" && matches!(action, "clear" | "remove") {
+        response_chain::prune_links(&mut next);
+    }
     Ok((next, format!("bind_{id}")))
 }
 
@@ -372,14 +378,7 @@ pub fn expand(config: &Value, command: &str) -> String {
 }
 
 pub fn reply<'a>(config: &'a Value, content: &str) -> Option<&'a str> {
-    if content.trim_start().starts_with(['/', '!', '.']) || !config["replies"].is_object() {
-        return None;
-    }
-    let key = phrase(content);
-    if key.is_empty() {
-        return None;
-    }
-    config["replies"][&key]
+    config["replies"][trigger(config, content)?]
         .as_str()
         .filter(|s| !s.trim().is_empty())
 }

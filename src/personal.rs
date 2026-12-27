@@ -112,9 +112,21 @@ async fn publish(
 
 impl Context<'_> {
     pub(crate) async fn respond(&self, id: &str, name: &str) -> Result<()> {
-        let opt = &self.config["responseOptions"][id][name];
-        if opt["staff"] == true && !admin(self.role) && self.role != "moderator" {
-            // Exact phrase matches may arrive without any prior admin lookup.
+        let plan = bindings::chain(self.config, id, name).map_err(anyhow::Error::msg)?;
+        let restricted = plan
+            .iter()
+            .any(|(kind, key)| self.config["responseOptions"][*kind][*key]["staff"] == true);
+        let admin_only = plan.iter().any(|(kind, key)| {
+            *kind == "custom"
+                && self.config["adminOnly"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|n| n == *key))
+        });
+        if (admin_only || restricted)
+            && !admin(self.role)
+            && (admin_only || self.role != "moderator")
+        {
+            // Plain messages may arrive before the first live administrator lookup.
             let live = self
                 .api
                 .call(
@@ -135,25 +147,46 @@ impl Context<'_> {
                 return Ok(());
             }
         }
-        let private = opt["private"] == true;
-        let dest = if private { self.actor() } else { self.group() };
-        let mut list = responses::variants(self.config, id, name);
-        if opt["random"] == true && list.len() > 1 {
-            let i = rand::random_range(0..list.len());
-            list = vec![list.swap_remove(i)];
-        }
-        let topic = self.message["message_thread_id"]
-            .as_i64()
-            .filter(|_| !private && self.message["is_topic_message"] == true);
-        for item in &list {
-            if let Err(e) = publish(self.api, dest, item, self.user, self.chat, topic).await {
-                if private && e.to_string().contains("403)") {
-                    let url = format!("https://t.me/{}?start=private", text(&self.bot["username"]));
-                    self.send("Откройте личный чат со мной и повторите команду.",json!({"reply_markup":{"inline_keyboard":[[{"text":"Открыть бота","url":url}]]}})).await?;
+        let mut timers = vec![];
+        for &(kind, key) in &plan {
+            let seconds = num(&self.config["responseOptions"][kind][key]["cooldown"]);
+            if seconds > 0
+                && let Some(rev) = responses::path(self.config, kind, key)
+            {
+                let timer = format!("response-delay:{}:{}:{rev}", self.group(), self.actor());
+                if !self.store.get(&timer, self.now)?.is_null() {
                     return Ok(());
                 }
-                return Err(e);
+                timers.push((timer, self.now + seconds));
             }
+        }
+        let mut private = false;
+        for (kind, key) in plan {
+            let opt = &self.config["responseOptions"][kind][key];
+            private |= opt["private"] == true;
+            let dest = if private { self.actor() } else { self.group() };
+            let mut list = responses::variants(self.config, kind, key);
+            if opt["random"] == true && list.len() > 1 {
+                let i = rand::random_range(0..list.len());
+                list = vec![list.swap_remove(i)];
+            }
+            let topic = self.message["message_thread_id"]
+                .as_i64()
+                .filter(|_| !private && self.message["is_topic_message"] == true);
+            for item in &list {
+                if let Err(e) = publish(self.api, dest, item, self.user, self.chat, topic).await {
+                    if private && e.to_string().contains("403)") {
+                        let url =
+                            format!("https://t.me/{}?start=private", text(&self.bot["username"]));
+                        self.send("Откройте личный чат со мной и повторите команду.",json!({"reply_markup":{"inline_keyboard":[[{"text":"Открыть бота","url":url}]]}})).await?;
+                        return Ok(());
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        for (key, until) in timers {
+            self.store.put(&key, &json!(true), until)?;
         }
         Ok(())
     }
