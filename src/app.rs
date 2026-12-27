@@ -86,6 +86,16 @@ impl App {
         let mut config = settings::defaults();
         if let (Some(base), Some(other)) = (config.as_object_mut(), saved.as_object()) {
             base.extend(other.clone());
+            // A new installation offers 23:00–09:00 with announcements.
+            // Old groups must keep their effective end time and stay quiet.
+            if saved["night"].as_str().is_some_and(|v| v != "off") {
+                if !other.contains_key("nightEnd") {
+                    base.insert("nightEnd".into(), json!("07:00"));
+                }
+                if !other.contains_key("nightNotices") {
+                    base.insert("nightNotices".into(), json!(false));
+                }
+            }
             // Retain the broader scope of an already enabled quote filter.
             if saved["quote"]
                 .as_str()

@@ -158,11 +158,12 @@ fn state(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
         "react",
         "repeat",
         "population",
+        "night",
         "post-delay",
         "channel-role",
         "sender-seen",
     ] {
-        let suffix = if matches!(family, "population" | "post-delay") {
+        let suffix = if matches!(family, "population" | "night" | "post-delay") {
             ""
         } else {
             ":*"
@@ -183,7 +184,7 @@ fn state(tx: &Transaction<'_>, old: i64, new: i64) -> Result<()> {
             if family == "repeat" {
                 item["chat"] = json!(new);
                 item["last"] = Value::Null;
-            } else if matches!(family, "sanction" | "react" | "population") {
+            } else if matches!(family, "sanction" | "react" | "population" | "night") {
                 item["group"] = json!(new);
             } else if family == "free" {
                 let member = key.rsplit(':').next().unwrap_or_default().parse::<i64>()?;
@@ -317,6 +318,7 @@ mod tests {
             &json!({"chat":old,"last":[7],"count":3,"next":200}),
             200,
         )?;
+        db.put("night:-56", &json!({"group":old,"start":true}), 300)?;
         db.put("population:-56", &json!({"group":old,"until":3000}), 250)?;
         db.put(
             "captcha:-56:35",
@@ -381,6 +383,7 @@ mod tests {
         assert!(!db.on_shared_list(old, 70, 25)?);
         assert_eq!(db.get(&format!("sanction:{new}:33"), 25)?["group"], new);
         assert_eq!(db.get(&format!("population:{new}"), 25)?["group"], new);
+        assert_eq!(db.get(&format!("night:{new}"), 25)?["group"], new);
         let repeat = db.get(&format!("repeat:{new}:1"), 25)?;
         assert_eq!(repeat["chat"], new);
         assert!(repeat["last"].is_null());

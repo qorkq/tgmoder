@@ -198,6 +198,9 @@ fn transfer_plan(current: &Value, backup: &Value, same: bool) -> Result<Value> {
     if !same && include(backup, "settings") {
         // Transferring a draft or an old announcement must never silently
         // start posting in a new chat. Its owner can review and re-enable it.
+        if obj.contains_key("nightNotices") {
+            obj.insert("nightNotices".into(), json!(false));
+        }
         obj.retain(|key, _| !key.starts_with("repeatTopic"));
         for n in repeat::SLOTS {
             let enabled = format!("repeatEnabled{n}");
@@ -428,7 +431,7 @@ impl App {
         let note = if !include(&backup, "settings") {
             "Публикации по расписанию останутся без изменений.\n"
         } else if source != group {
-            "Публикации по расписанию перенесу выключенными. Проверьте тексты перед запуском.\n"
+            "Публикации по расписанию и уведомления о ночном режиме перенесу выключенными. Перед запуском проверьте время и тексты.\n"
         } else {
             ""
         };
@@ -635,7 +638,7 @@ mod section_tests {
             "formatting":{"welcome":{"tag":"A"},"rules":{"tag":"A"},"goodbye":{"tag":"A"}},
             "buttons":{"welcome":[["A"]],"rules":[["A"]],"goodbye":[["A"]]},
             "attachments":{"welcome":{"file_id":"A"},"rules":{"file_id":"A"},"goodbye":{"file_id":"A"}},
-            "repeatEnabled1":true,"repeatText":"Other","repeatTopic1":488,"logChat":-500,"namedRoles":{"foreign":{}}});
+            "repeatEnabled1":true,"repeatText":"Other","nightNotices":true,"nightDays":31,"repeatTopic1":488,"logChat":-500,"namedRoles":{"foreign":{}}});
         let local = json!({"rules":"B","welcome":"B","welcomeOn":false,"goodbye":"B","goodbyeOn":false,
             "custom":{"greet":"B"},"aliases":{"test":"info"},"replies":{"word":"B"},"responseOptions":{"custom":{"greet":{"staff":false}}},
             "magic":{"id":"B"},"blockedMedia":{"entry":{"token":"B"}},"magicOn":false,"approval":"decline",
@@ -643,9 +646,12 @@ mod section_tests {
             "formatting":{"welcome":{"tag":"B"},"rules":{"tag":"B"},"goodbye":{"tag":"B"}},
             "buttons":{"welcome":[["B"]],"rules":[["B"]],"goodbye":[["B"]]},
             "attachments":{"welcome":{"file_id":"B"},"rules":{"file_id":"B"},"goodbye":{"file_id":"B"}},
-            "repeatEnabled1":true,"repeatText":"Local","repeatTopic1":888,"logChat":-900,"namedRoles":{"local":{}}});
+            "repeatEnabled1":true,"repeatText":"Local","nightNotices":true,"nightDays":96,"repeatTopic1":888,"logChat":-900,"namedRoles":{"local":{}}});
         let fields = [
-            ("settings", &["goodbye", "goodbyeOn", "repeatText"][..]),
+            (
+                "settings",
+                &["goodbye", "goodbyeOn", "repeatText", "nightDays"][..],
+            ),
             (
                 "commands",
                 &["custom", "aliases", "replies", "responseOptions"][..],
@@ -687,6 +693,8 @@ mod section_tests {
                 }
             }
             assert_eq!(result["repeatEnabled1"], !include(&backup, "settings"));
+            assert_eq!(result["nightNotices"], !include(&backup, "settings"));
+            assert_eq!(transfer_plan(&local, &backup, true)?["nightNotices"], true);
             if !include(&backup, "settings") {
                 assert_eq!(result["repeatTopic1"], 888)
             }

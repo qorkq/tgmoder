@@ -34,6 +34,7 @@ mod multisend;
 mod mute;
 mod named_roles;
 mod newcomers;
+mod night_notices;
 mod panel;
 mod permissions;
 mod personal;
@@ -165,6 +166,7 @@ impl App {
         self.sweep_deletions(now).await?;
         self.sweep_users(now).await?;
         self.expire_trials(now).await?;
+        self.sweep_night(now).await?;
         self.sweep_repeats(now).await?;
         self.sample_groups(now).await?;
         Ok(())

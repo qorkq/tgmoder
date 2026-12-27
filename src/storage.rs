@@ -612,7 +612,7 @@ impl Store {
         )?;
         tx.execute(
             "DELETE FROM state WHERE expires>0 AND expires<=?1
-            AND substr(key,1,11)!='population:' AND substr(key,1,7)!='repeat:' AND substr(key,1,9)!='sanction:' AND substr(key,1,10)!='multi-run:' AND substr(key,1,14)!='multisend-job:'
+            AND substr(key,1,6)!='night:' AND substr(key,1,11)!='population:' AND substr(key,1,7)!='repeat:' AND substr(key,1,9)!='sanction:' AND substr(key,1,10)!='multi-run:' AND substr(key,1,14)!='multisend-job:'
             AND (substr(key,1,6)!='react:' OR expires<=?1-86400) AND ((substr(key,1,8)!='captcha:' AND substr(key,1,10)!='users-job:') OR expires<=?1-86400)",
             [now],
         )?;

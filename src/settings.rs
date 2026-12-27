@@ -6,6 +6,8 @@ mod content_panels;
 mod extra_panels;
 #[path = "forwarding.rs"]
 pub(crate) mod forwarding;
+#[path = "night_panel.rs"]
+mod night_panel;
 #[path = "penalties.rs"]
 pub(crate) mod penalties;
 #[path = "report_panels.rs"]
@@ -776,7 +778,21 @@ const FIELDS: &[Field] = &[
         Choice(NIGHT, "off"),
     ),
     field("night", "nightStart", "Начало", "Start", Time("23:00")),
-    field("night", "nightEnd", "Окончание", "End", Time("07:00")),
+    field("night", "nightEnd", "Окончание", "End", Time("09:00")),
+    field(
+        "night",
+        "nightNotices",
+        "Сообщать о начале и конце",
+        "Announce start and end",
+        Toggle(true),
+    ),
+    field(
+        "night",
+        "nightDays",
+        "Дни недели",
+        "Weekdays",
+        number(127, 1, 127),
+    ),
     field(
         "night",
         "timezone",
@@ -1336,6 +1352,11 @@ fn removes_flood(config: &Value) -> bool {
 }
 
 pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, String), String> {
+    if value.is_none()
+        && let Some(changed) = night_panel::change(config, key)
+    {
+        return changed;
+    }
     if key.starts_with("period:") {
         return penalties::change(config, key, value);
     }
@@ -1441,6 +1462,10 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
             .into(),
             json!(false),
         );
+    }
+    if matches!(id, "nightStart" | "nightEnd") && result.get("nightStart") == result.get("nightEnd")
+    {
+        return Err(Lang(config["lang"]=="en").pick("Начало и конец должны отличаться. Чтобы снять ограничения, выключите ночной режим.", "Start and end must differ. Turn off night mode to remove restrictions.").into());
     }
     if id == "reportTo" {
         result.insert("reports".into(), json!(next != "off"));
@@ -1850,6 +1875,7 @@ impl Menu<'_> {
         }
         for show in [
             report_panels::render,
+            night_panel::render,
             content_panels::render,
             extra_panels::render,
             crate::bindings::render,

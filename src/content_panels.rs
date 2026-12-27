@@ -106,7 +106,7 @@ fn styled(mut b: Value, style: &str) -> Value {
     b
 }
 
-fn mark(b: Value, on: bool) -> Value {
+pub(super) fn mark(b: Value, on: bool) -> Value {
     if on { styled(b, "success") } else { b }
 }
 
@@ -446,50 +446,6 @@ fn list_panel(chat: i64, config: &Value, second: bool, index: usize) -> Value {
     screen(&body, rows)
 }
 
-fn night_panel(chat: i64, config: &Value) -> Value {
-    let mode = config["night"].as_str().unwrap_or("off");
-    let label = match mode {
-        "delete" => "🤫 Полная тишина".to_owned(),
-        "media" => "📸 Удалять медиа".to_owned(),
-        _ => status(Lang(false), mode, false, true),
-    };
-    let start = escape(config["nightStart"].as_str().unwrap_or("23:00"));
-    let end = escape(config["nightEnd"].as_str().unwrap_or("07:00"));
-    let tz = config["timezone"].as_i64().unwrap_or(3);
-    let body = format!(
-        "🌒 <b>Ночной режим</b>\n\n📸 <b>Удалять медиа</b> — ночью участники могут отправлять текстовые сообщения.\n🤫 <b>Полная тишина</b> — ночью все сообщения участников удаляются.\n\n<b>Режим:</b> {label}\n<b>Время:</b> {start} – {end} (UTC{tz:+})\n\nЧтобы выключить ночной режим, нажмите на выбранную кнопку ещё раз."
-    );
-    let toggle = |title: &str, kind: &str| {
-        let target = if mode == kind { "off" } else { kind };
-        mark(
-            button(title, format!("t:{chat}:night.{target}")),
-            mode == kind,
-        )
-    };
-    let mut rows = vec![
-        vec![
-            toggle("📸 Удалять медиа", "media"),
-            toggle("🤫 Полная тишина", "delete"),
-        ],
-        vec![
-            button(
-                &format!("🌒 Начало · {start}"),
-                format!("e:{chat}:nightStart"),
-            ),
-            button(&format!("☀️ Конец · {end}"), format!("e:{chat}:nightEnd")),
-        ],
-        vec![button(
-            &format!("🕒 Часовой пояс · UTC{tz:+}"),
-            format!("e:{chat}:timezone"),
-        )],
-    ];
-    if !matches!(mode, "off" | "media" | "delete") {
-        rows.push(vec![button("✖️ Отключить", format!("t:{chat}:night.off"))]);
-    }
-    rows.push(vec![button("🔙 Назад", format!("s:{chat}:main"))]);
-    screen(&body, rows)
-}
-
 fn hidden_panel(chat: i64, config: &Value) -> Value {
     let (action, delete) = filter_action(config, "channel");
     let enabled = action != "off";
@@ -554,7 +510,6 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
     }
     match page {
         "length" | "words" | "words2" => return Some(filter_panel(chat, config, page)),
-        "night" => return Some(night_panel(chat, config)),
         "hidden" => return Some(hidden_panel(chat, config)),
         _ => {}
     }
@@ -745,7 +700,7 @@ mod tests {
             .is_null()
         );
         assert!(evaluate(&json!({"message":{"photo":[{}]},"config":cfg,"now":3600*7})).is_null());
-        let page = render(-6, &cfg, "night").unwrap();
+        let page = super::super::night_panel::render(-6, &cfg, "night").unwrap();
         let rows = &page["reply_markup"]["inline_keyboard"];
         assert_eq!(rows[0][0]["callback_data"], "t:-6:night.off");
         assert_eq!(rows[0][0]["style"], "success");

@@ -411,6 +411,10 @@ impl App {
     pub(crate) fn stop_repeats(&self, chat: i64, now: i64) -> Result<()> {
         let mut cfg = self.store.config(chat)?;
         let mut changed = false;
+        if cfg["nightNotices"] == true {
+            cfg["nightNotices"] = json!(false);
+            changed = true;
+        }
         for n in SLOTS {
             if active(&cfg, n) {
                 cfg[format!("repeatEnabled{n}")] = json!(false);
@@ -427,6 +431,7 @@ impl App {
         if chat >= 0 {
             return Ok(());
         }
+        self.schedule_night(chat, cfg, now)?;
         for n in SLOTS {
             let key = job_key(chat, n);
             // The expiry is the publication deadline. Read even an overdue job

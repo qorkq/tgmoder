@@ -7157,3 +7157,113 @@ mod notice_tests;
 mod protection_tests;
 #[path = "warning_list_tests.rs"]
 mod warning_list_tests;
+
+#[tokio::test]
+async fn night_menu_saves_both_hours_and_notifies_the_default_topic_once() -> Result<()> {
+    let f = Fixture::new()?;
+    let group = -1001;
+    let key = "night:-1001";
+    f.app
+        .store
+        .save(group, &json!({"timezone":0, "defaultTopic":22}), 10)?;
+    f.click(10, 10, "t:-1001:night.media").await?;
+    assert_eq!(f.app.config(group)?["nightEnd"], "09:00");
+    let initial = f.app.store.get(key, 0)?;
+    // The test starts just after midnight. The previous night ends at 09:00.
+    assert_eq!(initial["at"], 9 * 3600);
+    f.click(10, 10, "s:-1001:night_end_1").await?;
+    assert_eq!(initial, f.app.store.get(key, 0)?);
+    f.click(10, 10, "t:-1001:nightPair.1_2").await?;
+    f.click(10, 10, "t:-1001:nightSet.31").await?;
+    let plan = f.app.store.get(key, 0)?;
+    assert_eq!(plan["at"], 3600);
+    let cfg = f.app.config(group)?;
+    assert_eq!(cfg["nightDays"], 31);
+    assert_eq!(cfg["nightStart"], "01:00");
+    assert_eq!(cfg["nightEnd"], "02:00");
+    f.app.store.cleanup(3604)?;
+    f.app.schedule_repeats(group, &cfg, 3604)?;
+    assert_eq!(f.app.store.get(key, 0)?, plan);
+    for t in [3604, 3605, 7199, 7200, 7201] {
+        f.app.sweep_night(t).await?;
+    }
+    let posts = f.events_in("sendMessage", group);
+    assert_eq!(posts.len(), 2);
+    assert!(text(&posts[0]["text"]).contains("До 02:00"));
+    assert!(text(&posts[0]["text"]).contains("текстом"));
+    assert!(text(&posts[1]["text"]).contains("закончился"));
+    for p in posts {
+        assert_eq!(p["message_thread_id"], 22);
+        assert_eq!(p["disable_notification"], true);
+    }
+    assert_eq!(f.app.store.get(key, 0)?["at"], 86400 + 3600);
+    f.app.stop_repeats(group, 7210)?;
+    assert!(f.app.store.get(key, 0)?.is_null());
+    assert_eq!(f.app.config(group)?["nightNotices"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn night_schedule_preserves_old_groups_and_skips_outdated_posts() -> Result<()> {
+    let f = Fixture::new()?;
+    let g = -1001;
+    let key = "night:-1001";
+    f.app
+        .store
+        .save(g, &json!({"night":"delete","timezone":0}), 1)?;
+    let mut cfg = f.app.config(g)?;
+    assert_eq!(cfg["nightNotices"], false);
+    assert_eq!(cfg["nightEnd"], "07:00");
+    f.app.schedule_repeats(g, &cfg, 10)?;
+    assert!(f.app.store.get(key, 0)?.is_null());
+    cfg["nightNotices"] = json!(true);
+    f.app.store.save(g, &cfg, 10)?;
+    f.app.schedule_repeats(g, &cfg, 10)?;
+    f.app.sweep_night(7 * 3600 + 301).await?;
+    assert!(f.events_in("sendMessage", g).is_empty());
+    assert_eq!(f.app.store.get(key, 0)?["at"], 23 * 3600);
+    cfg["nightStart"] = json!("23:45");
+    f.app.store.save(g, &cfg, 65000)?;
+    f.app.sweep_night(23 * 3600).await?;
+    assert!(f.events_in("sendMessage", g).is_empty());
+    assert_eq!(f.app.store.get(key, 0)?["at"], 23 * 3600 + 45 * 60);
+    cfg["night"] = json!("off");
+    f.app.store.save(g, &cfg, 83000)?;
+    f.app.sweep_night(23 * 3600 + 45 * 60).await?;
+    assert!(f.events_in("sendMessage", g).is_empty());
+    assert!(f.app.store.get(key, 0)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn night_notices_retry_rate_limits_but_never_repeat_an_uncertain_send() -> Result<()> {
+    for code in [429, 500] {
+        let mut f = Fixture::new()?;
+        let base = f.app.api.mock.take().unwrap();
+        let first = Cell::new(true);
+        f.app.api.mock = Some(Box::new(move |method, b| {
+            let value = base(method, b)?;
+            if method == "sendMessage" && first.replace(false) {
+                return Api::decode(
+                    method,
+                    json!({"ok":false,"error_code":code,"parameters":{"retry_after":40}}),
+                );
+            }
+            Ok(value)
+        }));
+        let cfg = json!({"night":"delete","nightNotices":true,"timezone":0,"nightStart":"01:00","nightEnd":"02:00"});
+        f.app.store.save(-1001, &cfg, 1)?;
+        f.app.schedule_repeats(-1001, &cfg, 10)?;
+        f.app.sweep_night(3600).await?;
+        f.app.schedule_repeats(-1001, &cfg, 3610)?;
+        f.app.sweep_night(3639).await?;
+        assert_eq!(f.requests("sendMessage").len(), 1);
+        f.app.sweep_night(3640).await?;
+        assert_eq!(
+            f.requests("sendMessage").len(),
+            if code == 429 { 2 } else { 1 }
+        );
+        assert_eq!(f.app.store.get("night:-1001", 0)?["at"], 7200);
+    }
+    Ok(())
+}

@@ -40,27 +40,6 @@ fn script(c: char) -> &'static str {
     }
 }
 
-fn minute(value: &Value, fallback: i64) -> i64 {
-    let parse = || {
-        let (h, m) = value.as_str()?.split_once(':')?;
-        let (h, m) = (h.parse::<u8>().ok()?, m.parse::<u8>().ok()?);
-        (h < 24 && m < 60).then_some(i64::from(h) * 60 + i64::from(m))
-    };
-    parse().unwrap_or(fallback)
-}
-
-fn night(now: i64, config: &Value) -> bool {
-    let offset = config["timezone"].as_i64().unwrap_or(3).clamp(-12, 14);
-    let at = (now.div_euclid(60) + offset * 60).rem_euclid(1440);
-    let start = minute(&config["nightStart"], 23 * 60);
-    let end = minute(&config["nightEnd"], 7 * 60);
-    if start <= end {
-        start <= at && at < end
-    } else {
-        start <= at || at < end
-    }
-}
-
 fn same_or_subdomain(host: &str, domain: &str) -> bool {
     !domain.is_empty()
         && (host == domain || host.strip_suffix(domain).is_some_and(|p| p.ends_with('.')))
@@ -499,7 +478,7 @@ fn message_checks(
         hit("flood", "Слишком много сообщений подряд");
     }
     if active("night")
-        && night(input["now"].as_i64().unwrap_or(0), config)
+        && crate::night::Window::new(config).active(input["now"].as_i64().unwrap_or(0))
         && (config["night"] != "media" || night_media(msg))
     {
         hit("night", "Действует ночной режим");
