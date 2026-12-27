@@ -413,7 +413,7 @@ const FIELDS: &[Field] = &[
     field(
         "anonymous",
         "anonPromote",
-        "Назначение администраторов",
+        "Назначение ролей бота",
         "Grant roles",
         Toggle(false),
     ),
@@ -1529,6 +1529,10 @@ fn description(page: &str, l: Lang) -> &'static str {
         "users" => (
             "Назначайте роли командой <code>/role ID moderator</code>. Снять роль — <code>/role ID user</code>. Список ролей — <code>/list roles</code>. Список неактивных — <code>/inactives 30</code>.",
             "Assign roles with <code>/role ID moderator</code>. Use <code>/role ID user</code> to remove a role, <code>/list roles</code> to list roles and <code>/inactives 30</code> to find inactive members.",
+        ),
+        "anonymous" => (
+            "Если подпись анонимного администратора уникальна, бот проверяет его права в Telegram. Для остальных действуют настройки ниже.",
+            "With a unique custom title, an anonymous admin uses their current Telegram permissions. These defaults apply to missing or duplicate titles.",
         ),
         "hidden" => (
             "Скрывать персональные данные участников в /staff и /info от пользователей без прав администратора.",

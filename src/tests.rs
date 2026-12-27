@@ -370,7 +370,9 @@ async fn rules_editor_sends_a_private_photo_caption_and_link() -> Result<()> {
 
 #[tokio::test]
 async fn only_permitted_anonymous_commands_run_and_guest_output_never_can() -> Result<()> {
-    let f = Fixture::new()?;
+    let mut f = Fixture::new()?;
+    let owner = f.track_target(10);
+    owner.borrow_mut()["status"] = json!("creator");
     let mut m = json!({"chat":chat_info(-1001),"message_id":1,"sender_chat":chat_info(-1001),
         "from":{"id":1087968824,"is_bot":true},"text":"/mute 42 5м"});
     f.app.update(&json!({"message":m}), 100).await?;
@@ -6882,3 +6884,120 @@ async fn public_or_relinked_join_logs_do_not_receive_private_invite_details() ->
 
 #[path = "sender_tests.rs"]
 mod sender_tests;
+
+fn signed_command(command: &str) -> Value {
+    json!({"chat":chat_info(-1001),"message_id":19,"sender_chat":chat_info(-1001),
+        "from":{"id":1087968824,"is_bot":true},"date":100,"author_signature":"Дежурный","text":command})
+}
+fn anonymous_record() -> Value {
+    json!({"status":"administrator","user":{"id":87654321,"first_name":"Не показывать"},"is_anonymous":true,
+        "custom_title":"Дежурный","can_restrict_members":true,"can_delete_messages":false,
+        "can_promote_members":false,"can_pin_messages":true})
+}
+
+#[tokio::test]
+async fn unique_titles_use_real_rights_without_recording_the_person_behind_the_title() -> Result<()>
+{
+    let mut f = Fixture::new()?;
+    f.log_channel();
+    let live = f.track_target(87654321);
+    *live.borrow_mut() = anonymous_record();
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let v = base(method, body)?;
+        if method == "getChatAdministrators" && body["chat_id"] == -1001 {
+            assert_eq!(body["return_bots"], true);
+            return Ok(json!([anonymous_record()]));
+        }
+        Ok(v)
+    }));
+    f.app.store.save(-1001,&json!({"anonDelete":true,"anonPromote":true,"logChat":-1009,"logLinkedBy":10,"logLink":"first"}),99)?;
+    f.app
+        .update(&json!({"message":signed_command("/warn 42 порядок")}), 100)
+        .await?;
+    let records = f.app.store.warning_list(-1001, 42)?;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["moderator"], -1001);
+    assert!(f.app.store.member(-1001, 87654321)?.is_null());
+    let mut msg = signed_command("/delban");
+    msg["reply_to_message"] = json!({"message_id":16,"from":{"id":42}});
+    f.app.update(&json!({"message":msg}), 102).await?;
+    msg["text"] = json!("/del");
+    f.app.update(&json!({"message":msg}), 103).await?;
+    assert!(f.requests("deleteMessage").is_empty() && f.requests("banChatMember").is_empty());
+    msg["text"] = json!("/pin");
+    f.app.update(&json!({"message":msg}), 104).await?;
+    assert_eq!(f.requests("pinChatMessage").len(), 1);
+    f.app
+        .update(&json!({"message":signed_command("/mod 42")}), 105)
+        .await?;
+    assert_ne!(f.app.store.member(-1001, 42)?["role"], "moderator");
+    live.borrow_mut()["can_restrict_members"] = json!(false);
+    f.app
+        .update(&json!({"message":signed_command("/ban 42")}), 106)
+        .await?;
+    assert!(f.requests("banChatMember").is_empty());
+    live.borrow_mut()["custom_title"] = json!("Другая подпись");
+    f.app.update(&json!({"message":msg}), 107).await?;
+    assert_eq!(f.requests("pinChatMessage").len(), 1);
+    let logged = f.events_in("sendMessage", -1009);
+    assert_eq!(logged.len(), 1);
+    for (_, v) in f
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(k, _)| k.starts_with("send") || k.starts_with("edit"))
+    {
+        let shown = v.to_string();
+        assert!(
+            !shown.contains("87654321")
+                && !shown.contains("Не показывать")
+                && !shown.contains("Дежурный")
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn duplicate_anonymous_titles_use_only_founder_defaults_and_forwards_get_no_rights()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let root = f.track_target(22);
+    root.borrow_mut()["status"] = json!("creator");
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        if method == "getChatAdministrators" {
+            let mut other = anonymous_record();
+            other["user"]["id"] = json!(23);
+            return Ok(json!([anonymous_record(), other]));
+        }
+        base(method, body)
+    }));
+    let update = json!({"message":signed_command("/warn 42")});
+    f.click(10, 10, "t:-1001:anonBan").await?;
+    assert_ne!(f.app.config(-1001)?["anonBan"], true);
+    f.app.update(&update, 100).await?;
+    assert!(f.app.store.warning_list(-1001, 42)?.is_empty());
+    f.click(22, 22, "t:-1001:anonBan").await?;
+    assert_eq!(f.app.config(-1001)?["anonBan"], true);
+    f.app.update(&update, 101).await?;
+    for (field, val) in [
+        ("forward_origin", json!({})),
+        ("forward_date", json!(99)),
+        ("via_bot", json!({"id":33})),
+        ("edit_date", json!(101)),
+        ("sender_business_bot", json!({"id":21})),
+        ("sender_chat", json!({"id":-1001,"type":"channel"})),
+    ] {
+        let mut bad = update.clone();
+        bad["message"][field] = val;
+        f.app.update(&bad, 103).await?;
+    }
+    assert_eq!(f.app.store.warning_list(-1001, 42)?.len(), 1);
+    assert!(
+        !f.requests("getChatMember")
+            .iter()
+            .any(|b| b["user_id"] == 87654321 || b["user_id"] == 23)
+    );
+    Ok(())
+}

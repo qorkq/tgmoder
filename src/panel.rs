@@ -321,7 +321,7 @@ impl App {
         }
         let chat = self.panel_chat(group, uid).await?;
         let field = text(&state["key"]);
-        if field == "requireChangeInfo" || crate::named_roles::handles(field) {
+        if crate::authority::founder_setting(field) || crate::named_roles::handles(field) {
             self.require_founder(group, uid).await?;
         }
         let edited = if state["op"] == "poll" {
@@ -564,8 +564,8 @@ impl App {
         let chat = self.panel_chat(group, uid).await?;
         let config = self.config(group)?;
         let state = pending(id, uid);
-        if key.split('.').next() == Some("requireChangeInfo")
-            || (matches!(op, "t" | "e") && crate::named_roles::handles(key))
+        if matches!(op, "t" | "e")
+            && (crate::authority::founder_setting(key) || crate::named_roles::handles(key))
         {
             self.require_founder(group, uid).await?;
         }

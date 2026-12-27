@@ -348,21 +348,7 @@ impl App {
         }
         let config = self.config(id)?;
         let cmd = mapped_command(m, &config, &self.bot);
-        let authorized = match text(&cmd["name"]) {
-            "ban" | "unban" | "kick" | "mute" | "unmute" | "rmute" | "runmute" | "warn"
-            | "unwarn" => config["anonBan"] == true,
-            "delwarn" | "delmute" | "delban" | "delkick" => {
-                config["anonBan"] == true && config["anonDelete"] == true
-            }
-            "del" | "logdel" | "rdel" | "rdelall" => config["anonDelete"] == true,
-            "pin" | "npin" | "spin" | "editpin" | "unpin" | "repin" => config["anonPin"] == true,
-            "delpin" => config["anonPin"] == true && config["anonDelete"] == true,
-            name if name == "role" || commands::role_shortcut(name).is_some() => {
-                config["anonPromote"] == true
-            }
-            _ => false,
-        };
-        if authorized {
+        if self.anonymous_grant(m, &cmd, &config).await? {
             self.context(chat, &m["sender_chat"], m, &config, "admin", now)
                 .route_command(&cmd)
                 .await?;
