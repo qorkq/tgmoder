@@ -689,3 +689,149 @@ async fn only_verified_private_probes_appear_in_group_diagnostics() -> Result<()
     assert!(g.results().is_empty());
     Ok(())
 }
+
+async fn provider_request(g: &Guard, query: &str, now: i64) -> Result<Value> {
+    let cfg = json!({"botGuard":true,"guardRules":true,"rules":"Правила",
+        "guardTime":15,"guardPenalty":"ban","guardCaptcha":true,"guardMode":"math"});
+    let mut state = g.challenge(cfg, query, now).await?;
+    // Do not read production keys or contact a real provider in these tests.
+    state["mode"] = json!("turnstile");
+    g.app.store.put("captcha:-1001:42", &state, now + 15)?;
+    Ok(state)
+}
+
+#[tokio::test]
+async fn a_provider_outage_queues_the_request_without_penalties_or_an_automatic_pass() -> Result<()>
+{
+    use provider::Verdict;
+    use tgmoderator::storage::AdmissionEvent as Event;
+    for (verdict, expected, kind) in [
+        (Verdict::Unavailable, "queue", Event::Interrupted),
+        (Verdict::Rejected, "decline", Event::Expired),
+    ] {
+        let g = Guard::new()?;
+        let state = provider_request(&g, "q", 100).await?;
+        let input = submission(&state, json!({"rules":true,"token":"test-only"}));
+        let result = session::process(&g.app, input, 113, async |_, _, _| verdict).await;
+        assert!(result.is_err());
+        let saved = g.app.store.get("captcha:-1001:42", 0)?;
+        assert!(saved["verifyingUntil"].is_null() && !saved.to_string().contains("test-only"));
+        g.app.sweep(116).await?;
+        assert_eq!(g.results(), vec![expected]);
+        assert_eq!(g.app.store.admission_stats(GROUP, 116, 1)?.count(kind), 1);
+        if verdict == Verdict::Unavailable {
+            assert!(!g.calls.borrow().iter().any(|(m, _)| matches!(
+                m.as_str(),
+                "banChatMember" | "approveChatJoinRequest" | "restrictChatMember"
+            )));
+        }
+        assert!(g.app.store.get("verified:-1001:42", 0)?.is_null());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_on_time_answer_can_finish_after_the_deadline_without_admitting_more_answers()
+-> Result<()> {
+    let g = Guard::new()?;
+    let state = provider_request(&g, "q", 100).await?;
+    let post = || submission(&state, json!({"rules":true,"token":"demo"}));
+    let proof = session::process(&g.app, post(), 114, async |provider, token, session_id| {
+        assert_eq!(provider, provider::Provider::Turnstile);
+        assert_eq!(token, "demo");
+        assert_eq!(session_id, text(&state["web"]["id"]));
+        let clash = session::process(&g.app, post(), 114, async |_, _, _| {
+            panic!("duplicate validation")
+        })
+        .await
+        .unwrap_err();
+        assert!(matches!(
+            clash.downcast_ref::<session::CheckError>(),
+            Some(session::CheckError::Pending)
+        ));
+        assert!(
+            session::process(&g.app, post(), 115, async |_, _, _| panic!(
+                "late validation"
+            ))
+            .await
+            .is_err()
+        );
+        g.app.sweep(119).await.unwrap();
+        assert!(g.results().is_empty());
+        provider::Verdict::Accepted
+    })
+    .await?;
+    assert_eq!(proof["passed"], true);
+    assert!(
+        session::process(&g.app, post(), 114, async |_, _, _| panic!("replay"))
+            .await
+            .is_err()
+    );
+    g.app.sweep(200).await?;
+    assert_eq!(g.results(), vec!["approve"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn provider_responses_cannot_replace_a_newer_ticket_or_skip_acceptance_of_rules() -> Result<()>
+{
+    let g = Guard::new()?;
+    let state = provider_request(&g, "q", 100).await?;
+    for input in [
+        json!({"rules":true,"token":""}),
+        json!({"token":"example"}),
+        json!({"rules":true,"token":"a".repeat(8193)}),
+    ] {
+        assert!(
+            session::process(
+                &g.app,
+                submission(&state, input),
+                101,
+                async |_, _, _| panic!("invalid form")
+            )
+            .await
+            .is_err()
+        );
+    }
+    let old = submission(&state, json!({"rules":true,"token":"test"}));
+    assert!(
+        session::process(&g.app, old, 102, async |_, _, _| {
+            provider_request(&g, "next", 105).await.unwrap();
+            provider::Verdict::Accepted
+        })
+        .await
+        .is_err()
+    );
+    assert_eq!(g.app.store.get("captcha:-1001:42", 106)?["query"], "next");
+    assert!(g.results().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn retry_after_an_outage_can_still_pass_or_explicitly_refuse_the_rules() -> Result<()> {
+    for answer in [true, false] {
+        let g = Guard::new()?;
+        let state = provider_request(&g, "q", 100).await?;
+        let first = submission(&state, json!({"rules":true,"token":"bad-connection"}));
+        assert!(
+            session::process(&g.app, first, 101, async |_, _, _| {
+                provider::Verdict::Unavailable
+            })
+            .await
+            .is_err()
+        );
+        let second = submission(&state, json!({"rules":answer,"token":"second-token"}));
+        let result = session::process(&g.app, second, 103, async |_, _, _| {
+            assert!(answer);
+            provider::Verdict::Accepted
+        })
+        .await?;
+        assert_eq!(result["passed"], answer);
+        g.app.sweep(180).await?;
+        assert_eq!(
+            g.results(),
+            vec![if answer { "approve" } else { "decline" }]
+        );
+    }
+    Ok(())
+}

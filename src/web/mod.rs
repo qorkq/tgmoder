@@ -21,7 +21,7 @@ use axum::{
 use chrono::Utc;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use reqwest::redirect::Policy;
-use ring::{digest, hmac};
+use ring::hmac;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -42,7 +42,6 @@ struct Job {
 struct Web {
     key: Arc<hmac::Key>,
     jobs: mpsc::Sender<Job>,
-    client: reqwest::Client,
     budget: Arc<Semaphore>,
 }
 
@@ -77,6 +76,14 @@ impl Web {
             .map_err(|_| unavailable())?
             .map_err(|_| unavailable())?;
         result.map_err(|error| {
+            if let Some(e) = error.downcast_ref::<session::CheckError>() {
+                let code = match e {
+                    session::CheckError::Rejected => StatusCode::UNPROCESSABLE_ENTITY,
+                    session::CheckError::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+                    session::CheckError::Pending => StatusCode::CONFLICT,
+                };
+                return failure(code, &e.to_string());
+            }
             let temporary = error.downcast_ref::<reqwest::Error>().is_some()
                 || error.downcast_ref::<rusqlite::Error>().is_some()
                 || error.to_string().starts_with("Telegram ")
@@ -112,34 +119,12 @@ async fn submit(
     let _permit = web.budget.try_acquire().map_err(|_| unavailable())?;
     let token = text(&body["session"]).to_owned();
     let identity = web.identity(&body)?;
-    let view = web
-        .dispatch(Operation::Read {
-            token: token.clone(),
-            identity: web.identity(&body)?,
-        })
-        .await?;
-    let answer = body["answer"].take();
-    let mut verified = None;
-    let mut fingerprint = None;
-    let refused = view["rules"].is_string() && answer["rules"] == false;
-    if !refused && let Some(provider) = provider::Provider::parse(text(&view["mode"])) {
-        let response = text(&answer["token"]);
-        if !provider.verify(&web.client, response, &token).await {
-            return Err(failure(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Сервис не подтвердил проверку. Попробуйте ещё раз.",
-            ));
-        }
-        verified = Some(provider);
-        let digest = digest::digest(&digest::SHA256, response.as_bytes());
-        fingerprint = Some(digest.as_ref().iter().map(|b| format!("{b:02x}")).collect());
-    }
     let job = session::Submission {
         identity,
         token,
-        answer,
-        provider: verified,
-        proof_fingerprint: fingerprint,
+        answer: body["answer"].take(),
+        provider: None,
+        proof_fingerprint: None,
     };
     web.dispatch(Operation::Submit(job)).await.map(Json)
 }
@@ -208,19 +193,14 @@ fn router(state: Web) -> Router {
         .with_state(state)
 }
 
-fn state(token: &str) -> Result<(Web, mpsc::Receiver<Job>)> {
+fn state(token: &str) -> (Web, mpsc::Receiver<Job>) {
     let (jobs, receiver) = mpsc::channel(24);
     let web = Web {
         key: Arc::new(auth::key(token)),
         jobs,
-        client: reqwest::Client::builder()
-            .https_only(true)
-            .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(4))
-            .build()?,
         budget: Arc::new(Semaphore::new(8)),
     };
-    Ok((web, receiver))
+    (web, receiver)
 }
 
 async fn serve_on(
@@ -229,7 +209,12 @@ async fn serve_on(
     listener: tokio::net::TcpListener,
     stop: crate::Stop,
 ) -> Result<()> {
-    let (web, mut jobs) = state(token)?;
+    let (web, mut jobs) = state(token);
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(8))
+        .build()?;
     let backend = async {
         let mut submissions = FuturesUnordered::new();
         loop {
@@ -249,8 +234,11 @@ async fn serve_on(
                             let _ = job.answer.send(answer);
                         }
                         Operation::Submit(submission) if submissions.len() < 8 => {
+                            let client = &client;
                             submissions.push(async move {
-                                let result = session::finish(app, submission, Utc::now().timestamp()).await;
+                                let result = session::process(app, submission, Utc::now().timestamp(), async |provider, response, token| {
+                                    provider.verify(client, response, token).await
+                                }).await;
                                 let _ = job.answer.send(result);
                             });
                         }

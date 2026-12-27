@@ -1157,14 +1157,20 @@ impl Context<'_> {
         }
         // The process may have restarted while submitting a correct answer.
         // An unknown delivery outcome must never become an automatic penalty.
-        if challenge["answering"] == true {
+        let interrupted = challenge["answering"] == true
+            || (challenge["answering"].is_null()
+                && (challenge["verificationInterrupted"] == true
+                    || challenge["verifyingUntil"].is_number()));
+        if interrupted {
             self.log_captcha(
                 challenge,
                 "ℹ️ Не удалось подтвердить результат. Наказание не применено.",
             )
             .await;
             if let Some(q) = challenge["query"].as_str() {
-                let _ = self.answer_join_query(q, "queue").await;
+                self.answer_join_query(q, "queue").await?;
+            } else if challenge["request"] == true {
+                self.admission_event(Metric::Queued);
             }
         } else {
             self.challenge_failure(challenge).await?;
@@ -1174,9 +1180,9 @@ impl Context<'_> {
             .remove_state(&self.admission_key("captcha"), challenge)?
         {
             self.admission_event(match challenge["answering"].as_bool() {
-                Some(true) => Metric::Interrupted,
                 Some(false) => Metric::Wrong,
-                None => Metric::Expired,
+                _ if interrupted => Metric::Interrupted,
+                _ => Metric::Expired,
             });
             self.remove_prompt(challenge).await;
         }

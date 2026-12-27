@@ -40,7 +40,9 @@ pub fn register(ctx: &Context<'_>, state: &Value) -> Result<()> {
         ctx.store.put(
             &pointer(session),
             &json!({"group":ctx.group(),"actor":ctx.actor(),"trial":state["trial"]==true}),
-            num(&state["expires"]),
+            // Retain the pointer while an on-time validation is in flight.
+            // session_for always enforces the original deadline in the state.
+            num(&state["expires"]).saturating_add(15),
         )?;
     }
     Ok(())
@@ -106,6 +108,117 @@ pub(super) struct Submission {
     pub answer: Value,
     pub provider: Option<Provider>,
     pub proof_fingerprint: Option<String>,
+}
+
+#[derive(Debug)]
+pub(super) enum CheckError {
+    Rejected,
+    Unavailable,
+    Pending,
+}
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(match self {
+            Self::Rejected => "Сервис не подтвердил ответ. Пройдите проверку ещё раз.",
+            Self::Unavailable => "Сервис проверки временно недоступен. Попробуйте ещё раз.",
+            Self::Pending => "Ответ уже проверяется. Дождитесь результата.",
+        })
+    }
+}
+impl std::error::Error for CheckError {}
+
+// One in-flight validation per challenge, including across simultaneous HTTP
+// requests. The timer may wait for this call, but the public deadline remains
+// unchanged. Neither the provider response nor the secret is persisted.
+struct Pending {
+    key: String,
+    busy: Value,
+    state: Value,
+}
+impl Pending {
+    fn begin(app: &App, state: Value, now: i64) -> Result<Self> {
+        if num(&state["verifyingUntil"]) > now {
+            return Err(CheckError::Pending.into());
+        }
+        let actor = num(&state["user"]["id"]);
+        let group = num(&state["chat"]["id"]);
+        let key = if state["trial"] == true {
+            crate::trial::key(actor)
+        } else {
+            challenge_key(group, actor)
+        };
+        let deadline = num(&state["expires"]);
+        ensure!(deadline > now, "Проверка уже завершилась.");
+        let mut busy = state.clone();
+        busy["verifyingUntil"] = json!(now + 15);
+        ensure!(
+            app.store
+                .replace_state(&key, &state, &busy, deadline.max(now + 15))?,
+            "Проверка заменена."
+        );
+        Ok(Self { key, busy, state })
+    }
+
+    fn release(mut self, app: &App, verdict: super::provider::Verdict) -> Result<()> {
+        // If Telegram becomes unreachable after a verified answer, a later
+        // expiry must not turn that answer into a ban. A new request always
+        // gets an independent state. An explicit refusal still takes priority.
+        if self.state["trial"] != true && verdict != super::provider::Verdict::Rejected {
+            self.state["verificationInterrupted"] = json!(true);
+        }
+        let until = num(&self.state["expires"]);
+        ensure!(
+            app.store
+                .replace_state(&self.key, &self.busy, &self.state, until)?,
+            "Проверка заменена."
+        );
+        Ok(())
+    }
+}
+
+pub(super) async fn process(
+    app: &App,
+    mut submission: Submission,
+    now: i64,
+    verify: impl AsyncFnOnce(Provider, &str, &str) -> super::provider::Verdict,
+) -> Result<Value> {
+    use super::provider::Verdict;
+    use ring::digest;
+    let state = session_for(app, &submission.token, submission.identity.actor, now)?;
+    ensure!(
+        submission.identity.matches(&state),
+        "Проверка открыта для другой заявки."
+    );
+    if num(&state["verifyingUntil"]) > now {
+        return Err(CheckError::Pending.into());
+    }
+    let refused = state["web"]["rules"].is_string() && submission.answer["rules"] == false;
+    if !refused && let Some(provider) = Provider::parse(text(&state["mode"])) {
+        let response = text(&submission.answer["token"]);
+        if response.trim().is_empty()
+            || response.len() > 8192
+            || (state["web"]["rules"].is_string() && submission.answer["rules"] != true)
+        {
+            return Err(CheckError::Rejected.into());
+        }
+        let pending = Pending::begin(app, state, now)?;
+        let verdict = verify(provider, response, &submission.token).await;
+        pending.release(app, verdict)?;
+        match verdict {
+            Verdict::Rejected => return Err(CheckError::Rejected.into()),
+            Verdict::Unavailable => return Err(CheckError::Unavailable.into()),
+            Verdict::Accepted => {
+                let proof = digest::digest(&digest::SHA256, response.as_bytes());
+                submission.provider = Some(provider);
+                submission.proof_fingerprint =
+                    Some(proof.as_ref().iter().map(|b| format!("{b:02x}")).collect());
+            }
+        }
+        submission.answer["token"] = Value::Null;
+    }
+    // "now" is the server receipt time, never a timestamp supplied by the
+    // browser. finish rechecks the exact session and claims it before any I/O.
+    finish(app, submission, now).await
 }
 
 fn evaluate(state: &Value, submission: &Submission) -> Result<bool> {
