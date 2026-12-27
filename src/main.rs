@@ -5,6 +5,8 @@ mod app;
 mod menu;
 mod panel;
 mod router;
+#[cfg(test)]
+mod tests;
 
 use anyhow::{Context as _, Result, ensure};
 use api::Api;
