@@ -318,7 +318,8 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
         hit("forward", "Пересылка из другого чата");
     }
     if !raw.is_empty() && (active("length") || config["lengthDelete"] == true) {
-        if raw.chars().count() as u64 > config["maxLength"].as_u64().unwrap_or(2000) {
+        let max = config["maxLength"].as_u64().unwrap_or(2000);
+        if max != 0 && raw.chars().count() as u64 > max {
             hit("length", "Превышена длина сообщения");
         } else if (clean.chars().count() as u64) < config["minLength"].as_u64().unwrap_or(0) {
             hit("length", "Сообщение слишком короткое");

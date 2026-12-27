@@ -1279,7 +1279,7 @@ const FIELDS: &[Field] = &[
         "maxLength",
         "Максимум символов",
         "Character limit",
-        number(2000, 1, 4096),
+        number(2000, 0, 4096),
     ),
     field(
         "channels",
@@ -1615,6 +1615,14 @@ pub fn prompt(key: &str, config: &Value) -> Option<String> {
     }
     let f = find(key)?;
     let l = Lang(config["lang"] == "en");
+    if matches!(key, "minLength" | "maxLength") {
+        let value = config.get(key).cloned().unwrap_or_else(|| f.kind.initial());
+        let shown = content_panels::length_label(value.as_u64().unwrap_or(0), l);
+        return Some(format!("{} · {shown}\n\n{}", l.pick(f.ru, f.en), l.pick(
+            "Пришлите число от 1 до 4096. Чтобы снять эту границу, отправьте 0. Для отмены — /cancel.",
+            "Send a number from 1 to 4096, or 0 to remove this limit. Cancel with /cancel."
+        )));
+    }
     if key == "editDelay" {
         return Some(l.pick("Сколько времени дать на правку? Введите от 1 секунды до 48 часов, например 45с или 10м. Отмена — /cancel.", "How long can members edit a post? Send 1 second to 48 hours, e.g. 45s or 10m. Cancel with /cancel.").into());
     }
@@ -1726,6 +1734,14 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     let f = find(id).ok_or(BAD)?;
     let current = config.get(id).cloned().unwrap_or_else(|| f.kind.initial());
     let next = match (value, item, f.kind) {
+        (None, Some(n), Number { .. }) if matches!(id, "minLength" | "maxLength") => {
+            let v = n
+                .parse::<u64>()
+                .ok()
+                .filter(|v| *v == 0 || content_panels::length_presets(id).contains(v))
+                .ok_or(BAD)?;
+            json!(v)
+        }
         (None, Some(n), Number { .. }) if matches!(id, "floodLimit" | "floodWindow") => {
             let value = n
                 .parse::<i64>()
@@ -1873,10 +1889,20 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     if id == "reportTo" {
         result.insert("reports".into(), json!(next != "off"));
     }
-    if matches!(id, "minLength" | "maxLength")
-        && result["minLength"].as_i64().unwrap_or(0) > result["maxLength"].as_i64().unwrap_or(2000)
-    {
-        return Err("Минимальная длина не может превышать максимальную.".into());
+    if matches!(id, "minLength" | "maxLength") {
+        let min = result.get("minLength").and_then(Value::as_u64).unwrap_or(0);
+        let max = result
+            .get("maxLength")
+            .and_then(Value::as_u64)
+            .unwrap_or(2000);
+        if max != 0 && min > max {
+            return Err(Lang(config["lang"] == "en")
+                .pick(
+                    "Минимальная длина не может превышать максимальную.",
+                    "The minimum length cannot exceed the maximum.",
+                )
+                .into());
+        }
     }
     // Deletion and the sanction are independent controls on the flood screen.
     if id == "flood" || id == "floodDelete" {
@@ -2822,7 +2848,7 @@ mod tests {
             ("rules", ""),
             ("logChat", "123"),
             ("nightStart", "25:90"),
-            ("maxLength", "0"),
+            ("maxLength", "-1"),
             ("topicIds", "3 NO"),
             ("requiredChannel", "666"),
             ("blacklist", "-100"),

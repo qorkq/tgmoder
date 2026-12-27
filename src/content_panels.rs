@@ -331,6 +331,107 @@ fn word_list(config: &Value, second: bool) -> (&'static str, &'static str, &[Val
     )
 }
 
+pub(super) fn length_presets(field: &str) -> &'static [u64] {
+    if field == "minLength" {
+        &[5, 10, 20, 25, 50, 100, 200, 400, 800, 1000, 1500, 2000]
+    } else {
+        &[
+            50, 100, 150, 200, 400, 800, 1000, 1500, 2000, 2500, 3000, 4000,
+        ]
+    }
+}
+
+pub(super) fn length_label(n: u64, lang: Lang) -> String {
+    if n == 0 {
+        return lang.pick("Без лимита", "No limit").into();
+    }
+    let unit = match (n % 100, n % 10) {
+        (11..=14, _) => "символов",
+        (_, 1) => "символ",
+        (_, 2..=4) => "символа",
+        _ => "символов",
+    };
+    format!(
+        "{n} {}",
+        lang.pick(unit, if n == 1 { "character" } else { "characters" })
+    )
+}
+
+fn length_panel(chat: i64, config: &Value, page: &str) -> Value {
+    let lang = Lang(config["lang"] == "en");
+    let (action, delete) = filter_action(config, "length");
+    let mut rows = sanction_rows(lang, chat, action, delete, |k| {
+        if k == "delete" {
+            "lengthDelete".into()
+        } else {
+            format!("length.{k}")
+        }
+    });
+    let mut body = lang.pick(
+        "📏 <b>Длина сообщения</b>\n\nПроверяю текст и подписи к медиа. Для сообщений без текста ограничение не действует.",
+        "📏 <b>Message length</b>\n\nThe limits apply to text and captions. Media without a caption is exempt.",
+    ).to_owned();
+    let _ = write!(
+        body,
+        "\n\n<b>{}</b>  {}",
+        lang.pick("Действие", "Action"),
+        status(lang, action, delete, true)
+    );
+    for (field, screen, title, initial) in [
+        (
+            "minLength",
+            "length_min",
+            lang.pick("Минимальная длина", "Minimum length"),
+            0,
+        ),
+        (
+            "maxLength",
+            "length_max",
+            lang.pick("Максимальная длина", "Maximum length"),
+            2000,
+        ),
+    ] {
+        let current = config[field].as_u64().unwrap_or(initial);
+        let _ = write!(body, "\n<b>{title}</b>  {}", length_label(current, lang));
+        let active = screen == page;
+        let dest = if active { "length" } else { screen };
+        let suffix = if active { " ⌃" } else { "" };
+        rows.push(vec![button(
+            &format!("📏 {title}{suffix}"),
+            format!("s:{chat}:{dest}"),
+        )]);
+        if !active {
+            continue;
+        }
+        let pick = |n: u64| {
+            let label = if n == 0 {
+                length_label(0, lang)
+            } else {
+                n.to_string()
+            };
+            mark(
+                button(&label, format!("t:{chat}:{field}.{n}")),
+                n == current,
+            )
+        };
+        rows.push(vec![pick(0)]);
+        rows.extend(
+            length_presets(field)
+                .chunks(3)
+                .map(|row| row.iter().copied().map(pick).collect()),
+        );
+        rows.push(vec![button(
+            lang.pick("✏️ Ввести число", "✏️ Enter a number"),
+            format!("e:{chat}:{field}"),
+        )]);
+    }
+    rows.push(vec![button(
+        lang.pick("🔙 Назад", "🔙 Back"),
+        format!("s:{chat}:more"),
+    )]);
+    screen(&body, rows)
+}
+
 fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
     let (action, delete) = filter_action(config, page);
     let mut rows = sanction_rows(Lang(false), chat, action, delete, |key| {
@@ -343,29 +444,7 @@ fn filter_panel(chat: i64, config: &Value, page: &str) -> Value {
     let penalty = status(Lang(false), action, false, true);
     let removal = if delete { "Да" } else { "Нет" };
     let state = format!("<b>Наказание:</b> {penalty}\n<b>Удалять сообщения:</b> {removal}");
-    let (body, parent) = if page == "length" {
-        let min = config["minLength"].as_u64().unwrap_or(0);
-        let max = config["maxLength"].as_u64().unwrap_or(2000);
-        let minimum = if min == 0 {
-            "Выкл".to_owned()
-        } else {
-            format!("{min} символов")
-        };
-        rows.push(vec![button(
-            "📏 Минимальная длина",
-            format!("e:{chat}:minLength"),
-        )]);
-        rows.push(vec![button(
-            "📏 Максимальная длина",
-            format!("e:{chat}:maxLength"),
-        )]);
-        (
-            format!(
-                "📏 <b>Длина сообщения</b>\n\nЗадайте допустимую длину текста и действие для сообщений за пределами этого диапазона.\n\n{state}\n\n<b>Минимальная длина:</b> {minimum}\n<b>Максимальная длина:</b> {max} символов"
-            ),
-            "more",
-        )
-    } else {
+    let (body, parent) = {
         let second = page == "words2";
         let (_, field, words) = word_list(config, second);
         let label = if second {
@@ -505,11 +584,14 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
     if let Some((_, items)) = MEDIA.iter().find(|(p, _)| *p == page) {
         return Some(media(chat, config, page, items));
     }
+    if matches!(page, "length" | "length_min" | "length_max") {
+        return Some(length_panel(chat, config, page));
+    }
     if config["lang"] == "en" {
         return None;
     }
     match page {
-        "length" | "words" | "words2" => return Some(filter_panel(chat, config, page)),
+        "words" | "words2" => return Some(filter_panel(chat, config, page)),
         "hidden" => return Some(hidden_panel(chat, config)),
         _ => {}
     }
@@ -531,7 +613,11 @@ fn valid_alphabet(config: &Value, kind: &str) -> bool {
 
 pub(super) fn change(config: &Value, key: &str) -> Option<(Value, String)> {
     if !config.is_object()
-        || (config["lang"] == "en" && !key.starts_with("media:") && !key.starts_with("alphabet:"))
+        || (config["lang"] == "en"
+            && !key.starts_with("media:")
+            && !key.starts_with("alphabet:")
+            && !key.starts_with("length.")
+            && key != "lengthDelete")
     {
         return None;
     }
@@ -602,13 +688,76 @@ mod tests {
     }
 
     #[test]
+    fn length_choices_are_independent_and_share_validation_with_the_editor() {
+        let cfg = json!({"length":"off","lengthDelete":true,"maxLength":120,"minLength":20});
+        for (page, field, choices) in [
+            (
+                "length_min",
+                "minLength",
+                [5, 10, 20, 25, 50, 100, 200, 400, 800, 1000, 1500, 2000],
+            ),
+            (
+                "length_max",
+                "maxLength",
+                [
+                    50, 100, 150, 200, 400, 800, 1000, 1500, 2000, 2500, 3000, 4000,
+                ],
+            ),
+        ] {
+            let view = render(-21, &cfg, page).unwrap();
+            let buttons: Vec<_> = view["reply_markup"]["inline_keyboard"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|r| r.as_array().unwrap())
+                .collect();
+            for n in std::iter::once(0).chain(choices) {
+                let key = format!("{field}.{n}");
+                let b = buttons
+                    .iter()
+                    .find(|b| b["callback_data"] == format!("t:-21:{key}"))
+                    .unwrap();
+                assert_eq!(b["style"] == "success", cfg[field] == n);
+                let changed = super::super::change(&cfg, &key, None);
+                let edited = super::super::change(&cfg, field, Some(&n.to_string()));
+                assert_eq!(changed, edited);
+                assert_eq!(changed.is_ok(), field == "maxLength" || n <= 120);
+            }
+            assert!(
+                buttons
+                    .iter()
+                    .any(|b| b["callback_data"] == format!("e:-21:{field}"))
+            );
+            assert!(super::super::change(&cfg, &format!("{field}.15"), None).is_err());
+            assert!(super::super::change(&cfg, field, Some("4097")).is_err());
+        }
+        let (cfg, page) = super::super::change(&cfg, "maxLength.0", None).unwrap();
+        assert_eq!(page, "length");
+        assert!(evaluate_message(&cfg, json!({"text":"💬".repeat(4096)})).is_null());
+        assert_eq!(
+            evaluate_message(&cfg, json!({"text":"коротко"}))["action"],
+            "delete"
+        );
+        let (cfg, _) = super::super::change(&cfg, "minLength", Some("2500")).unwrap();
+        assert!(super::super::change(&cfg, "maxLength.2000", None).is_err());
+        let (cfg, _) = super::super::change(&cfg, "minLength.0", None).unwrap();
+        assert!(evaluate_message(&cfg, json!({"caption":"x"})).is_null());
+        assert_eq!(cfg["lengthDelete"], true);
+        assert!(super::super::change(&json!({}), "maxLength.50", None).is_ok());
+        assert!(super::super::change(&json!({}), "minLength.0", None).is_ok());
+        assert_eq!(length_label(1, Lang(false)), "1 символ");
+        assert_eq!(length_label(22, Lang(false)), "22 символа");
+        assert_eq!(length_label(12, Lang(false)), "12 символов");
+    }
+
+    #[test]
     fn length_uses_characters_and_independent_deletion() {
         let panel = render(-21, &json!({}), "length").unwrap();
         let rows = &panel["reply_markup"]["inline_keyboard"];
         assert_eq!(rows[0][0]["style"], "success");
         assert_eq!(rows[2][0]["text"], "🗑 Удалять сообщения ✖️");
-        assert_eq!(rows[3][0]["callback_data"], "e:-21:minLength");
-        assert_eq!(rows[4][0]["callback_data"], "e:-21:maxLength");
+        assert_eq!(rows[3][0]["callback_data"], "s:-21:length_min");
+        assert_eq!(rows[4][0]["callback_data"], "s:-21:length_max");
         assert_eq!(rows[5][0]["callback_data"], "s:-21:more");
         assert!(panel["text"].as_str().unwrap().contains("2000 символов"));
         let (cfg, _) = change(&json!({"minLength":2}), "lengthDelete").unwrap();
@@ -966,7 +1115,12 @@ mod tests {
         ] {
             assert!(change(&cfg, bad).is_none());
         }
-        assert!(render(-1, &json!({"lang":"en"}), "length").is_none());
+        assert!(
+            render(-1, &json!({"lang":"en"}), "length").unwrap()["text"]
+                .as_str()
+                .unwrap()
+                .contains("Message length")
+        );
         assert!(render(-1, &cfg, "alphabet:x").is_none());
     }
 
