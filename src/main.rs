@@ -64,7 +64,7 @@ mod web;
 mod web_config;
 mod zone_editor;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result};
 use api::Api;
 use app::{App, num, text};
 use chrono::Utc;
@@ -270,7 +270,13 @@ async fn shutdown() {
 async fn main() -> Result<()> {
     let token = std::env::var("BOT_TOKEN").context("Укажите BOT_TOKEN")?;
     let api = Api::new(token.trim())?;
-    let bot = api.call("getMe", json!({})).await?;
+    let closing = shutdown();
+    tokio::pin!(closing);
+    let bot = tokio::select! {
+        biased;
+        _=&mut closing=>return Ok(()),
+        result=api.startup()=>result?,
+    };
     let enable =
         std::env::var("TG_GUARD_QUERIES").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes"));
     let bot = match guard_status::enable(&api, &bot, enable).await {
@@ -280,11 +286,6 @@ async fn main() -> Result<()> {
             bot
         }
     };
-    let webhook = api.call("getWebhookInfo", json!({})).await?;
-    ensure!(
-        text(&webhook["url"]).is_empty(),
-        "Уже подключён webhook. Остановите его перед запуском."
-    );
     let db = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "moderator.sqlite3".into());
     let path = local_models::configured();
     let (queue, rx) = tokio::sync::mpsc::channel(10);
@@ -322,7 +323,7 @@ async fn main() -> Result<()> {
     tokio::pin!(work);
     tokio::select! {
         result=&mut work=>return result,
-        _=shutdown()=>{let _=signal.send(true);}
+        _=&mut closing=>{let _=signal.send(true);}
     }
     match time::timeout(Duration::from_secs(45), work).await {
         Ok(result) => {

@@ -80,6 +80,57 @@ impl Api {
         })
     }
 
+    /// Only retry the two read-only startup probes. A lost response to a
+    /// mutation such as sendMessage must never trigger a blind replay.
+    async fn startup_read(&self, method: &'static str) -> Result<Value> {
+        debug_assert!(matches!(method, "getMe" | "getWebhookInfo"));
+        let mut backoff = 2;
+        loop {
+            let error = match self.call(method, json!({})).await {
+                Ok(data) => return Ok(data),
+                Err(e) => e,
+            };
+            let wait = if let Some(delay) = retry_after(&error) {
+                delay as u64
+            } else if error.is::<reqwest::Error>()
+                || error.is::<std::io::Error>()
+                || error
+                    .downcast_ref::<Rejection>()
+                    .is_some_and(|e| matches!(e.code, 408 | 500..=599))
+            {
+                let delay = backoff;
+                backoff = (2 * backoff).min(32);
+                delay
+            } else {
+                return Err(error);
+            };
+            eprintln!(
+                "Не удалось проверить подключение к Telegram ({method}). Повтор через {wait} с."
+            );
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+        }
+    }
+
+    pub(crate) async fn startup(&self) -> Result<Value> {
+        let bot = self.startup_read("getMe").await?;
+        ensure!(
+            bot["id"].as_i64().is_some_and(|id| id > 0)
+                && bot["is_bot"] == true
+                && bot["username"].as_str().is_some_and(|s| !s.is_empty()),
+            "Telegram не подтвердил данные бота."
+        );
+        let webhook = self.startup_read("getWebhookInfo").await?;
+        ensure!(
+            webhook["url"].is_string(),
+            "Telegram не подтвердил состояние webhook."
+        );
+        ensure!(
+            webhook["url"] == "",
+            "Уже подключён webhook. Остановите его перед запуском."
+        );
+        Ok(bot)
+    }
+
     pub async fn call(&self, method: &str, body: Value) -> Result<Value> {
         #[cfg(test)]
         if let Some(mock) = &self.mock {
@@ -273,5 +324,75 @@ mod file_tests {
         }
         assert!(valid_path("photos/file_34.jpg"));
         assert!(valid_path("videos/file-14.mp4"));
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+    use tokio::time::Instant;
+
+    fn bot() -> Value {
+        json!({"id":999,"is_bot":true,"username":"ExampleBot"})
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_retries_network_and_server_errors_without_repeating_successful_reads()
+    -> Result<()> {
+        let mut api = Api::new("999:AAAAAAAAAAAAAAAAAAAAAAAAA")?;
+        let timeline = Rc::new(RefCell::new(Vec::new()));
+        let calls = timeline.clone();
+        let start = Instant::now();
+        api.mock = Some(Box::new(move |method, _| {
+            let mut observed = calls.borrow_mut();
+            observed.push((method.to_owned(), start.elapsed().as_secs()));
+            match observed.len() {
+                1 => Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()),
+                2 => Api::decode(method, json!({"ok":false,"error_code":502})),
+                3 => Ok(bot()),
+                4 => Api::decode(
+                    method,
+                    json!({"ok":false,"error_code":429,"parameters":{"retry_after":17}}),
+                ),
+                5 => Ok(json!({"url":""})),
+                _ => panic!("Unexpected startup call"),
+            }
+        }));
+        assert_eq!(api.startup().await?, bot());
+        let expected = [
+            ("getMe", 0),
+            ("getMe", 2),
+            ("getMe", 6),
+            ("getWebhookInfo", 6),
+            ("getWebhookInfo", 23),
+        ];
+        assert_eq!(
+            *timeline.borrow(),
+            expected.map(|(method, seconds)| (method.to_owned(), seconds))
+        );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn startup_rejects_bad_credentials_and_never_touches_an_existing_webhook() -> Result<()> {
+        let mut api = Api::new("999:AAAAAAAAAAAAAAAAAAAAAAAAA")?;
+        let start = Instant::now();
+        api.mock = Some(Box::new(|method, _| {
+            assert_eq!(method, "getMe");
+            Api::decode(method, json!({"ok":false,"error_code":401}))
+        }));
+        assert!(rejected(&api.startup().await.unwrap_err(), "getMe", 401));
+        for response in [json!({"url":"https://example.test/secret"}), json!({})] {
+            api.mock = Some(Box::new(move |method, _| match method {
+                "getMe" => Ok(bot()),
+                "getWebhookInfo" => Ok(response.clone()),
+                _ => panic!("Unexpected mutation"),
+            }));
+            let error = api.startup().await.unwrap_err().to_string();
+            assert!(error.contains("webhook") && !error.contains("secret"));
+        }
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        Ok(())
     }
 }
