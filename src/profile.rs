@@ -56,6 +56,14 @@ impl Context<'_> {
             num(&member["warns"]),
             self.config["warnLimit"]
         );
+        let custom = self.named_labels(id)?;
+        if !custom.is_empty() {
+            let _ = write!(
+                body,
+                "\n🧰 <b>Свои роли:</b> {}",
+                escape(&custom.join(", "))
+            );
+        }
         if let Some(joined) = member["joined"].as_i64().filter(|t| *t > 0) {
             let _ = write!(
                 body,
@@ -116,6 +124,21 @@ impl Context<'_> {
             };
             let op = format!("role.{role}");
             card.row(&[(title, &op), (flag, &op)]);
+        }
+        let extras = crate::named_roles::names(self.config);
+        if self.founder() && !extras.is_empty() && !active.iter().any(|r| r == "cofounder") {
+            let granted = self.store.named_grants(self.group(), id, self.now)?;
+            card.state["operation"]["named"] = granted.clone();
+            card.state["operation"]["definitions"] =
+                json!(crate::named_roles::snapshot(self.config));
+            for (key, name) in extras {
+                let mark = if granted[key].is_number() {
+                    "✅"
+                } else {
+                    "❌"
+                };
+                card.row(&[(&format!("{mark} {name}"), &format!("nr.{key}"))]);
+            }
         }
         if active == ["free"] && self.allowed("free") {
             card.row(&[("⚙️ Настроить исключения", "free")]);
@@ -189,6 +212,28 @@ impl Context<'_> {
             "roles" if self.allowed("info") => self.roles_card(user, dest).await?,
             _ if op == "free" || op.starts_with("free.") => {
                 self.change_exemption(op, state, member).await?
+            }
+            _ if op.starts_with("nr.") => {
+                let key = &op[3..];
+                let grants = self.store.named_grants(self.group(), id, self.now)?;
+                ensure!(
+                    self.founder()
+                        && self.allowed("role")
+                        && present(member)
+                        && user["is_bot"] != true
+                        && local["role"] != "cofounder"
+                        && state["operation"]["action"] == "roles"
+                        && state["operation"]["named"] == grants
+                        && state["operation"]["definitions"]
+                            == crate::named_roles::snapshot(self.config)
+                        && crate::named_roles::names(self.config)
+                            .iter()
+                            .any(|(k, _)| *k == key),
+                    "{STALE}"
+                );
+                self.assign_named(user, key, grants[key].is_null().then_some(0))
+                    .await?;
+                self.roles_card(user, dest).await?;
             }
             _ if op.starts_with("role.") => {
                 ensure!(

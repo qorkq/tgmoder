@@ -3556,3 +3556,134 @@ async fn confirming_a_subscription_does_not_skip_the_join_captcha() -> Result<()
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn named_role_editor_rechecks_founder_and_stale_buttons() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.track_target(20);
+    owner.borrow_mut()["status"] = json!("creator");
+    f.click(10, 10, "e:-1001:roleset.new").await?;
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    f.click(20, 20, "e:-1001:roleset.new").await?;
+    owner.borrow_mut()["status"] = json!("administrator");
+    owner.borrow_mut()["can_change_info"] = json!(true);
+    assert!(f.message(20, 20, 1, "Редактор").await.is_err());
+    assert!(crate::named_roles::names(&f.app.config(-1001)?).is_empty());
+    owner.borrow_mut()["status"] = json!("creator");
+    f.click(20, 20, "e:-1001:roleset.new").await?;
+    f.message(20, 20, 2, "Редактор").await?;
+    let card = f.requests("sendMessage").pop().unwrap();
+    let grant = callback_for(&card, "Ограничить сообщения");
+    let other = callback_for(&card, "Заблокировать");
+    f.click(20, 20, &grant).await?;
+    let updated = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&updated["text"]).contains("/mute"));
+    let cfg = f.app.config(-1001)?;
+    f.click(20, 20, &other).await?;
+    assert_eq!(f.app.config(-1001)?, cfg);
+    f.click(10, 10, &callback_for(&updated, "Заблокировать"))
+        .await?;
+    assert_eq!(f.app.config(-1001)?, cfg);
+    f.message(-1001, 20, 10, "/role 42 Редактор").await?;
+    assert_eq!(f.app.store.named_members(-1001, 100)?.len(), 1);
+    f.click(20, 20, &callback_for(&updated, "🗑 Удалить"))
+        .await?;
+    let ask = f.requests("editMessageText").pop().unwrap();
+    assert_eq!(f.app.store.named_members(-1001, 100)?.len(), 1);
+    f.click(20, 20, &callback_for(&ask, "🗑 Удалить роль"))
+        .await?;
+    assert!(f.app.store.named_members(-1001, 100)?.is_empty());
+    assert!(crate::named_roles::names(&f.app.config(-1001)?).is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn named_grants_allow_only_selected_commands_in_one_group_while_active() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(20).borrow_mut()["status"] = json!("creator");
+    let mut cfg = json!({"namedRoles":{"009ccdaf881d":{"name":"Главный редактор","rights":{"mute":true,"admin":true,"settings":true,"role":true}}}});
+    f.app.store.save(-1001, &cfg, 90)?;
+    f.message(-1001, 10, 1, "/role 42 Главный редактор").await?;
+    assert!(f.app.store.named_members(-1001, 100)?.is_empty());
+    f.message(-1001, 20, 2, "/role 42 главный Редактор 2ч")
+        .await?;
+    assert_eq!(
+        f.app.store.named_grants(-1001, 42, 100)?,
+        json!({"009ccdaf881d":7300})
+    );
+    f.message(-1001, 42, 3, "/mute 24 1м").await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    f.message(-1001, 42, 4, "/ban 24").await?;
+    f.message(-1001, 42, 5, "/unmute 24").await?;
+    f.message(-1002, 42, 6, "/mute 24 1м").await?;
+    f.message(-1001, 42, 7, "/role 24 moderator").await?;
+    f.click(-1001, 42, "t:-1001:welcomeOn").await?;
+    assert_eq!(f.app.config(-1001)?["welcomeOn"], false);
+    assert_ne!(f.app.store.member(-1001, 24)?["role"], "moderator");
+    assert!(f.requests("banChatMember").is_empty());
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    cfg["adminOnly"] = json!(["mute"]);
+    f.app.store.save(-1001, &cfg, 99)?;
+    f.message(-1001, 42, 8, "/mute 25 1м").await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    cfg["adminOnly"] = json!([]);
+    f.app.store.save(-1001, &cfg, 100)?;
+    f.message(-1001, 10, 9, "/role 42 user").await?;
+    assert_eq!(f.app.store.named_members(-1001, 100)?.len(), 1);
+    f.message(-1001, 20, 10, "/unrole 42 Главный редактор")
+        .await?;
+    assert!(f.app.store.named_members(-1001, 100)?.is_empty());
+    f.message(-1001, 20, 11, "/role 42 Главный редактор 2ч")
+        .await?;
+    f.app.update(&json!({"message":{"chat":chat_info(-1001),"message_id":12,"from":{"id":42},"text":"/mute 31 1м"}}),7300).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn info_card_does_not_assign_a_role_if_the_definition_or_grant_has_changed() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(20).borrow_mut()["status"] = json!("creator");
+    let mut cfg = json!({"namedRoles":{"009ccdaf881d":{"name":"Редактор","rights":{"mute":true}}}});
+    f.app.store.save(-1001, &cfg, 90)?;
+    for mid in 1..=4 {
+        f.message(-1001, 20, mid, "/info 42").await?;
+        let info = f.requests("sendMessage").pop().unwrap();
+        f.click(-1001, 20, &callback_for(&info, "➰ Роли")).await?;
+        let roles = f.requests("editMessageText").pop().unwrap();
+        let label = if mid == 4 {
+            "✅ Редактор"
+        } else {
+            "❌ Редактор"
+        };
+        let button = callback_for(&roles, label);
+        match mid {
+            1 => {
+                cfg["namedRoles"]["009ccdaf881d"]["rights"]["ban"] = json!(true);
+                f.app.store.save(-1001, &cfg, 100)?;
+                f.click(-1001, 20, &button).await?;
+                assert!(f.app.store.named_members(-1001, 100)?.is_empty());
+            }
+            2 => {
+                f.message(-1001, 20, 90, "/role 42 Редактор 1ч").await?;
+                f.click(-1001, 20, &button).await?;
+                assert_eq!(
+                    f.app.store.named_grants(-1001, 42, 100)?["009ccdaf881d"],
+                    3700
+                );
+                f.message(-1001, 20, 91, "/unrole 42 Редактор").await?;
+            }
+            _ => {
+                f.click(-1001, 20, &button).await?;
+                assert_eq!(
+                    f.app.store.named_members(-1001, 100)?.len(),
+                    usize::from(mid == 3)
+                );
+            }
+        }
+    }
+    Ok(())
+}

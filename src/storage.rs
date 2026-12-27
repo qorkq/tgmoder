@@ -10,6 +10,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 mod admission_state;
 #[path = "history.rs"]
 mod history;
+#[path = "named_grants.rs"]
+mod named_grants;
 #[path = "population.rs"]
 mod population;
 #[path = "restore_storage.rs"]
@@ -43,6 +45,12 @@ CREATE TABLE IF NOT EXISTS additional_roles (
     chat INTEGER NOT NULL, member INTEGER NOT NULL, role TEXT NOT NULL,
     PRIMARY KEY(chat,member,role)
 );
+CREATE TABLE IF NOT EXISTS named_grants (
+    chat INTEGER NOT NULL, member INTEGER NOT NULL, role TEXT NOT NULL,
+    expires INTEGER NOT NULL CHECK(expires >= 0),
+    PRIMARY KEY(chat,member,role)
+);
+CREATE INDEX IF NOT EXISTS due_grants ON named_grants(expires) WHERE expires>0;
 CREATE TABLE IF NOT EXISTS role_expiry (
     chat INTEGER NOT NULL, member INTEGER NOT NULL, role TEXT NOT NULL,
     expires INTEGER NOT NULL CHECK(expires > 0),
@@ -249,6 +257,12 @@ impl Store {
         };
         let entering = join && previous != Some(1);
         let leaving = leave && previous != Some(-1);
+        if leave {
+            tx.execute(
+                "DELETE FROM named_grants WHERE chat=?1 AND member=?2",
+                [chat, id],
+            )?;
+        }
         let membership = i64::from(join) - i64::from(leave);
         if !username.is_empty() {
             tx.execute("UPDATE members SET username='' WHERE chat=?1 AND username=?2 AND id!=?3 AND changed<=?4",
@@ -353,6 +367,12 @@ impl Store {
         tx.execute("INSERT INTO settings(chat,config,repeat_text,period,next_send)
             VALUES (?1,?2,'',0,0) ON CONFLICT(chat) DO UPDATE SET config=excluded.config, next_send=0",
             params![chat,config.to_string()])?;
+        tx.execute(
+            "DELETE FROM named_grants WHERE chat=?1 AND role NOT IN
+            (SELECT r.key FROM settings AS s,json_each(s.config,'$.namedRoles') AS r
+             WHERE s.chat=?1 AND r.type='object')",
+            [chat],
+        )?;
         if config["deleteAfter"].as_i64().unwrap_or_default() == 0 {
             tx.execute(
                 "UPDATE deletion_queue SET due=0 WHERE chat=?1 AND due>0",

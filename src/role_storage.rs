@@ -74,6 +74,12 @@ impl Store {
                 )?;
             }
         }
+        if grant.is_some_and(|(role, _)| role == "user" || role == "cofounder") {
+            tx.execute(
+                "DELETE FROM named_grants WHERE chat=?1 AND member=?2",
+                [chat, id],
+            )?;
+        }
         let free_key = format!("free:{chat}:{id}");
         if selected.contains(&"free") {
             tx.execute(
@@ -145,7 +151,10 @@ impl Store {
                 Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut removed = 0;
+        let mut removed = self.0.execute(
+            "DELETE FROM named_grants WHERE expires>0 AND expires<=?1",
+            [now],
+        )?;
         for (chat, id) in due {
             let deadlines = self.role_deadlines(chat, id)?;
             let mut roles = self.roles(chat, id)?;

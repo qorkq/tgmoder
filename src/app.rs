@@ -159,6 +159,7 @@ impl Context<'_> {
         }
         let permits = |role: &str| commands::allowed(&json!({"name":name,"role":role})) == true;
         permits(self.role)
+            || crate::named_roles::permits(self, name)
             || (!matches!(self.role, "user" | "free")
                 && self
                     .store

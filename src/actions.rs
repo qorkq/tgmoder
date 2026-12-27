@@ -522,7 +522,10 @@ impl Context<'_> {
             return Ok(());
         }
         if roles {
-            people.retain(|p| !matches!(text(&p["role"]), "" | "user"));
+            let named = self.store.named_members(self.group(), self.now)?;
+            people.retain(|p| {
+                !matches!(text(&p["role"]), "" | "user") || named.contains(&num(&p["id"]))
+            });
         }
         people.sort_by_key(|p| std::cmp::Reverse(num(&p["count"])));
         let title = if roles {
@@ -656,6 +659,7 @@ impl Context<'_> {
                     | "rdel"
                     | "rdelall"
                     | "role"
+                    | "unrole"
                     | "listroles"
                     | "pin"
                     | "npin"
@@ -825,7 +829,7 @@ impl Context<'_> {
                 };
                 match name {
                     "admin" | "unadmin" => self.admin_dialog(target.id, name == "unadmin").await?,
-                    name if name == "role"
+                    name if matches!(name, "role" | "unrole")
                         || tgmoderator::commands::role_shortcut(name).is_some() =>
                     {
                         self.change_member_role(cmd, &target).await?

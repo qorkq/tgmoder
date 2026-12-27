@@ -86,6 +86,8 @@ pub(super) fn roles(l: Lang) -> &'static str {
 
 Укажите ID или ответьте на сообщение. Например, <code>/role 123456 moderator</code>. Список назначений открывается командой <code>/list roles</code>.
 
+Создайте роль в разделе «Разрешения» → «Свои роли» и выберите доступные команды. Выдать её можно через /info или командой <code>/role 123456 Редактор 2ч</code>. Для снятия отправьте <code>/unrole 123456 Редактор</code>.
+
 <code>cofounder</code> — сооснователь, назначает владелец
 <code>moderator</code> — наказания и предупреждения
 <code>manager</code>, <code>cleaner</code> — удаление сообщений

@@ -286,6 +286,7 @@ impl App {
             || op == "free"
             || op.starts_with("free.")
             || op.starts_with("role.")
+            || op.starts_with("nr.")
             || op.starts_with("apply.")
         {
             let live = self

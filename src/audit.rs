@@ -315,6 +315,7 @@ impl App {
             let field = tgmoderator::settings::field_label(key).unwrap_or_else(|| {
                 match key {
                     "resp" => "Персональные команды",
+                    "roleset" => "Свои роли",
                     "period" => "Настройки наказания",
                     _ if key.starts_with("captcha") => "Капча",
                     _ if key.starts_with("guard") => "Бот-страж",

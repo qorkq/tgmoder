@@ -1,5 +1,5 @@
 //! Commands that add or remove a single local role leave other grants intact.
-//! /role replaces the complete set and /role ID user clears it.
+//! /role ID <built-in> replaces the standard roles. /role ID user clears all.
 use super::{Context, Result, Target, display_name, flag, label, num, text};
 use crate::moderation::{escape, mention, timestamp};
 use serde_json::{Value, json};
@@ -137,6 +137,7 @@ impl Context<'_> {
             }
             names.push(title);
         }
+        names.extend(self.named_labels(id)?);
         if names.is_empty() {
             names.push(label(primary).to_owned());
         }
@@ -145,6 +146,12 @@ impl Context<'_> {
 
     pub(super) async fn change_member_role(&self, cmd: &Value, target: &Target) -> Result<()> {
         let group = self.group();
+        if self
+            .named_command(cmd, &target.person, &target.role, target.present)
+            .await?
+        {
+            return Ok(());
+        }
         let current = self.store.roles(group, target.id)?;
         let edit = match plan(
             text(&cmd["name"]),
@@ -157,6 +164,13 @@ impl Context<'_> {
             Ok(edit) => edit,
             Err(e) => return self.action_reply(e).await,
         };
+        if edit.role == "user" && !self.named_labels(target.id)?.is_empty() && !self.founder() {
+            return self
+                .action_reply(
+                    "Снять все роли этого участника может владелец или сооснователь группы.",
+                )
+                .await;
+        }
         if edit.inspect {
             return self.free_card(&target.person, group, false).await;
         }
@@ -173,7 +187,7 @@ impl Context<'_> {
             group,
             target.id,
             &edit.desired,
-            (!edit.revoke).then_some((edit.role.as_str(), until)),
+            (!edit.revoke || edit.role == "user").then_some((edit.role.as_str(), until)),
         )?;
         let title = if edit.role == "user" {
             "Сняты все роли".to_string()

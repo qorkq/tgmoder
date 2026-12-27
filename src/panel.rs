@@ -13,7 +13,9 @@ fn change(
     key: &str,
     value: Option<&str>,
 ) -> std::result::Result<(Value, String), String> {
-    if let Some(result) = crate::admission_menu::change(config, key, value) {
+    if crate::named_roles::handles(key) {
+        crate::named_roles::change(config, key, value)
+    } else if let Some(result) = crate::admission_menu::change(config, key, value) {
         result
     } else if repeat::handles(key) {
         repeat::change(config, key, value)
@@ -83,7 +85,8 @@ use tgmoderator::{commands, settings};
 
 pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
-    let view = crate::subscriptions::render(id, config, page)
+    let view = crate::named_roles::render(id, config, page)
+        .or_else(|| crate::subscriptions::render(id, config, page))
         .or_else(|| crate::audit::render(id, config, page))
         .or_else(|| crate::group_modes::render(id, config, page, chrono::Utc::now().timestamp()))
         .or_else(|| crate::blocked_media::render(id, config, page))
@@ -255,7 +258,7 @@ impl App {
         }
         let chat = self.panel_chat(group, uid).await?;
         let field = text(&state["key"]);
-        if field == "requireChangeInfo" {
+        if field == "requireChangeInfo" || crate::named_roles::handles(field) {
             self.require_founder(group, uid).await?;
         }
         let edited = if field == "subAdd" && state["op"] == "e" {
@@ -452,7 +455,9 @@ impl App {
         }
         let chat = self.panel_chat(group, uid).await?;
         let state = pending(id, uid);
-        if key.split('.').next() == Some("requireChangeInfo") {
+        if key.split('.').next() == Some("requireChangeInfo")
+            || (matches!(op, "t" | "e") && crate::named_roles::handles(key))
+        {
             self.require_founder(group, uid).await?;
         }
         match op {
@@ -551,7 +556,7 @@ impl App {
                     "m" if template(key)=>Some("Пришлите фото, видео, GIF, документ, аудио или голосовое сообщение. Для удаления отправьте «-». Для отмены — /cancel.".into()),
                     "b" if template(key)=>Some("Отправьте кнопки в формате «Название - https://example.org». Каждый ряд с новой строки, кнопки в ряду разделите знаком « | ». Для очистки отправьте «-». Для отмены — /cancel.".into()),
                     "a"|"d" if matches!(key,"bannedWords"|"bannedWords2")=>Some(format!("Пришлите через запятую слова и фразы, которые нужно {}. Для отмены — /cancel.",if op=="a" {"добавить"} else {"удалить"})),
-                    "e"=>crate::subscriptions::prompt(key).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
+                    "e"=>crate::named_roles::prompt(key).or_else(||crate::subscriptions::prompt(key)).or_else(||repeat::prompt(key)).or_else(||crate::admission_menu::prompt(key)).or_else(||settings::prompt(key,&config)),
                     _=>None,
                 };
                 let Some(prompt) = prompt else {

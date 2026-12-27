@@ -11,6 +11,7 @@ pub fn canonical(name: &str) -> &str {
         "модер" | "мод" => "mod",
         "снятьмод" => "unmod",
         "роль" => "role",
+        "снятьроль" => "unrole",
         "мутер" | "ограничитель" => "muter",
         "снятьмутера" => "unmuter",
         "помощник" => "helper",
@@ -216,7 +217,7 @@ pub fn parse(input: &Value) -> Value {
         "ban" | "mute" | "rmute" | "delban" | "delmute" | "warn" | "delwarn"
     );
     let id = !arg.is_empty() && arg.bytes().all(|c| c.is_ascii_digit());
-    let by_reply = (timed || role_shortcut(name).is_some() || name == "role")
+    let by_reply = (timed || role_shortcut(name).is_some() || matches!(name, "role" | "unrole"))
         && input["hasReply"].as_bool() == Some(true);
     let (target, tail) = if (id && !by_reply) || arg.strip_prefix('@').is_some_and(is_handle) {
         (arg, rest)
@@ -280,10 +281,10 @@ pub fn allowed(input: &Value) -> Value {
         "restore" | "multisend" => admin,
         "lang" => admin,
         _ if role_shortcut(name).is_some() => admin,
-        "role" | "listroles" | "settings" | "delwarn" | "delban" | "delmute" | "delkick"
-        | "send" | "intervention" | "inactives" | "pin" | "editpin" | "delpin" | "repin"
-        | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic" | "topic_default"
-        | "topic_captcha" | "delall" | "delallgo" | "multidel" => admin,
+        "role" | "unrole" | "listroles" | "settings" | "delwarn" | "delban" | "delmute"
+        | "delkick" | "send" | "intervention" | "inactives" | "pin" | "editpin" | "delpin"
+        | "repin" | "unpin" | "list" | "graphic" | "trend" | "magic" | "unmagic"
+        | "topic_default" | "topic_captcha" | "delall" | "delallgo" | "multidel" => admin,
         _ => false,
     };
     Value::Bool(permitted)

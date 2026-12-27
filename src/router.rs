@@ -73,6 +73,7 @@ fn mapped_command(m: &Value, config: &Value, bot: &Value) -> Value {
                 | "unwarn"
                 | "warns"
                 | "role"
+                | "unrole"
                 | "mod"
                 | "unmod"
                 | "free"
@@ -581,6 +582,7 @@ fn public_error(error: &anyhow::Error) -> String {
         "Для hCaptcha ",
         "Ограничение скоро",
         "Кнопка ",
+        "Можно создать до 20 ролей.",
         "Сейчас ход ",
         "Выбрать игру ",
         "В группе включён режим тишины.",

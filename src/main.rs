@@ -25,6 +25,7 @@ mod moderation;
 mod multi;
 mod multisend;
 mod mute;
+mod named_roles;
 mod panel;
 mod permissions;
 mod personal;
