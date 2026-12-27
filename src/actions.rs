@@ -505,9 +505,9 @@ impl Context<'_> {
             Err(error) => return Err(error),
         };
         if name != action && self.api.call("deleteMessage", deletion).await.is_err() {
-            result.push_str("\n⚠️ Удалить сообщение не удалось.");
+            result.body.push_str("\n⚠️ Удалить сообщение не удалось.");
         }
-        self.action_reply(&result).await
+        self.send_notice(result, false).await
     }
 
     async fn pinned_command(&self, name: &str, args: &str) -> Result<()> {
@@ -753,7 +753,7 @@ impl Context<'_> {
         let result = self
             .punish(id, action, 0, &format!("Нет сообщений за {days} дн."))
             .await?;
-        self.action_reply(&result).await?;
+        self.send_notice(result, false).await?;
         // Never repeat a moderation action if Telegram cannot refresh the old keyboard.
         let _ = self.inactive_page(days, 0, true).await;
         Ok(())
@@ -928,16 +928,8 @@ impl Context<'_> {
                         self.change_member_role(cmd, &target).await?
                     }
                     "warns" => {
-                        let name = if self.hide_identities() {
-                            "Предупреждения".into()
-                        } else {
-                            display_name(&target.person)
-                        };
-                        self.action_reply(&format!(
-                            "⚠️ {name} — {}/{limit}",
-                            num(&target.member["warns"])
-                        ))
-                        .await?;
+                        self.warning_card(&target.person, self.hide_identities(), false)
+                            .await?;
                     }
                     "info" | "infopvt" => {
                         let info = profile(

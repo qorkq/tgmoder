@@ -1,0 +1,268 @@
+//! Moderation results, including the exact warning or restriction a moderator
+//! can undo. Telegram message text is display-only, never an authorization source.
+use crate::app::{Context, num, permissions, present, text};
+use anyhow::{Result, bail, ensure};
+use serde_json::{Value, json};
+
+pub fn escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+pub fn name(person: &Value) -> String {
+    let username = text(&person["username"]);
+    if !username.is_empty() {
+        return format!("@{username}");
+    }
+    let full = format!(
+        "{} {}",
+        text(&person["first_name"]),
+        text(&person["last_name"])
+    );
+    [full.trim(), text(&person["name"]), "Участник"]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn mention(person: &Value) -> String {
+    let id = num(&person["id"]);
+    format!(
+        r#"<a href="tg://user?id={id}">{}</a> [<code>{id}</code>]"#,
+        escape(&name(person))
+    )
+}
+
+pub fn timestamp(at: i64, offset: i64) -> String {
+    let Some(t) = chrono::DateTime::from_timestamp(at + offset.clamp(-12, 14) * 3600, 0) else {
+        return String::new();
+    };
+    format!(
+        r#"<tg-time unix="{at}" format="dt">{}</tg-time>"#,
+        t.format("%d.%m.%Y, %H:%M")
+    )
+}
+
+fn action_label(action: &str) -> &'static str {
+    match action {
+        "mute" => "🔇 ограничен(а).",
+        "unmute" => "🔊 ограничения сняты.",
+        "ban" => "заблокирован(а).",
+        "unban" => "разблокирован(а).",
+        "kick" => "исключён(а).",
+        _ => "",
+    }
+}
+
+pub fn restriction_key(group: i64, uid: i64) -> String {
+    format!("sanction:{group}:{uid}")
+}
+
+pub struct Notice {
+    pub body: String,
+    pub target: i64,
+    pub state: Value,
+}
+
+impl Context<'_> {
+    async fn sanction(&self, id: i64, action: &str, seconds: i64) -> Result<Value> {
+        ensure!(
+            seconds == 0 || (30..=31_536_000).contains(&seconds),
+            "Укажите срок от 30 секунд до 365 дней."
+        );
+        let mut body = json!({"chat_id":self.group(),"user_id":id});
+        // Telegram converts a remaining period below 30s to a permanent ban.
+        let until = if seconds > 0 && matches!(action, "mute" | "ban") {
+            chrono::Utc::now().timestamp() + seconds.max(35)
+        } else {
+            0
+        };
+        match action {
+            "mute" | "unmute" => {
+                body["permissions"] = permissions(action == "unmute");
+                body["use_independent_chat_permissions"] = json!(true);
+                if action == "mute" {
+                    body["until_date"] = json!(until);
+                }
+                self.api.call("restrictChatMember", body).await?;
+            }
+            "ban" => {
+                body["until_date"] = json!(until);
+                self.api.call("banChatMember", body).await?;
+            }
+            "kick" | "unban" => {
+                // only_if_banned=false removes a present member in one call
+                // without leaving a permanent ban if a second request fails.
+                body["only_if_banned"] = json!(action == "unban");
+                self.api.call("unbanChatMember", body).await?;
+            }
+            _ => bail!("Неизвестный тип наказания."),
+        };
+        let key = restriction_key(self.group(), id);
+        let state = json!({"action":action,"until":until,"stamp":format!("{:032x}",rand::random::<u128>())});
+        if matches!(action, "mute" | "ban") {
+            self.store.put(
+                &key,
+                &state,
+                if until > 0 {
+                    until
+                } else {
+                    self.now + 366 * 86400
+                },
+            )?;
+        } else {
+            self.store.remove(&key)?;
+        }
+        Ok(state)
+    }
+
+    pub async fn punish(
+        &self,
+        id: i64,
+        action: &str,
+        seconds: i64,
+        reason: &str,
+    ) -> Result<Notice> {
+        let chat = self.group();
+        ensure!(id > 0 && self.bot["id"] != id, "Недопустимый получатель.");
+        let live = self
+            .api
+            .call("getChatMember", json!({"chat_id":chat,"user_id":id}))
+            .await?;
+        let local = self.store.member(chat, id)?;
+        ensure!(
+            live["user"]["id"] == id
+                && !matches!(text(&live["status"]), "creator" | "administrator")
+                && matches!(text(&local["role"]), "" | "user" | "free"),
+            "Нельзя применить действие к сотруднику группы."
+        );
+        if matches!(action, "kick" | "mute" | "warn") {
+            ensure!(present(&live), "Пользователь не состоит в группе.");
+        }
+        if local.is_null() && present(&live) {
+            self.store.observe(chat, &live["user"], self.now, "seen")?;
+        }
+        let reason = reason.trim().chars().take(700).collect::<String>();
+        let who = mention(&live["user"]);
+        let offset = num(&self.config["timezone"]);
+        let mut state;
+        let mut summary = String::new();
+        let mut until = 0;
+        let mut body = if matches!(action, "warn" | "unwarn") {
+            let limit = num(&self.config["warnLimit"]).max(1);
+            let mut answer;
+            if action == "warn" {
+                until = if seconds > 0 { self.now + seconds } else { 0 };
+                let (seq, n) =
+                    self.store
+                        .add_warning(chat, id, self.actor(), self.now, until, &reason)?;
+                state = json!({"action":"warn","seq":seq});
+                answer = format!("{who} предупреждён (<b>{n}/{limit}</b>).");
+                summary = format!("Предупреждение {n}/{limit}");
+                let escalation = text(&self.config["warnAction"]);
+                if n >= limit && matches!(escalation, "mute" | "ban" | "kick") {
+                    match self
+                        .sanction(id, escalation, num(&self.config["warnDuration"]))
+                        .await
+                    {
+                        Ok(applied) => {
+                            self.store.reset_warnings(chat, id, limit)?;
+                            state = applied;
+                            until = num(&state["until"]);
+                            answer.push_str(&format!("\n{who} {}", action_label(escalation)));
+                            summary.push_str(&format!(" · {}", action_label(escalation)));
+                        }
+                        Err(e) => {
+                            eprintln!("Не удалось применить наказание за предупреждения: {e}");
+                            answer.push_str(
+                                "\n⚠️ Не удалось применить наказание. Предупреждения сохранены.",
+                            );
+                            summary.push_str(" · наказание не применено");
+                        }
+                    }
+                }
+            } else {
+                self.store.remove_latest_warning(chat, id)?;
+                let n = num(&self.store.member(chat, id)?["warns"]);
+                answer = warning_summary(&who, n, limit);
+                state = json!({"action":"warns"});
+                summary = format!("Предупреждений осталось {n}/{limit}");
+            }
+            answer
+        } else {
+            let applied = self.sanction(id, action, seconds).await?;
+            until = num(&applied["until"]);
+            state = applied;
+            summary.push_str(action_label(action));
+            format!("{who} {}", action_label(action))
+        };
+        if until > 0 {
+            body.push_str(&format!("\n• <b>До:</b> {}", timestamp(until, offset)));
+            summary.push_str(&format!(
+                " · до {}",
+                chrono::DateTime::from_timestamp(until, 0)
+                    .unwrap()
+                    .format("%d.%m.%Y %H:%M UTC")
+            ));
+        }
+        if !reason.is_empty() {
+            body.push_str(&format!("\n• <b>Причина:</b> {}", escape(&reason)));
+            summary.push_str(&format!("\nПричина — {reason}"));
+        }
+        let source = if self.actor() == id {
+            "Автомодерация".to_string()
+        } else {
+            format!("Модератор {}", self.actor())
+        };
+        self.log(&format!(
+            "{source}\n{} [{id}] · {summary}",
+            name(&live["user"])
+        ))
+        .await;
+        Ok(Notice {
+            body,
+            target: id,
+            state,
+        })
+    }
+}
+
+pub fn warning_summary(who: &str, n: i64, limit: i64) -> String {
+    if n == 0 {
+        return format!("{who} нет предупреждений!");
+    }
+    let word = match (n % 100, n % 10) {
+        (11..=14, _) => "предупреждений",
+        (_, 1) => "предупреждение",
+        (_, 2..=4) => "предупреждения",
+        _ => "предупреждений",
+    };
+    format!("Пользователь {who} получил(а) <b>{n}</b> {word} (из {limit})")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn russian_warning_counts_and_time_fallback() {
+        for (n, word) in [
+            (0, "нет предупреждений!"),
+            (1, "предупреждение "),
+            (2, "предупреждения "),
+            (5, "предупреждений "),
+            (11, "предупреждений "),
+            (22, "предупреждения "),
+        ] {
+            assert!(warning_summary("@demo", n, 30).contains(word));
+        }
+        assert_eq!(
+            timestamp(3600, 3),
+            r#"<tg-time unix="3600" format="dt">01.01.1970, 04:00</tg-time>"#
+        );
+        assert!(mention(&json!({"id":8,"first_name":"<&>"})).contains("&lt;&amp;&gt;"));
+    }
+}

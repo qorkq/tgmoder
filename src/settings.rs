@@ -98,6 +98,7 @@ const ACTIONS: &[Item] = &[
     ("kick", "👢 Кик", "👢 Kick"),
     ("ban", "🚫 Бан", "🚫 Ban"),
 ];
+const WARNING_ACTIONS: &[Item] = &[ACTIONS[0], ACTIONS[3], ACTIONS[4], ACTIONS[5]];
 const SANCTIONS: &[Item] = &[ACTIONS[3], ACTIONS[4], ACTIONS[5]];
 const APPROVAL: &[Item] = &[
     ("off", "❌ Не обрабатывать", "❌ Ignore"),
@@ -674,7 +675,21 @@ const FIELDS: &[Field] = &[
         "warnAction",
         "По достижении лимита",
         "At limit",
-        Choice(SANCTIONS, "mute"),
+        Choice(WARNING_ACTIONS, "mute"),
+    ),
+    field(
+        "warnings",
+        "warnDuration",
+        "Срок наказания за предупреждения, сек.",
+        "Penalty duration, sec",
+        number(0, 0, 31_536_000),
+    ),
+    field(
+        "warnings",
+        "autoWarnDuration",
+        "Срок автоматического предупреждения, сек.",
+        "Auto-warning expiry, sec",
+        number(0, 0, 31_536_000),
     ),
     field(
         "warnings",
@@ -1202,6 +1217,11 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
         }
         _ => return Err(BAD.into()),
     };
+    if matches!(id, "warnDuration" | "autoWarnDuration")
+        && next.as_i64().is_some_and(|v| (1..30).contains(&v))
+    {
+        return Err("Укажите 0 для бессрочного действия или срок от 30 секунд до 365 дней.".into());
+    }
     let mut result = config.as_object().cloned().ok_or(BAD)?;
     result.insert(id.into(), next.clone());
     if id == "reportTo" {

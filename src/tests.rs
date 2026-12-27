@@ -633,3 +633,142 @@ async fn delmute_deletes_only_after_a_successful_restriction() -> Result<()> {
     assert_eq!(f.requests("restrictChatMember").len(), 1);
     Ok(())
 }
+
+fn callback_for(message: &Value, label: &str) -> String {
+    let b = message["reply_markup"]["inline_keyboard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| row.as_array().unwrap())
+        .find(|b| b["text"] == label)
+        .unwrap_or_else(|| panic!("Missing {label} in {message}"));
+    text(&b["callback_data"]).to_owned()
+}
+
+impl Fixture {
+    // Model Telegram's post-action member state, including third-party changes.
+    fn track_target(&mut self, uid: i64) -> Rc<RefCell<Value>> {
+        let user = json!({"id":uid,"first_name":"Тест <&>","username":"demo"});
+        let current = Rc::new(RefCell::new(json!({"user":user,"status":"member"})));
+        let record = current.clone();
+        let base = self.app.api.mock.take().unwrap();
+        self.app.api.mock = Some(Box::new(move |method, body| {
+            let base_result = base(method, body)?;
+            if body["user_id"] != uid {
+                return Ok(base_result);
+            }
+            let mut s = record.borrow_mut();
+            match method {
+                "getChatMember" => return Ok(s.clone()),
+                "restrictChatMember" if body["permissions"]["can_send_messages"] == false => {
+                    *s = body["permissions"].clone();
+                    s["user"] = user.clone();
+                    s["status"] = json!("restricted");
+                    s["is_member"] = json!(true);
+                    s["until_date"] = body["until_date"].clone();
+                }
+                "banChatMember" => {
+                    *s = json!({"status":"kicked","until_date":body["until_date"],"user":user})
+                }
+                "unbanChatMember" | "restrictChatMember" => {
+                    *s = json!({"user":user,"status":"member"})
+                }
+                _ => {}
+            }
+            Ok(base_result)
+        }));
+        current
+    }
+}
+
+#[tokio::test]
+async fn moderator_can_only_cancel_the_current_restriction() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    f.message(-1001, 10, 1, "/mute 42 1m <проверка>&").await?;
+    let notice = f.requests("sendMessage").pop().unwrap();
+    let body = text(&notice["text"]);
+    assert!(body.contains("@demo</a> [<code>42</code>] 🔇 ограничен(а)."));
+    assert!(body.contains("<tg-time unix=") && body.contains("format=\"dt\""));
+    assert!(body.contains("• <b>Причина:</b> &lt;проверка&gt;&amp;"));
+    let first = callback_for(&notice, "✅ Снять ограничение");
+    f.click(-1001, 11, &first).await?;
+    f.click(-2002, 10, &first).await?;
+    f.click(-1001, 10, &first.replace(":unmute", ":unban"))
+        .await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 1);
+    f.message(-1001, 10, 2, "/mute 42 1m").await?;
+    let second = callback_for(
+        &f.requests("sendMessage").pop().unwrap(),
+        "✅ Снять ограничение",
+    );
+    assert_ne!(first, second);
+    f.click(-1001, 10, &first).await?;
+    live.borrow_mut()["can_send_photos"] = json!(true);
+    f.click(-1001, 10, &second).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 2);
+    live.borrow_mut()["can_send_photos"] = json!(false);
+    f.click(-1001, 10, &second).await?;
+    f.click(-1001, 10, &second).await?;
+    assert_eq!(f.requests("restrictChatMember").len(), 3);
+    let edits = f.requests("editMessageText");
+    assert_eq!(edits.len(), 1);
+    assert!(text(&edits[0]["text"]).ends_with("~ Ограничения сняты</b>"));
+    assert_eq!(edits[0]["reply_markup"]["inline_keyboard"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn ban_undo_edits_the_notice_and_posts_a_receipt_once() -> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(42);
+    f.message(-1001, 10, 1, "/ban 42 2m проверка").await?;
+    let notice = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&notice["text"]).contains("заблокирован(а)."));
+    let undo = callback_for(&notice, "✅ Разблокировать");
+    f.click(-1001, 10, &undo).await?;
+    f.click(-1001, 10, &undo).await?;
+    assert_eq!(f.requests("unbanChatMember").len(), 1);
+    assert!(
+        text(&f.requests("editMessageText")[0]["text"]).contains("~ Пользователь разблокирован")
+    );
+    assert!(text(&f.requests("sendMessage")[1]["text"]).ends_with("разблокирован(а)."));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_cancel_button_removes_only_its_own_warning_and_cannot_be_replayed() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/warn 42 5m первая").await?;
+    let notice = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&notice["text"]).contains("предупреждён (<b>1/3</b>)"));
+    assert!(text(&notice["text"]).contains("unix=\"400\""));
+    let cancel = callback_for(&notice, "❌ Отмена");
+    f.message(-1001, 10, 2, "/warn 42 вторая").await?;
+    f.click(-1001, 11, &cancel).await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 2);
+    f.click(-1001, 10, &cancel).await?;
+    f.click(-1001, 10, &cancel).await?;
+    assert_eq!(f.app.store.warning_list(-1001, 42)?[0]["reason"], "вторая");
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    let plus = callback_for(&f.requests("editMessageText")[0], "+1");
+    f.click(-1001, 10, &plus).await?;
+    f.click(-1001, 10, &plus).await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 2);
+    let minus = callback_for(&f.requests("editMessageText")[1], "-1");
+    f.click(-1001, 10, &minus).await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 1);
+    let reset = callback_for(&f.requests("editMessageText")[2], "Сброс предупреждений");
+    f.click(-1001, 10, &reset).await?;
+    assert_eq!(f.app.store.member(-1001, 42)?["warns"], 0);
+    let last = f.requests("editMessageText").pop().unwrap();
+    assert!(text(&last["text"]).contains("нет предупреждений!"));
+    assert_eq!(
+        last["reply_markup"]["inline_keyboard"][0]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}

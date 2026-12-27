@@ -1,5 +1,5 @@
 use crate::{api::Api, settings};
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use serde_json::{Value, json};
 use tgmoderator::{commands, engine, storage::Store};
 
@@ -193,139 +193,6 @@ impl Context<'_> {
         }
     }
 
-    async fn sanction(&self, id: i64, action: &str, seconds: i64) -> Result<String> {
-        ensure!(
-            seconds == 0 || (30..=31_536_000).contains(&seconds),
-            "Укажите срок от 30 секунд до 365 дней."
-        );
-        let mut body = json!({"chat_id":self.group(),"user_id":id});
-        // Short restrictions must still be at least 30 seconds in the future
-        // when Telegram receives them, even after slow membership lookups.
-        let until = if seconds > 0 {
-            chrono::Utc::now().timestamp() + seconds.max(35)
-        } else {
-            0
-        };
-        let label = match action {
-            "mute" | "unmute" => {
-                body["permissions"] = permissions(action == "unmute");
-                body["use_independent_chat_permissions"] = json!(true);
-                if action == "mute" {
-                    body["until_date"] = json!(until)
-                }
-                self.api.call("restrictChatMember", body).await?;
-                if action == "mute" {
-                    "🔇 Ограничен"
-                } else {
-                    "🔊 Ограничения сняты"
-                }
-            }
-            "ban" => {
-                body["until_date"] = json!(until);
-                self.api.call("banChatMember", body).await?;
-                "🚫 Заблокирован"
-            }
-            "kick" | "unban" => {
-                // unbanChatMember without only_if_banned kicks a present user and
-                // leaves them free to rejoin, without a two-step permanent ban.
-                body["only_if_banned"] = json!(action == "unban");
-                self.api.call("unbanChatMember", body).await?;
-                if action == "kick" {
-                    "👢 Исключён"
-                } else {
-                    "✅ Разблокирован"
-                }
-            }
-            _ => bail!("Неизвестный тип наказания."),
-        };
-        let suffix = if seconds > 0 && matches!(action, "mute" | "ban") {
-            format!(" на {seconds} с")
-        } else {
-            String::new()
-        };
-        Ok(format!("{label}{suffix} · {id}"))
-    }
-
-    pub async fn punish(
-        &self,
-        id: i64,
-        action: &str,
-        seconds: i64,
-        reason: &str,
-    ) -> Result<String> {
-        let chat = self.group();
-        ensure!(id > 0 && self.bot["id"] != id, "Недопустимый получатель.");
-        let live = self
-            .api
-            .call("getChatMember", json!({"chat_id":chat,"user_id":id}))
-            .await?;
-        let local = self.store.member(chat, id)?;
-        ensure!(
-            live["user"]["id"] == id
-                && !matches!(text(&live["status"]), "creator" | "administrator")
-                && matches!(text(&local["role"]), "" | "user" | "free"),
-            "Нельзя применить действие к сотруднику группы."
-        );
-        if matches!(action, "kick" | "mute" | "warn") {
-            ensure!(present(&live), "Пользователь не состоит в группе.")
-        }
-        if local.is_null() && present(&live) {
-            self.store.observe(chat, &live["user"], self.now, "seen")?;
-        }
-        let mut summary = if matches!(action, "warn" | "unwarn") {
-            let limit = num(&self.config["warnLimit"]).max(1);
-            let n = if action == "warn" {
-                let expires = if seconds > 0 { self.now + seconds } else { 0 };
-                self.store
-                    .add_warning(
-                        chat,
-                        id,
-                        self.actor(),
-                        self.now,
-                        expires,
-                        &reason.chars().take(700).collect::<String>(),
-                    )?
-                    .1
-            } else {
-                self.store.remove_latest_warning(chat, id)?;
-                num(&self.store.member(chat, id)?["warns"])
-            };
-            let mut answer = format!("❗ Предупреждения · {id} · {n}/{limit}");
-            if action == "warn" && n >= limit {
-                let outcome = self
-                    .sanction(
-                        id,
-                        text(&self.config["warnAction"]),
-                        num(&self.config["duration"]),
-                    )
-                    .await;
-                match outcome {
-                    Ok(s) => {
-                        self.store.reset_warnings(chat, id, limit)?;
-                        answer.push_str(&format!("\n{s}"));
-                    }
-                    Err(e) => answer.push_str(&format!("\nНе удалось применить наказание. {e}")),
-                }
-            }
-            answer
-        } else {
-            self.sanction(id, action, seconds).await?
-        };
-        if !reason.is_empty() {
-            summary.push_str(&format!(
-                "\nПричина — {}",
-                reason.chars().take(700).collect::<String>()
-            ));
-        }
-        let source = if self.actor() == id {
-            "Автомодерация".to_string()
-        } else {
-            format!("Модератор {}", self.actor())
-        };
-        self.log(&format!("{source}\n{summary}")).await;
-        Ok(summary)
-    }
-
     async fn decision(
         &self,
         join: bool,
@@ -382,16 +249,16 @@ impl Context<'_> {
             .punish(
                 self.actor(),
                 text(&hit["action"]),
-                num(&hit["seconds"]),
+                if hit["action"] == "warn" {
+                    num(&self.config["autoWarnDuration"])
+                } else {
+                    num(&hit["seconds"])
+                },
                 text(&hit["reason"]),
             )
             .await?;
         if self.config["silent"] != true {
-            let mut notice = json!({"text":result});
-            if let Some(topic) = self.config["defaultTopic"].as_i64() {
-                notice["message_thread_id"] = topic.into();
-            }
-            self.api.send(self.group(), notice).await?;
+            self.send_notice(result, true).await?;
         }
         Ok(())
     }
