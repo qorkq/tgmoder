@@ -98,6 +98,7 @@ fn transferable(key: &str, defaults: &Value) -> bool {
                 | "guardQuestion"
                 | "guardAnswers"
                 | "guardWelcomeLocation"
+                | "approvalWelcome"
                 | "guardPenalty"
         )
 }
@@ -111,18 +112,81 @@ fn portable(mut cfg: Value) -> Value {
     cfg
 }
 
-fn proposed(mut destination: Value, snapshot: &Value, same: bool) -> Result<Value> {
-    let polls = destination.clone();
+// The immutable snapshot stays private. The owner chooses which sections
+// can replace destination fields when the one-time preview is confirmed.
+const PARTS: &[(&str, &str)] = &[
+    ("settings", "Настройки"),
+    ("commands", "Команды"),
+    ("stickers", "Стикеры и GIF"),
+    ("captcha", "Капча и страж"),
+    ("welcome", "Приветствие"),
+    ("rules", "Правила"),
+];
+
+fn section(key: &str) -> &'static str {
+    match key {
+        "welcome"
+        | "welcomeOn"
+        | "welcomeOnce"
+        | "welcomeClean"
+        | "approvalWelcome"
+        | "guardWelcome"
+        | "guardWelcomeLocation" => "welcome",
+        "rules" | "accessRules" => "rules",
+        "custom" | "aliases" | "replies" | "responseOptions" => "commands",
+        "magic" | "magicOn" | "blockedMedia" => "stickers",
+        "botGuard" | "approval" => "captcha",
+        k if k.starts_with("captcha") || k.starts_with("guard") => "captcha",
+        _ => "settings",
+    }
+}
+
+// Older snapshots do not have a selection. They transfer every section.
+fn include(backup: &Value, part: &str) -> bool {
+    backup["include"][part] != false
+}
+
+const MEDIA: &[&str] = &["formatting", "attachments", "buttons"];
+
+fn transfer_plan(current: &Value, backup: &Value, same: bool) -> Result<Value> {
+    let mut destination = current.clone();
+    let snapshot = portable(backup["config"].clone());
     let defaults = settings::defaults();
     let obj = destination.as_object_mut().context(EXPIRED)?;
-    obj.retain(|k, _| !transferable(k, &defaults));
-    obj.extend(
-        portable(snapshot.clone())
-            .as_object()
-            .context(EXPIRED)?
-            .clone(),
-    );
-    if !same {
+    let fields = snapshot.as_object().context(EXPIRED)?;
+    let selected = |key: &str| include(backup, section(key));
+    let full = |key: &str| !MEDIA.contains(&key) && selected(key);
+    obj.retain(|key, _| !transferable(key, &defaults) || !full(key));
+    for (key, value) in fields {
+        if full(key) {
+            obj.insert(key.clone(), value.clone());
+        }
+    }
+    // A template owns its formatting, article, attachments and buttons.
+    // Copy or remove each field in these shared maps independently.
+    for &family in MEDIA {
+        let mut map = current[family].as_object().cloned().unwrap_or_default();
+        map.retain(|k, _| !selected(k));
+        if let Some(incoming) = snapshot[family].as_object() {
+            map.extend(
+                incoming
+                    .iter()
+                    .filter(|(k, _)| selected(k))
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+        }
+        if map.is_empty() {
+            if current
+                .get(family)
+                .is_some_and(|v| v.as_object().is_some_and(|a| !a.is_empty()))
+            {
+                obj.remove(family);
+            }
+        } else {
+            obj.insert(family.to_owned(), Value::Object(map));
+        }
+    }
+    if !same && include(backup, "settings") {
         // Transferring a draft or an old announcement must never silently
         // start posting in a new chat. Its owner can review and re-enable it.
         obj.retain(|key, _| !key.starts_with("repeatTopic"));
@@ -142,9 +206,12 @@ fn proposed(mut destination: Value, snapshot: &Value, same: bool) -> Result<Valu
             }
         }
     }
-    repeat::poll::preserve(&polls, &mut destination);
+    if include(backup, "settings") {
+        repeat::poll::preserve(current, &mut destination);
+    }
     for (enabled, kind) in [("captcha", "captchaMode"), ("guardCaptcha", "guardMode")] {
-        if destination[enabled] == true
+        if include(backup, "captcha")
+            && destination[enabled] == true
             && let Some(error) = web_config::missing(text(&destination[kind]))
         {
             anyhow::bail!(error);
@@ -173,6 +240,48 @@ fn button(label: &str, op: &str, token: &str) -> Value {
     json!({"text":label,"callback_data":format!("savecfg:{op}:{token}")})
 }
 
+fn included_text(backup: &Value) -> String {
+    PARTS
+        .iter()
+        .map(|(part, label)| {
+            let action = if include(backup, part) {
+                "из копии"
+            } else {
+                "оставить как в группе"
+            };
+            format!("• {label} — {action}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn backup_message(token: &str, ticket: &Value) -> Value {
+    let cfg = &ticket["config"];
+    let expires = num(&ticket["created"]).saturating_add(LIFETIME);
+    let revision = text(&ticket["revision"]);
+    let body = format!(
+        "💾 <b>Копия настроек</b>\n\nГруппа «{}»\n{}\nДействует до {}.\n\n<b>Что перенести</b>\n{}\n\nВ раздел «Команды» входят автоответы и псевдонимы, а в «Стикеры и GIF» — привязки и блокировки. Правила и приветствие переносятся вместе с оформлением. Изменение выбора отменит прошлый предпросмотр.\n\nПерешлите это сообщение в нужную группу или отправьте туда команду ниже. Перед изменениями я пришлю вам список отличий. Восстановить копию можете только вы.\n\n<code>/restore {token}</code>",
+        escape(text(&ticket["name"])),
+        summary(cfg),
+        timestamp(expires, num(&cfg["timezone"])),
+        included_text(ticket)
+    );
+    let choices = PARTS
+        .iter()
+        .map(|(part, label)| {
+            let icon = if include(ticket, part) { "✅" } else { "❌" };
+            button(
+                &format!("{icon} {label}"),
+                &format!("{part}.{revision}"),
+                token,
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut rows: Vec<_> = choices.chunks(2).map(|row| row.to_vec()).collect();
+    rows.push(vec![button("🗑 Удалить копию", "revoke", token)]);
+    json!({"text":body,"parse_mode":"HTML","reply_markup":{"inline_keyboard":rows}})
+}
+
 impl App {
     pub(crate) async fn create_backup(&self, ctx: &Context<'_>) -> Result<()> {
         self.require_founder(ctx.group(), ctx.actor()).await?;
@@ -183,21 +292,12 @@ impl App {
         let snapshot = portable(self.config(ctx.group())?);
         let until = ctx.now + LIFETIME;
         let title = text(&ctx.chat["title"]);
-        let body = format!(
-            "💾 <b>Копия настроек</b>\n\nГруппа «{}»\n{}\nДействует до {}.\n\nПерешлите это сообщение в нужную группу или отправьте туда команду ниже. Перед изменениями я пришлю вам список отличий. Восстановить копию можете только вы.\n\n<code>/restore {token}</code>",
-            escape(title),
-            summary(&snapshot),
-            timestamp(until, num(&ctx.config["timezone"]))
-        );
-        let data = json!({"user":ctx.actor(),"source":ctx.group(),"name":title,"config":snapshot,"created":ctx.now});
+        let data = json!({"user":ctx.actor(),"source":ctx.group(),"name":title,"config":snapshot,"created":ctx.now,
+            "revision":&id()[..12],"include":{}});
         self.store.put(&key, &data, until)?;
         let message = self
             .api
-            .send(
-                ctx.actor(),
-                json!({"text":body,"parse_mode":"HTML","reply_markup":{
-           "inline_keyboard":[[button("🗑 Удалить копию","revoke",&token)]]}}),
-            )
+            .send(ctx.actor(), backup_message(&token, &data))
             .await;
         let sent = match message {
             Ok(msg) => msg,
@@ -245,11 +345,11 @@ impl App {
         self.require_founder(source, ctx.actor()).await?;
         let target = self.restore_access(ctx.actor(), group).await?;
         let current = self.config(group)?;
-        let next = proposed(current.clone(), &backup["config"], source == group)?;
+        let next = transfer_plan(&current, &backup, source == group)?;
         let mut changed = Vec::new();
         for (label, fields) in [
             (
-                "правила и приветствия",
+                "шаблоны и оформление",
                 &[
                     "rules",
                     "welcome",
@@ -308,7 +408,9 @@ impl App {
                 .await?;
             return Ok(());
         }
-        let note = if source != group {
+        let note = if !include(&backup, "settings") {
+            "Публикации по расписанию останутся без изменений.\n"
+        } else if source != group {
             "Публикации по расписанию перенесу выключенными. Проверьте тексты перед запуском.\n"
         } else {
             ""
@@ -319,15 +421,16 @@ impl App {
             format!("В том числе {}.\n", changed.join(", "))
         };
         let body = format!(
-            "💾 <b>Восстановление настроек</b>\n\nИз группы «{}»\nВ группу «{}» [<code>{group}</code>]\n\nЧисло изменений — {count}.\n{list}{}\n\n{note}Опросы этой группы останутся на своих местах в расписании. Сохраню роли, предупреждения, чёрный список, привязанные чаты, темы и доступ администраторов.\n\nПодтвердите в течение трёх минут. Отменить восстановление можно будет в течение десяти минут, пока настройки не менялись.",
+            "💾 <b>Восстановление настроек</b>\n\nИз группы «{}»\nВ группу «{}» [<code>{group}</code>]\n\nЧисло изменений — {count}.\n{list}{}\n\n{}\n\n{note}Опросы этой группы останутся на своих местах в расписании. Сохраню роли, предупреждения, чёрный список, привязанные чаты, темы и доступ администраторов.\n\nПодтвердите в течение трёх минут. Отменить восстановление можно будет в течение десяти минут, пока настройки не менялись.",
             escape(text(&backup["name"])),
             escape(text(&target["title"])),
-            summary(&next)
+            summary(&next),
+            included_text(&backup)
         );
         let token = id();
         let sent = self.api.send(ctx.actor(),json!({"text":body,"parse_mode":"HTML","reply_markup":{
            "inline_keyboard":[[button("Нет, отменить","cancel",&token),button("✅ Восстановить","yes",&token)]]}})).await?;
-        let state = json!({"user":ctx.actor(),"message":sent["message_id"],"source":source,"code":code,"group":group,
+        let state = json!({"user":ctx.actor(),"message":sent["message_id"],"source":source,"code":code,"group":group,"revision":backup["revision"],"reschedule":include(&backup,"settings"),
             "before":self.store.config(group)?,"after":next,"name":target["title"]});
         // Another settings update may have arrived while the preview was sent.
         ensure!(
@@ -358,7 +461,10 @@ impl App {
                 && num(&msg["message_id"]) > 0,
             "{STALE}"
         );
-        let key = if op == "revoke" {
+        let choice = op
+            .split_once('.')
+            .filter(|(part, _)| PARTS.iter().any(|(name, _)| name == part));
+        let key = if op == "revoke" || choice.is_some() {
             format!("backup:{token}")
         } else {
             format!("restore:{token}")
@@ -368,6 +474,32 @@ impl App {
             ticket["message"] == msg["message_id"] && ticket["user"] == actor,
             "{STALE}"
         );
+        if let Some((part, revision)) = choice {
+            ensure!(
+                revision.len() == 12
+                    && ticket["revision"] == revision
+                    && ticket["config"].is_object(),
+                "{STALE}"
+            );
+            self.require_founder(num(&ticket["source"]), actor).await?;
+            let until = num(&ticket["created"]).saturating_add(LIFETIME);
+            let mut revised = ticket.clone();
+            revised["include"][part] = json!(!include(&ticket, part));
+            ensure!(
+                PARTS.iter().any(|(section, _)| include(&revised, section)),
+                "Выберите хотя бы один раздел для переноса."
+            );
+            revised["revision"] = json!(&id()[..12]);
+            ensure!(
+                until > now && self.store.replace_state(&key, &ticket, &revised, until)?,
+                "{STALE}"
+            );
+            if let Err(e) = self.edit(msg, backup_message(token, &revised)).await {
+                self.store.replace_state(&key, &revised, &ticket, until)?;
+                return Err(e);
+            }
+            return Ok(String::new());
+        }
         if op == "revoke" || (op == "cancel" && ticket["undo"] != true) {
             ensure!(self.store.consume_preview(&key, &ticket, now)?, "{STALE}");
             let line = if op == "revoke" {
@@ -397,7 +529,9 @@ impl App {
             "Настройки изменились или копия уже недоступна. Запросите новый предпросмотр."
         );
         let cfg = self.config(group)?;
-        self.schedule_repeats(group, &cfg, now)?;
+        if ticket["reschedule"] != false {
+            self.schedule_repeats(group, &cfg, now)?;
+        }
         let title = escape(text(&chat["title"]));
         let body = if undo {
             format!("↩️ В группе «{title}» возвращены прежние настройки.")
@@ -458,7 +592,7 @@ mod poll_tests {
         let other = json!({"repeatText":"чужой текст","repeatEnabled1":true,"repeatMinutes":33,
             "attachments":{"repeatText":{"file_id":"xyz"}},"buttons":{"repeatText":[[{"text":"Чужая"}]]}});
         for same in [false, true] {
-            let restored = proposed(cfg.clone(), &other, same)?;
+            let restored = transfer_plan(&cfg, &json!({"config":other}), same)?;
             assert_eq!(restored["repeatPoll1"], cfg["repeatPoll1"]);
             assert_eq!(restored["repeatTopic1"], 11);
             assert_eq!(restored["repeatDays1"], json!([1, 3]));
@@ -467,6 +601,80 @@ mod poll_tests {
             assert!(restored["attachments"]["repeatText"].is_null());
             assert!(restored["buttons"]["repeatText"].is_null());
             assert_eq!(restored["repeatText"], "");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+    #[test]
+    fn all_nonempty_combinations_keep_unselected_sections_in_place() -> Result<()> {
+        let source = json!({"rules":"A","welcome":"A","welcomeOn":true,"goodbye":"A","goodbyeOn":true,
+            "custom":{"greet":"A"},"aliases":{"greet":"hello"},"replies":{"word":"A"},"responseOptions":{"custom":{"greet":{"staff":true}}},
+            "magic":{"id":"A"},"blockedMedia":{"entry":{"token":"A"}},"magicOn":true,"approval":"manual",
+            "botGuard":true,"guardRules":true,"guardMode":"quiz","guardQuestion":"A","captchaMode":"button",
+            "formatting":{"welcome":{"tag":"A"},"rules":{"tag":"A"},"goodbye":{"tag":"A"}},
+            "buttons":{"welcome":[["A"]],"rules":[["A"]],"goodbye":[["A"]]},
+            "attachments":{"welcome":{"file_id":"A"},"rules":{"file_id":"A"},"goodbye":{"file_id":"A"}},
+            "repeatEnabled1":true,"repeatText":"Other","repeatTopic1":488,"logChat":-500,"namedRoles":{"foreign":{}}});
+        let local = json!({"rules":"B","welcome":"B","welcomeOn":false,"goodbye":"B","goodbyeOn":false,
+            "custom":{"greet":"B"},"aliases":{"test":"info"},"replies":{"word":"B"},"responseOptions":{"custom":{"greet":{"staff":false}}},
+            "magic":{"id":"B"},"blockedMedia":{"entry":{"token":"B"}},"magicOn":false,"approval":"decline",
+            "botGuard":false,"guardRules":false,"guardMode":"math","guardQuestion":"B","captchaMode":"presentation",
+            "formatting":{"welcome":{"tag":"B"},"rules":{"tag":"B"},"goodbye":{"tag":"B"}},
+            "buttons":{"welcome":[["B"]],"rules":[["B"]],"goodbye":[["B"]]},
+            "attachments":{"welcome":{"file_id":"B"},"rules":{"file_id":"B"},"goodbye":{"file_id":"B"}},
+            "repeatEnabled1":true,"repeatText":"Local","repeatTopic1":888,"logChat":-900,"namedRoles":{"local":{}}});
+        let fields = [
+            ("settings", &["goodbye", "goodbyeOn", "repeatText"][..]),
+            (
+                "commands",
+                &["custom", "aliases", "replies", "responseOptions"][..],
+            ),
+            ("stickers", &["magic", "blockedMedia", "magicOn"][..]),
+            (
+                "captcha",
+                &[
+                    "approval",
+                    "botGuard",
+                    "guardRules",
+                    "guardMode",
+                    "guardQuestion",
+                    "captchaMode",
+                ][..],
+            ),
+            ("welcome", &["welcome", "welcomeOn"][..]),
+            ("rules", &["rules"][..]),
+        ];
+        for bits in 1..(1 << PARTS.len()) {
+            let mut backup = json!({"config":source});
+            for (i, (part, _)) in PARTS.iter().enumerate() {
+                backup["include"][*part] = json!(bits & (1 << i) != 0);
+            }
+            let result = transfer_plan(&local, &backup, false)?;
+            for (part, keys) in fields {
+                let expected = if include(&backup, part) {
+                    &source
+                } else {
+                    &local
+                };
+                for &k in keys {
+                    assert_eq!(result[k], expected[k], "Selection {bits}, {part} / {k}");
+                    if matches!(k, "welcome" | "rules" | "goodbye") {
+                        for &f in MEDIA {
+                            assert_eq!(result[f][k], expected[f][k], "{bits}: {f} / {k}");
+                        }
+                    }
+                }
+            }
+            assert_eq!(result["repeatEnabled1"], !include(&backup, "settings"));
+            if !include(&backup, "settings") {
+                assert_eq!(result["repeatTopic1"], 888)
+            }
+            assert_eq!(result["logChat"], -900);
+            assert_eq!(result["namedRoles"], local["namedRoles"]);
         }
         Ok(())
     }

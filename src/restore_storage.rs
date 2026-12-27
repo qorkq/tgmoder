@@ -20,6 +20,7 @@ impl Store {
             let backup = self.get(&format!("backup:{code}"), now)?;
             if backup["user"] != ticket["user"]
                 || backup["source"] != ticket["source"]
+                || backup["revision"] != ticket["revision"]
                 || !backup["config"].is_object()
             {
                 return Ok(false);
@@ -33,10 +34,12 @@ impl Store {
         Self::write_settings(&tx, group, after)?;
         // A schedule with the same numeric interval may hold a message count
         // from the previous group policy. Start the new schedule afresh.
-        tx.execute(
-            "DELETE FROM state WHERE key GLOB ?1",
-            params![format!("repeat:{group}:*")],
-        )?;
+        if ticket["reschedule"] != false {
+            tx.execute(
+                "DELETE FROM state WHERE key GLOB ?1",
+                params![format!("repeat:{group}:*")],
+            )?;
+        }
         tx.commit()?;
         Ok(true)
     }

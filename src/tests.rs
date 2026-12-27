@@ -5863,3 +5863,160 @@ async fn late_delivery_of_a_join_request_never_displaces_a_group_captcha() -> Re
     assert!(f.requests("deleteMessage").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn backup_sections_preserve_local_content_and_invalidate_old_previews() -> Result<()> {
+    for (welcome, rules) in [(false, true), (true, false), (false, false)] {
+        let mut f = Fixture::new()?;
+        f.track_target(20).borrow_mut()["status"] = json!("creator");
+        let source = json!({"rules":"Правила источника","accessRules":"private","welcome":"Здравствуй","welcomeOn":true,
+            "welcomeClean":true,"welcomeOnce":true,"approvalWelcome":"private","guardWelcome":true,"guardWelcomeLocation":"private",
+            "attachments":{"welcome":{"type":"photo","file_id":"newW"},"rules":{"type":"photo","file_id":"newR"},"goodbye":{"file_id":"newG"}},
+            "buttons":{"welcome":[[{"text":"новая","url":"https://example.org/"}]],"goodbye":[[{"text":"До встречи"}]]},
+            "formatting":{"welcome":{"article":{"blocks":[]}},"rules":[{"type":"italic","offset":0,"length":2}]},
+            "goodbye":"До свидания","custom":{"ok":"Принято"}});
+        let target = json!({"rules":"Наши правила","accessRules":"off","welcome":"Привет","welcomeOn":false,
+            "welcomeClean":false,"welcomeOnce":false,"approvalWelcome":"group","guardWelcome":false,"welcomeTopic":88,
+            "attachments":{"rules":{"type":"document","file_id":"oldR"}},
+            "buttons":{"rules":[[{"text":"Сайт группы","url":"https://example.com/"}]]},
+            "formatting":{"welcome":[{"type":"bold","offset":0,"length":3}],"rules":{"article":{"blocks":[{"text":"Наши правила"}]}}}});
+        f.app.store.save(-1001, &source, 95)?;
+        f.app.store.save(-2002, &target, 95)?;
+        let (mut panel, code) = f.private_backup(20).await?;
+        let old = f.preview_restore(20, &code).await?;
+        for (on, label) in [(welcome, "✅ Приветствие"), (rules, "✅ Правила")]
+        {
+            if on {
+                continue;
+            }
+            let toggle = callback_for(&panel, label);
+            assert!(toggle.len() <= 64);
+            f.click(20, 20, &toggle).await?;
+            panel = f.requests("editMessageText").pop().unwrap();
+            assert!(
+                panel["reply_markup"]
+                    .to_string()
+                    .contains(&label.replace("✅", "❌"))
+            );
+            assert!(text(&panel["text"]).contains(&code));
+            let before = f.app.store.get(&format!("backup:{code}"), 100)?;
+            f.click(20, 20, &toggle).await?;
+            assert_eq!(f.app.store.get(&format!("backup:{code}"), 100)?, before);
+        }
+        f.click(20, 20, &callback_for(&old, "✅ Восстановить"))
+            .await?;
+        assert_eq!(f.app.store.config(-2002)?, target);
+        let fresh = f.preview_restore(20, &code).await?;
+        assert!(text(&fresh["text"]).contains("оставить как в группе"));
+        f.click(20, 20, &callback_for(&fresh, "✅ Восстановить"))
+            .await?;
+        let dest = f.app.config(-2002)?;
+        for (part, on) in [("welcome", welcome), ("rules", rules), ("goodbye", true)] {
+            let expected = if on { &source } else { &target };
+            assert_eq!(dest[part], expected[part]);
+            for family in ["formatting", "attachments", "buttons"] {
+                assert_eq!(
+                    dest[family][part], expected[family][part],
+                    "{part}/{family}"
+                );
+            }
+        }
+        for f in [
+            "welcomeOn",
+            "welcomeOnce",
+            "welcomeClean",
+            "approvalWelcome",
+            "guardWelcome",
+            "guardWelcomeLocation",
+        ] {
+            assert_eq!(dest[f], if welcome { &source } else { &target }[f], "{f}");
+        }
+        assert_eq!(dest["accessRules"], if rules { "private" } else { "off" });
+        assert_eq!(dest["custom"]["ok"], "Принято");
+        assert_eq!(dest["welcomeTopic"], 88);
+        let undo = callback_for(
+            &f.requests("editMessageText").pop().unwrap(),
+            "↩️ Вернуть прежние настройки",
+        );
+        f.click(20, 20, &undo).await?;
+        assert_eq!(f.app.store.config(-2002)?, target);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn backup_selection_requires_the_same_private_owner_and_never_extends_expiration()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.track_target(20);
+    owner.borrow_mut()["status"] = json!("creator");
+    let (msg, code) = f.private_backup(20).await?;
+    let key = format!("backup:{code}");
+    let before = f.app.store.get(&key, 100)?;
+    let choice = callback_for(&msg, "✅ Правила");
+    f.click(10, 10, &choice).await?;
+    f.click(-1001, 20, &choice).await?;
+    owner.borrow_mut()["status"] = json!("member");
+    f.click(20, 20, &choice).await?;
+    assert_eq!(f.app.store.get(&key, 100)?, before);
+    owner.borrow_mut()["status"] = json!("creator");
+    let q = json!({"callback_query":{"id":"a","from":{"id":20},"data":choice,"message":{"chat":chat_info(20),"from":{"id":999},"message_id":88}}});
+    f.app.update(&q, 600000).await?;
+    assert_eq!(f.app.store.get(&key, 604899)?["include"]["rules"], false);
+    assert!(f.app.store.get(&key, 604900)?.is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn importing_just_commands_keeps_publication_deadlines_and_rejects_an_empty_selection()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    f.track_target(20).borrow_mut()["status"] = json!("creator");
+    let local = json!({"custom":{"old":"old"},"repeatText":"Local","repeatEnabled1":true,"repeatMinutes":10,
+        "guardMode":"math","rules":"Local","welcome":"Local","blockedMedia":{"id":"local"}});
+    f.app.store.save(
+        -1001,
+        &json!({"custom":{"new":"new"},"repeatText":"Other","magic":{"id":"warn"},"captcha":true}),
+        90,
+    )?;
+    f.app.store.save(-2002, &local, 90)?;
+    let schedule = json!({"slot":1,"next":656,"count":23,"chat":-2002,"last":99});
+    f.app.store.put("repeat:-2002:1", &schedule, 656)?;
+    let (mut panel, code) = f.private_backup(20).await?;
+    for label in [
+        "✅ Настройки",
+        "✅ Капча и страж",
+        "✅ Правила",
+        "✅ Приветствие",
+        "✅ Стикеры и GIF",
+    ] {
+        let data = callback_for(&panel, label);
+        assert!(data.len() <= 64);
+        f.click(20, 20, &data).await?;
+        panel = f.requests("editMessageText").pop().unwrap();
+    }
+    let one = f.app.store.get(&format!("backup:{code}"), 100)?;
+    f.click(20, 20, &callback_for(&panel, "✅ Команды")).await?;
+    assert_eq!(
+        f.requests("answerCallbackQuery").last().unwrap()["show_alert"],
+        true
+    );
+    assert_eq!(f.app.store.get(&format!("backup:{code}"), 100)?, one);
+    let preview = f.preview_restore(20, &code).await?;
+    assert!(text(&preview["text"]).contains("расписанию останутся без изменений"));
+    f.click(20, 20, &callback_for(&preview, "✅ Восстановить"))
+        .await?;
+    let result = f.app.config(-2002)?;
+    assert_eq!(result["custom"], json!({"new":"new"}));
+    assert_eq!(result["blockedMedia"], local["blockedMedia"]);
+    assert_eq!(result["repeatText"], "Local");
+    assert_eq!(f.app.store.get("repeat:-2002:1", 0)?, schedule);
+    let undo = callback_for(
+        &f.requests("editMessageText").pop().unwrap(),
+        "↩️ Вернуть прежние настройки",
+    );
+    f.click(20, 20, &undo).await?;
+    assert_eq!(f.app.store.config(-2002)?, local);
+    assert_eq!(f.app.store.get("repeat:-2002:1", 0)?, schedule);
+    Ok(())
+}
