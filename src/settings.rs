@@ -748,6 +748,11 @@ impl Field {
                     if !valid {
                         return None;
                     }
+                    let s = if matches!(self.kind, Commands) {
+                        crate::commands::canonical(&s).to_string()
+                    } else {
+                        s
+                    };
                     if !values.contains(&s) {
                         values.push(s)
                     }
@@ -1325,6 +1330,17 @@ pub fn settings(chat: &Value, config: &Value, page: &str) -> Value {
 mod tests {
     use super::*;
     use std::collections::{BTreeSet, VecDeque};
+
+    #[test]
+    fn permission_overrides_apply_to_all_aliases() {
+        let (config, _) = change(
+            &defaults(),
+            "adminOnly",
+            Some("мут, mute, admin, жалоба, report"),
+        )
+        .unwrap();
+        assert_eq!(config["adminOnly"], json!(["mute", "report"]));
+    }
 
     fn chat() -> Value {
         json!({"id":-1001234567890123_i64, "title":"<script> & Группа"})

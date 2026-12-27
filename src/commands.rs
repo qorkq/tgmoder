@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 const MAX_DURATION: u32 = 365 * 86_400;
 
-fn canonical(name: &str) -> &str {
+pub fn canonical(name: &str) -> &str {
     match name {
         "старт" => "start",
         "помощь" | "команды" => "help",
@@ -26,7 +26,7 @@ fn canonical(name: &str) -> &str {
         "инфо" | "кто" => "info",
         "инфолс" => "infopvt",
         "админы" | "администраторы" | "модеры" => "staff",
-        "админ" | "жалоба" | "репорт" => "report",
+        "admin" | "админ" | "жалоба" | "репорт" => "report",
         "я" | "профиль" => "me",
         "правила" => "rules",
         "ссылка" => "link",
