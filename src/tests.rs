@@ -844,3 +844,59 @@ async fn private_permission_editor_preserves_unrelated_rights_and_rejects_stale_
     assert_eq!(changes[1]["use_independent_chat_permissions"], true);
     Ok(())
 }
+
+#[tokio::test]
+async fn profile_grants_independent_roles_and_never_promotes_telegram_admins() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let live = f.track_target(42);
+    f.message(-1001, 10, 1, "/info 42").await?;
+    let card = f.requests("sendMessage").pop().unwrap();
+    assert!(text(&card["text"]).contains("#id42"));
+    assert!(text(&card["text"]).contains("Тест &lt;&amp;&gt;"));
+    f.click(-1001, 10, &callback_for(&card, "➰ Роли")).await?;
+    let roles = f.requests("editMessageText").pop().unwrap();
+    let muter = callback_for(&roles, "🙊 Ограничитель");
+    f.click(-1001, 11, &muter).await?;
+    assert!(f.app.store.roles(-1001, 42)?.is_empty());
+    f.click(-1001, 10, &muter).await?;
+    let roles = f.requests("editMessageText").pop().unwrap();
+    f.click(-1001, 10, &callback_for(&roles, "🛃 Очиститель"))
+        .await?;
+    assert_eq!(f.app.store.roles(-1001, 42)?, vec!["cleaner", "muter"]);
+    let group = json!({"id":-1001});
+    let target = json!({"id":42});
+    let ctx = f
+        .app
+        .context(&group, &target, &Value::Null, &Value::Null, "muter", 100);
+    assert!(ctx.allowed("del") && ctx.allowed("mute"));
+    assert!(!ctx.allowed("ban") && !ctx.allowed("role"));
+    live.borrow_mut()["status"] = json!("administrator");
+    let roles = f.requests("editMessageText").pop().unwrap();
+    f.click(-1001, 10, &callback_for(&roles, "👷🏻 Модератор"))
+        .await?;
+    assert_eq!(f.app.store.roles(-1001, 42)?, vec!["cleaner", "muter"]);
+    assert!(f.requests("promoteChatMember").is_empty());
+    f.app.store.set_role(-1001, 42, "user")?;
+    assert!(f.app.store.roles(-1001, 42)?.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn private_info_only_moderates_its_source_group() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(-1001, 10, 1, "/infopvt 42").await?;
+    let card = &f.requests("sendMessage")[0];
+    assert_eq!(card["chat_id"], 10);
+    f.click(10, 10, &callback_for(card, "🔇 Ограничить"))
+        .await?;
+    let choice = f.requests("editMessageText").pop().unwrap();
+    let action = callback_for(&choice, "5 мин");
+    f.click(-1001, 10, &action).await?;
+    f.click(10, 10, &action).await?;
+    f.click(10, 10, &action).await?;
+    let restrictions = f.requests("restrictChatMember");
+    assert_eq!(restrictions.len(), 1);
+    assert_eq!(restrictions[0]["chat_id"], -1001);
+    assert_eq!(restrictions[0]["user_id"], 42);
+    Ok(())
+}

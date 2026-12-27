@@ -8,6 +8,9 @@ use crate::{
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 
+#[path = "profile.rs"]
+mod profile;
+
 const STALE: &str = "Кнопка устарела. Запросите сведения об участнике заново.";
 
 struct Card {
@@ -223,6 +226,18 @@ impl App {
         let chat = self.api.call("getChat", json!({"chat_id":group})).await?;
         ensure!(chat["id"] == group, "{STALE}");
         let ctx = self.context(&chat, &q["from"], m, &config, &role, now);
+        if matches!(op, "info" | "roles" | "warnings" | "askmute" | "askban")
+            || op.starts_with("role.")
+            || op.starts_with("apply.")
+        {
+            let live = self
+                .api
+                .call("getChatMember", json!({"chat_id":group,"user_id":id}))
+                .await?;
+            ctx.profile_action(op, &state, &live).await?;
+            self.store.remove(&key)?;
+            return Ok(String::new());
+        }
         let command = match op {
             "more" => "warn",
             "less" | "reset" | "cancel" => "unwarn",

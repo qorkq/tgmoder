@@ -22,7 +22,7 @@ fn flag(v: &Value) -> bool {
     v == true || v == 1
 }
 
-fn label(role: &str) -> &'static str {
+pub(crate) fn label(role: &str) -> &'static str {
     match role {
         "owner" => "Владелец",
         "admin" => "Администратор",
@@ -129,6 +129,7 @@ struct Target {
     member: Value,
     role: String,
     present: bool,
+    status: String,
 }
 
 fn assignable(
@@ -422,6 +423,7 @@ impl Context<'_> {
             member,
             role,
             present,
+            status: status.to_owned(),
         }))
     }
 
@@ -932,18 +934,37 @@ impl Context<'_> {
                             .await?;
                     }
                     "info" | "infopvt" => {
-                        let info = profile(
-                            &target.person,
-                            &target.role,
-                            &target.member,
-                            limit,
-                            self.hide_identities(),
-                        );
-                        if name == "info" {
-                            self.action_reply(&info).await?;
+                        if self.hide_identities() {
+                            let info =
+                                profile(&target.person, &target.role, &target.member, limit, true);
+                            if name == "infopvt" {
+                                self.private_report(&format!("👥 {title}\n{info}"), None)
+                                    .await?;
+                            } else {
+                                self.action_reply(&info).await?;
+                            }
                         } else {
-                            self.private_report(&format!("👥 {title}\n{info}"), None)
-                                .await?;
+                            let dest = if name == "infopvt" {
+                                self.actor()
+                            } else {
+                                self.group()
+                            };
+                            if let Err(e) = self
+                                .info_card(&target.person, &target.status, dest, false)
+                                .await
+                            {
+                                if dest != self.actor() {
+                                    return Err(e);
+                                }
+                                let url = format!(
+                                    "https://t.me/{}?start=private",
+                                    text(&self.bot["username"])
+                                );
+                                self.send("Откройте личный чат со мной и повторите команду.",json!({"reply_markup":{"inline_keyboard":[[{"text":"Открыть бота","url":url}]]}})).await?;
+                            } else if dest == self.actor() {
+                                self.action_reply("📩 Отправлено в личные сообщения.")
+                                    .await?;
+                            }
                         }
                     }
                     _ => self.moderate_member(cmd, &target).await?,
@@ -999,6 +1020,7 @@ mod tests {
             member: Value::Null,
             role: role.to_owned(),
             present: true,
+            status: "member".to_string(),
         }
     }
 

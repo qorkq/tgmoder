@@ -23,6 +23,10 @@ CREATE TABLE IF NOT EXISTS members (
     PRIMARY KEY (chat, id)
 );
 CREATE INDEX IF NOT EXISTS member_handles ON members(chat, username, changed DESC);
+CREATE TABLE IF NOT EXISTS additional_roles (
+    chat INTEGER NOT NULL, member INTEGER NOT NULL, role TEXT NOT NULL,
+    PRIMARY KEY(chat,member,role)
+);
 CREATE TABLE IF NOT EXISTS activity (
     chat INTEGER NOT NULL, day TEXT NOT NULL,
     joins INTEGER NOT NULL, leaves INTEGER NOT NULL,
@@ -155,25 +159,67 @@ impl Store {
     }
 
     pub fn set_role(&self, chat: i64, id: i64, role: &str) -> Result<()> {
+        let roles = if role == "user" {
+            vec![]
+        } else {
+            vec![role.to_string()]
+        };
+        self.set_roles(chat, id, &roles)
+    }
+
+    pub fn roles(&self, chat: i64, id: i64) -> Result<Vec<String>> {
+        let mut stmt = self.0.prepare_cached(
+            "SELECT role FROM members WHERE chat=?1 AND id=?2 AND role!='user'
+            UNION ALL SELECT role FROM additional_roles WHERE chat=?1 AND member=?2 ORDER BY role",
+        )?;
+        Ok(stmt
+            .query_map([chat, id], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn set_roles(&self, chat: i64, id: i64, roles: &[String]) -> Result<()> {
+        // Keep a primary role for legacy lookups, reporting and filter exemptions.
+        const ORDER: &[&str] = &[
+            "cofounder",
+            "moderator",
+            "manager",
+            "muter",
+            "cleaner",
+            "helper",
+            "free",
+        ];
+        let mut selected = ORDER
+            .iter()
+            .copied()
+            .filter(|r| roles.iter().any(|s| s == r))
+            .collect::<Vec<_>>();
         ensure!(
-            matches!(
-                role,
-                "user"
-                    | "free"
-                    | "helper"
-                    | "muter"
-                    | "cleaner"
-                    | "manager"
-                    | "moderator"
-                    | "cofounder"
-            ),
-            "Неизвестная локальная роль"
+            selected.len() == roles.len()
+                && (selected.len() <= 1 || !selected.contains(&"cofounder")),
+            "Неверное сочетание ролей."
         );
-        self.0.execute(
+        let tx = self.write()?;
+        let primary = if selected.is_empty() {
+            "user"
+        } else {
+            selected.remove(0)
+        };
+        tx.execute(
             "INSERT INTO members(chat,id,role) VALUES (?1,?2,?3)
             ON CONFLICT(chat,id) DO UPDATE SET role=excluded.role",
-            params![chat, id, role],
+            params![chat, id, primary],
         )?;
+        tx.execute(
+            "DELETE FROM additional_roles WHERE chat=?1 AND member=?2",
+            [chat, id],
+        )?;
+        for role in selected {
+            tx.execute(
+                "INSERT INTO additional_roles(chat,member,role) VALUES (?1,?2,?3)",
+                params![chat, id, role],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 

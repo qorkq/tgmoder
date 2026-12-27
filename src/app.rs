@@ -100,6 +100,12 @@ impl App {
         let mut config = settings::defaults();
         if let (Some(base), Some(other)) = (config.as_object_mut(), saved.as_object()) {
             base.extend(other.clone());
+            // Existing groups used one duration for filters and the warning limit.
+            if !other.contains_key("warnDuration")
+                && let Some(duration) = other.get("duration")
+            {
+                base.insert("warnDuration".to_owned(), duration.clone());
+            }
         }
         Ok(config)
     }
@@ -161,7 +167,13 @@ impl Context<'_> {
         {
             return false;
         }
-        commands::allowed(&json!({"name":name,"role":self.role})) == true
+        let permits = |role: &str| commands::allowed(&json!({"name":name,"role":role})) == true;
+        permits(self.role)
+            || (!matches!(self.role, "user" | "free")
+                && self
+                    .store
+                    .roles(self.group(), self.actor())
+                    .is_ok_and(|roles| roles.iter().any(|r| permits(r))))
     }
 
     pub async fn send(&self, content: &str, mut extra: Value) -> Result<Value> {
