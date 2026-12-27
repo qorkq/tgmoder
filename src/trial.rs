@@ -18,6 +18,22 @@ const OLD: &str = "Пробная проверка завершилась. За�
 const HELP: &str = "Откройте личный чат со мной, нажмите «Старт» и повторите проверку.";
 
 fn summary(state: &Value, passed: bool) -> String {
+    if state["providerTest"] == true {
+        let service = match text(&state["mode"]) {
+            "turnstile" => "Cloudflare Turnstile",
+            "hcaptcha" => "hCaptcha",
+            "recaptcha" => "Google reCAPTCHA",
+            _ => "Веб-капча",
+        };
+        let outcome = if passed {
+            "✅ Проверка пройдена"
+        } else {
+            "❌ Проверка не пройдена"
+        };
+        return format!(
+            "{outcome} · {service}\n\nЭто была проба. Настройки группы, права и заявки остались без изменений."
+        );
+    }
     let result = if state["guard"] == true && state["declineAll"] == true {
         "В группе включено отклонение всех заявок. При таком режиме задание увидите только вы."
     } else if state["guard"] == true && state["manual"] == true {
@@ -45,6 +61,13 @@ fn summary(state: &Value, passed: bool) -> String {
 }
 
 fn pick(cfg: &Value, scope: &str) -> Result<(&'static str, bool, bool)> {
+    // A provider probe never borrows the group's rules or current decision.
+    match scope {
+        "probe_turnstile" => return Ok(("turnstile", true, false)),
+        "probe_hcaptcha" => return Ok(("hcaptcha", true, false)),
+        "probe_recaptcha" => return Ok(("recaptcha", false, false)),
+        _ => {}
+    }
     let rules = scope == "guard" && cfg["guardRules"] == true;
     let mode = match scope {
         "captcha" => match text(&cfg["captchaMode"]) {
@@ -90,10 +113,13 @@ impl App {
         if let Some(reason) = web_config::missing(mode) {
             anyhow::bail!(reason);
         }
+        let provider_test = scope.starts_with("probe_");
         let web = Provider::parse(mode).is_some() || (guard && web_config::web_url().is_some());
         let next = rules && mode != "rules" && !web;
         let mode = if next { "rules" } else { mode };
-        let timeout = if guard {
+        let timeout = if provider_test {
+            180
+        } else if guard {
             challenges::guard_timeout(cfg)
         } else {
             cfg["captchaTime"].as_i64().unwrap_or(180).clamp(15, 1800)
@@ -102,10 +128,12 @@ impl App {
         ensure!(end > now, OLD);
         let timeout = end - now;
         let ctx = self.context(chat, user, &Value::Null, cfg, "user", now);
-        let title = if guard {
-            "Бот-страж"
-        } else {
-            "Капча"
+        let title = match scope {
+            "probe_turnstile" => "Cloudflare Turnstile",
+            "probe_hcaptcha" => "hCaptcha",
+            "probe_recaptcha" => "Google reCAPTCHA",
+            _ if guard => "Бот-страж",
+            _ => "Капча",
         };
         let label = escape(text(&chat["title"]));
         let header = format!(
@@ -121,7 +149,11 @@ impl App {
             let token = session::new_id();
             let (task, correct) = ctx.web_task(mode, rules, &token, timeout);
             webdata = task;
-            rows.push(vec![session::button(&ctx, &token, true)?]);
+            let mut launch = session::button(&ctx, &token, true)?;
+            if provider_test {
+                launch["text"] = json!("Открыть проверку");
+            }
+            rows.push(vec![launch]);
             (
                 format!("Откройте мини-приложение. На проверку отведено {timeout} сек."),
                 correct,
@@ -176,7 +208,7 @@ impl App {
         } else {
             challenges::value(cfg, "captchaAction", "mute")
         };
-        let state = json!({"trial":true,"nonce":nonce,"message_id":mid,"chat":chat,"user":user,
+        let state = json!({"trial":true,"providerTest":provider_test,"nonce":nonce,"message_id":mid,"chat":chat,"user":user,
             "guard":guard,"mode":mode,"manual":cfg["approval"]=="manual","declineAll":cfg["approval"]=="decline","penalty":penalty,
             "correct":correct,"count":count,"web":webdata,"expires":end,"next":next});
         let previous = self.store.get(&slot, 0)?;
@@ -237,7 +269,9 @@ impl App {
         self.take_trial(state, now).await?;
         let answer = summary(state, passed);
         let group = num(&state["chat"]["id"]);
-        let parent = if state["guard"] == true {
+        let parent = if state["providerTest"] == true {
+            "guard_diagnostics"
+        } else if state["guard"] == true {
             "guard"
         } else {
             "captcha"
@@ -340,5 +374,32 @@ impl App {
             self.api.send(actor,json!({"text":"Напишите несколько слов о себе в ответ на задание, без ссылок и команд."})).await?;
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod provider_tests {
+    use super::*;
+    #[test]
+    fn an_isolated_trial_does_not_inherit_the_group_admission_policy() -> Result<()> {
+        let cfg = json!({"botGuard":true,"guardRules":true,"guardCaptcha":true,"guardMode":"images","captchaMode":"presentation","approval":"decline"});
+        for (scope, mode, guard) in [
+            ("probe_turnstile", "turnstile", true),
+            ("probe_hcaptcha", "hcaptcha", true),
+            ("probe_recaptcha", "recaptcha", false),
+        ] {
+            assert_eq!(pick(&cfg, scope)?, (mode, guard, false));
+            let state = json!({"providerTest":true, "mode":mode, "guard":guard, "manual":true,"declineAll":true,"penalty":"ban"});
+            for passed in [true, false] {
+                let report = summary(&state, passed);
+                assert!(report.contains("остались без изменений"));
+                assert!(!report.contains("отклонение") && !report.contains("заблокирует"));
+                assert_eq!(report.contains("✅"), passed);
+            }
+        }
+        assert!(pick(&cfg, "probe_math").is_err());
+        assert_eq!(pick(&cfg, "guard")?, ("images", true, true));
+        assert_eq!(pick(&cfg, "captcha")?, ("presentation", false, false));
+        Ok(())
     }
 }

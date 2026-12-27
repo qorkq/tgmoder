@@ -77,12 +77,14 @@ impl App {
 
     pub(crate) async fn guard_health(&self, group: i64, cfg: &Value, now: i64) -> Result<Value> {
         let id = num(&self.bot["id"]);
-        let me = self.api.call("getMe", json!({})).await.unwrap_or_default();
-        let rights = self
-            .api
-            .call("getChatMember", json!({"chat_id":group,"user_id":id}))
-            .await
-            .unwrap_or_default();
+        let (me, rights, public) = tokio::join!(
+            self.api.call("getMe", json!({})),
+            self.api
+                .call("getChatMember", json!({"chat_id":group,"user_id":id})),
+            web_config::public_health()
+        );
+        let me = me.unwrap_or_default();
+        let rights = rights.unwrap_or_default();
         let support = if me["id"] == id {
             me["supports_join_request_queries"] == true
         } else {
@@ -91,7 +93,14 @@ impl App {
         let admin = rights["user"]["id"] == id && rights["status"] == "administrator";
         let approve = admin && rights["can_invite_users"] == true;
         let restrict = admin && rights["can_restrict_members"] == true;
-        let web = web_config::web_url().is_some();
+        let web = public.is_some();
+        let health = match public {
+            Some(true) => "✅ Страница проверки отвечает по HTTPS",
+            Some(false) => {
+                "⚠️ Сервер не получил ответ от страницы проверки по HTTPS. Проверьте адрес и соединение."
+            }
+            None => "➖ Адрес мини-приложения не задан",
+        };
         let keys = |mode| flag(web_config::missing(mode).is_none());
         let report = self.store.admission_stats(group, now, 30)?;
         let when = |metric| report.last(metric).map(|t| timestamp(t, cfg));
@@ -130,30 +139,72 @@ impl App {
             _ => "на рассмотрении у администраторов",
         };
         let body = format!(
-            "🕵🏻 <b>Проверка подключения</b>\n\n{} Бот поддерживает запросы стража\n{} Право обрабатывать заявки\n{} Право ограничивать участников\n{} Проверки стража в этой группе\n{} Задан адрес мини-приложения\n\n<b>Ключи и HTTPS</b>\n{} Cloudflare Turnstile\n{} hCaptcha\n{} Google reCAPTCHA\n\n<b>Решение по заявке</b> — {approval}\n\n<b>Что передал Telegram</b>\n{observations}\n\n{next}",
+            "🕵🏻 <b>Проверка подключения</b>\n\n{} Бот поддерживает запросы стража\n{} Право обрабатывать заявки\n{} Право ограничивать участников\n{} Проверки стража в этой группе\n{health}\n\n<b>Адрес и ключи веб-капчи</b>\n{} Cloudflare Turnstile\n{} hCaptcha\n{} Google reCAPTCHA\n\n<b>Решение по заявке</b> — {approval}\n\n<b>Что передал Telegram</b>\n{observations}\n\n{next}",
             flag(support),
             rights_flag(approve),
             rights_flag(restrict),
             flag(cfg["botGuard"] == true),
-            flag(web),
             keys("turnstile"),
             keys("hcaptcha"),
             keys("recaptcha")
         );
+        let mut rows = provider_buttons(group, |mode| web_config::missing(mode).is_none());
+        let note = if rows.is_empty() {
+            ""
+        } else {
+            "\n\nМожно проверить подключённые сервисы в личном чате. Новички не увидят пробу."
+        };
+        rows.extend([
+            vec![json!({"text":"📊 Статистика проверок","callback_data":format!("s:{group}:guard_stats.7")})],
+            vec![json!({"text":"🔄 Проверить ещё раз","callback_data":format!("s:{group}:guard_diagnostics")})],
+            vec![json!({"text":"🔙 Назад","callback_data":format!("s:{group}:guard")})]
+        ]);
         Ok(
-            json!({"text":body,"parse_mode":"HTML","reply_markup":{"inline_keyboard":[
-                [{"text":"📊 Статистика проверок","callback_data":format!("s:{group}:guard_stats.7")}],
-                [{"text":"🔄 Проверить ещё раз","callback_data":format!("s:{group}:guard_diagnostics")}],
-                [{"text":"🔙 Назад","callback_data":format!("s:{group}:guard")}]
-            ]}}),
+            json!({"text":format!("{body}{note}"),"parse_mode":"HTML","reply_markup":{"inline_keyboard":rows}}),
         )
     }
+}
+
+fn provider_buttons(group: i64, ready: impl Fn(&str) -> bool) -> Vec<Vec<Value>> {
+    [
+        ("turnstile", "Cloudflare Turnstile"),
+        ("hcaptcha", "hCaptcha"),
+        ("recaptcha", "Google reCAPTCHA"),
+    ]
+    .into_iter()
+    .filter(|(mode, _)| ready(mode))
+    .map(|(mode, title)| {
+        vec![json!({
+            "text":format!("🧪 Проверить {title}"),
+            "callback_data":format!("try:{group}:probe_{mode}")
+        })]
+    })
+    .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+    #[test]
+    fn only_configured_services_offer_a_personal_test() {
+        let group = -1_000_123_456_789i64;
+        let one = provider_buttons(group, |m| m == "turnstile");
+        assert_eq!(one.len(), 1);
+        assert_eq!(
+            one[0][0]["callback_data"],
+            format!("try:{group}:probe_turnstile")
+        );
+        assert!(provider_buttons(group, |_| false).is_empty());
+        let all = provider_buttons(group, |_| true);
+        assert_eq!(all.len(), 3);
+        assert!(
+            all.iter()
+                .flatten()
+                .all(|b| text(&b["callback_data"]).len() <= 64 && b["url"].is_null())
+        );
+    }
+
     #[tokio::test]
     async fn explicit_opt_in_changes_only_join_support_and_verifies_the_result() -> Result<()> {
         let log = Rc::new(RefCell::new(Vec::new()));
