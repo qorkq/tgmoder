@@ -154,6 +154,7 @@ impl Store {
         let store = Self(conn);
         store.init_warnings()?;
         store.init_history()?;
+        store.clear_departed_roles()?;
         Ok(store)
     }
 
@@ -301,10 +302,7 @@ impl Store {
         let entering = join && previous != Some(1);
         let leaving = leave && previous != Some(-1);
         if leave {
-            tx.execute(
-                "DELETE FROM named_grants WHERE chat=?1 AND member=?2",
-                [chat, id],
-            )?;
+            Self::clear_grants(tx, chat, id)?;
         }
         let membership = i64::from(join) - i64::from(leave);
         if !username.is_empty() {
@@ -319,6 +317,7 @@ impl Store {
                 name=CASE WHEN ?11 THEN excluded.name ELSE members.name END,
                 is_bot=CASE WHEN ?11 THEN excluded.is_bot ELSE members.is_bot END,
                 active=CASE WHEN ?13=0 AND ?8=0 AND members.membership=-1 THEN 0 ELSE excluded.active END,
+                role=CASE WHEN ?13=-1 THEN 'user' ELSE members.role END,
                 membership=CASE WHEN ?13!=0 THEN ?13 WHEN ?8>0 AND members.membership=-1 THEN 0 ELSE members.membership END,
                 messages=members.messages+excluded.messages,
                 last_sent=CASE WHEN ?12 AND members.active=0 THEN 0

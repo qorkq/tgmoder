@@ -164,8 +164,16 @@ impl App {
             }
             self.reconcile_restriction(group, person, new, now).await?;
             if present(old) != present(new) {
-                self.membership(chat, &new["user"], &event["from"], present(new), now)
-                    .await?;
+                let member = if present(new) { new } else { old };
+                self.membership(
+                    chat,
+                    &new["user"],
+                    &event["from"],
+                    present(new),
+                    text(&member["status"]),
+                    now,
+                )
+                .await?;
             }
         } else if let Some(req) = u.get("chat_join_request") {
             let chat = &req["chat"];
@@ -201,6 +209,7 @@ impl App {
         user: &Value,
         inviter: &Value,
         joined: bool,
+        status: &str,
         now: i64,
     ) -> Result<()> {
         let id = num(&chat["id"]);
@@ -210,7 +219,11 @@ impl App {
         }
         let config = self.admission_config(id, now)?;
         let local = self.store.member(id, uid)?;
-        let role = local["role"].as_str().unwrap_or("user");
+        let role = match status {
+            "creator" => "owner",
+            "administrator" => "admin",
+            _ => local["role"].as_str().unwrap_or("user"),
+        };
         let role = if role == "free"
             && !crate::member_cards::exemptions::skips_checks(&self.store, id, uid)?
         {
@@ -359,10 +372,10 @@ impl App {
                     self.store
                         .put(&format!("joinmsg:{id}:{uid}"), &m["message_id"], now + 3600)?;
                 }
-                self.membership(chat, who, user, true, now).await?;
+                self.membership(chat, who, user, true, "", now).await?;
             }
             if let Some(left) = m.get("left_chat_member") {
-                self.membership(chat, left, user, false, now).await?;
+                self.membership(chat, left, user, false, "", now).await?;
             }
             if crate::cleanup::remove_service(m, &self.config(id)?) {
                 self.api

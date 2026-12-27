@@ -4304,3 +4304,86 @@ async fn forwarding_rules_respect_private_editor_access_and_spam_exemptions() ->
     assert!(f.requests("banChatMember").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn leaving_clears_all_local_privileges_and_never_clears_warnings_or_another_chat()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let db = &f.app.store;
+    let user = json!({"id":42,"first_name":"Тест"});
+    for group in [-1001, -1002] {
+        db.save(group, &json!({"namedRoles":{"r1":{"name":"Редактор"}}}), 95)?;
+        db.observe(group, &user, 96, "join")?;
+        db.observe(group, &user, 97, "message")?;
+        db.add_warning(group, 42, 10, 98, 0, "Нарушение")?;
+        db.edit_roles(
+            group,
+            42,
+            &["free".into(), "helper".into()],
+            Some(("helper", 1000)),
+        )?;
+        db.remember_group(group, 42)?;
+        db.set_named_grant(group, 42, "r1", Some(0))?;
+    }
+    for mid in [101, 102] {
+        f.app
+            .update(
+                &json!({"message":{"message_id":mid,"date":mid,"from":user,
+            "chat":chat_info(-1001),"left_chat_member":user}}),
+                mid,
+            )
+            .await?;
+    }
+    assert!(db.roles(-1001, 42)?.is_empty());
+    assert!(db.get("free:-1001:42", 103)?.is_null());
+    assert_eq!(db.role_deadlines(-1001, 42)?, json!({}));
+    assert_eq!(db.named_grants(-1001, 42, 103)?, json!({}));
+    assert_eq!(db.management_groups(42, 10, 0)?, vec![-1002]);
+    assert_eq!(db.roles(-1002, 42)?, ["free", "helper"]);
+    assert_eq!(db.role_deadlines(-1002, 42)?, json!({"helper":1000}));
+    assert_eq!(db.named_grants(-1002, 42, 103)?, json!({"r1":0}));
+    assert!(db.get("free:-1002:42", 103)?.is_object());
+    let return_event = |old: &str, new: &str| {
+        json!({"chat_member":{"chat":chat_info(-1001),"from":user,
+        "old_chat_member":{"status":old,"user":user},"new_chat_member":{"status":new,"user":user}}})
+    };
+    f.app.update(&return_event("left", "member"), 104).await?;
+    db.set_role(-1001, 42, "cofounder")?;
+    assert!(f.app.panel_chat(-1001, 42).await.is_ok());
+    f.app.update(&return_event("member", "kicked"), 105).await?;
+    f.app.update(&return_event("kicked", "member"), 106).await?;
+    assert!(f.app.panel_chat(-1001, 42).await.is_err());
+    assert!(db.roles(-1001, 42)?.is_empty());
+    assert_eq!(db.member(-1001, 42)?["warns"], 1);
+    assert_eq!(db.member(-1001, 42)?["count"], 1);
+    assert_eq!(db.management_groups(42, 10, 0)?, vec![-1002]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn telegram_staff_join_and_departure_bypass_newcomer_restrictions() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"captcha":true,"lockJoin":true,"lockLeave":true,"welcomeOn":true}),
+        99,
+    )?;
+    for (id, role) in [(20, "creator"), (10, "administrator")] {
+        let person = json!({"id":id,"first_name":"А"});
+        for (old, new) in [("left", role), (role, "left")] {
+            f.app
+                .update(
+                    &json!({"chat_member":{"chat":chat_info(-1001),"from":person,
+                "old_chat_member":{"status":old,"user":person},
+                "new_chat_member":{"status":new,"user":person}}}),
+                    100,
+                )
+                .await?;
+            assert_eq!(f.app.store.member(-1001, id)?["active"], new == role);
+        }
+    }
+    assert!(f.requests("restrictChatMember").is_empty());
+    assert!(f.requests("banChatMember").is_empty());
+    assert!(f.requests("sendMessage").is_empty());
+    Ok(())
+}

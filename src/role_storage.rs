@@ -3,6 +3,45 @@
 use super::{Result, Store, Value, ensure, json, params};
 
 impl Store {
+    pub(super) fn clear_grants(
+        tx: &rusqlite::Transaction<'_>,
+        chat: i64,
+        member: i64,
+    ) -> Result<()> {
+        for statement in [
+            "DELETE FROM additional_roles WHERE chat=?1 AND member=?2",
+            "DELETE FROM role_expiry WHERE chat=?1 AND member=?2",
+            "DELETE FROM named_grants WHERE chat=?1 AND member=?2",
+            "DELETE FROM management_chats WHERE chat=?1 AND actor=?2",
+        ] {
+            tx.prepare_cached(statement)?.execute([chat, member])?;
+        }
+        tx.execute(
+            "DELETE FROM state WHERE key=?1",
+            [format!("free:{chat}:{member}")],
+        )?;
+        Ok(())
+    }
+
+    /// Older databases retained built-in privileges after a departure. Only an
+    /// explicit leave event qualifies. An unseen or inactive member does not.
+    pub(super) fn clear_departed_roles(&self) -> Result<()> {
+        let tx = self.write()?;
+        let stale = tx
+            .prepare("SELECT chat,id FROM members WHERE membership=-1 AND role!='user'")?
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (chat, member) in stale {
+            Self::clear_grants(&tx, chat, member)?;
+            tx.execute(
+                "UPDATE members SET role='user' WHERE chat=?1 AND id=?2",
+                [chat, member],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_role(&self, chat: i64, id: i64, role: &str) -> Result<()> {
         let roles = if role == "user" {
             vec![]
@@ -102,6 +141,12 @@ impl Store {
                 "INSERT OR IGNORE INTO management_chats(actor,chat) VALUES (?1,?2)",
                 [id, chat],
             )?;
+        } else {
+            tx.execute(
+                "DELETE FROM management_chats WHERE chat=?1 AND actor=?2
+                 AND EXISTS(SELECT 1 FROM members WHERE chat=?1 AND id=?2 AND role='cofounder')",
+                [chat, id],
+            )?;
         }
         tx.execute(
             "INSERT INTO members(chat,id,role) VALUES (?1,?2,?3)
@@ -170,6 +215,28 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_databases_only_lose_roles_after_explicit_departures() -> Result<()> {
+        let db = Store::open(":memory:")?;
+        db.set_role(-7, 1, "cofounder")?;
+        db.edit_roles(
+            -7,
+            2,
+            &["muter".into(), "free".into()],
+            Some(("muter", 500)),
+        )?;
+        db.0.execute("UPDATE members SET membership=-1 WHERE id=2", [])?;
+        db.clear_departed_roles()?;
+        db.clear_departed_roles()?;
+        assert_eq!(db.roles(-7, 1)?, ["cofounder"]);
+        assert!(db.roles(-7, 2)?.is_empty());
+        assert_eq!(db.role_deadlines(-7, 2)?, json!({}));
+        assert!(db.get("free:-7:2", 0)?.is_null());
+        db.set_role(-7, 1, "user")?;
+        assert!(db.management_groups(1, 10, 0)?.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn primary_role_can_expire_without_revoking_a_different_grant() -> Result<()> {
         let db = Store::open(":memory:")?;
