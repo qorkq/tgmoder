@@ -42,6 +42,7 @@ mod reports;
 mod rich_text;
 mod rosters;
 mod router;
+mod sender_chats;
 mod statistics;
 mod subscriptions;
 mod telegram_admin;

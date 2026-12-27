@@ -6879,3 +6879,6 @@ async fn public_or_relinked_join_logs_do_not_receive_private_invite_details() ->
     }
     Ok(())
 }
+
+#[path = "sender_tests.rs"]
+mod sender_tests;

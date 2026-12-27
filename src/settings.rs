@@ -1552,7 +1552,7 @@ fn description(page: &str, l: Lang) -> &'static str {
         ),
         "channels" => (
             "Настройте обработку сообщений от имени каналов.",
-            "Manage messages posted on behalf of channels.",
+            "Manage messages posted on behalf of channels. A permanent Telegram sender ban affects all channels of the same owner. During a temporary restriction the bot deletes new posts from the selected channel only.",
         ),
         "permissions" => (
             "Ограничьте доступ к отдельным командам. Остальные команды сохранят обычные требования к ролям.",

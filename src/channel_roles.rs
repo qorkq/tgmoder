@@ -55,7 +55,7 @@ fn can_use(role: &str, command: &str) -> bool {
     ) && commands::allowed(&json!({"name":command,"role":role})) == true
 }
 
-fn sender(m: &Value, group: i64) -> Option<i64> {
+pub(crate) fn sender(m: &Value, group: i64) -> Option<i64> {
     let s = &m["sender_chat"];
     let id = s["id"].as_i64()?;
     (group < 0
@@ -276,6 +276,16 @@ impl App {
         let role = text(&draft["role"]);
         let ctx = self.context(&m["chat"], &q["from"], m, &cfg, "admin", now);
         ctx.channel_authority(role, true).await?;
+        ensure!(
+            self.store
+                .get(&crate::moderation::restriction_key(group, channel), now)?
+                .is_null()
+                && self
+                    .store
+                    .get(&format!("sender-lock:{group}:{channel}"), now)?
+                    .is_null(),
+            "Нельзя назначить роль каналу с действующим ограничением."
+        );
         let key = storage(group, channel, role);
         let until = num(&draft["until"]);
         ensure!(

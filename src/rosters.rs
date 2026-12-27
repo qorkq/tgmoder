@@ -89,7 +89,10 @@ impl Context<'_> {
             if person.is_null() {
                 person = json!({"id":id});
             }
-            let label = if self.private_details() {
+            let is_channel = entry["channel"] == true && id < 0;
+            let label = if self.private_details() && is_channel {
+                crate::sender_chats::label(entry)
+            } else if self.private_details() {
                 mention(&person)
             } else {
                 "Участник".to_string()
@@ -114,7 +117,14 @@ impl Context<'_> {
                 rows.push(vec![btn(
                     &format!(
                         "{index}. {}",
-                        name(&person).chars().take(42).collect::<String>()
+                        if is_channel {
+                            format!("📢 {}", text(&entry["title"]))
+                        } else {
+                            name(&person)
+                        }
+                        .chars()
+                        .take(42)
+                        .collect::<String>()
                     ),
                     group,
                     command,
@@ -293,7 +303,7 @@ impl Context<'_> {
     }
 
     async fn restriction_card(&self, cmd: &str, id: i64) -> Result<()> {
-        ensure!(self.private_details() && id > 0, "{STALE}");
+        ensure!(self.private_details() && id != 0, "{STALE}");
         let group = self.group();
         let key = restriction_key(group, id);
         let receipt = self.store.get(&key, self.now)?;
@@ -309,6 +319,10 @@ impl Context<'_> {
                 && (receipt["until"] == 0 || num(&receipt["until"]) > self.now),
             "{STALE}"
         );
+        if id < 0 {
+            ensure!(receipt["channel"] == true, "{STALE}");
+            return self.sender_receipt(&receipt, false, "").await;
+        }
         let live = self
             .api
             .call("getChatMember", json!({"chat_id":group,"user_id":id}))
@@ -434,7 +448,7 @@ impl App {
         let n = arg
             .parse::<i64>()
             .ok()
-            .filter(|v| *v >= 0)
+            .filter(|v| *v >= 0 || (op == "show" && matches!(command, "banlist" | "mutelist")))
             .ok_or_else(|| anyhow::anyhow!(STALE))?;
         let role = self.role(group, actor).await?;
         let config = self.config(group)?;

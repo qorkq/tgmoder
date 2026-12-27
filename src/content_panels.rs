@@ -494,8 +494,22 @@ fn hidden_panel(chat: i64, config: &Value) -> Value {
     let state = if enabled { "Вкл" } else { "Выкл" };
     let removal = if delete { "Да" } else { "Нет" };
     let exceptions = config["exceptChannels"].as_array().map_or(0, Vec::len);
+    let seconds = super::penalties::duration(config, "channel", "ban");
+    let impact = if seconds == 0 {
+        "⚠️ При бессрочном бане Telegram запретит владельцу писать в группу от имени любого из его каналов.".to_string()
+    } else {
+        format!(
+            "При временном бане бот удаляет следующие сообщения этого канала в течение {}.",
+            super::penalties::short(seconds, Lang(false))
+        )
+    };
+    let hide = if config["hideUsers"] == true {
+        "✅"
+    } else {
+        "❌"
+    };
     let body = format!(
-        "😶‍🌫️ <b>Скрытые пользователи</b>\n\nПользователи могут скрывать свой профиль, отправляя сообщения от имени канала. Включите эту функцию, чтобы бот блокировал такие каналы. Для доверенных каналов добавьте исключения.\n\n<b>Статус:</b> {state}\n<b>Удалять сообщения:</b> {removal}\n<b>Исключений:</b> {exceptions}"
+        "😶‍🌫️ <b>Скрытые пользователи</b>\n\nПользователи могут скрывать свой профиль, отправляя сообщения от имени канала. Включите эту функцию, чтобы бот блокировал такие каналы. Для доверенных каналов добавьте исключения.\n\n{impact}\n\n<b>Статус:</b> {state}\n<b>Удалять сообщения:</b> {removal}\n<b>Исключений:</b> {exceptions}"
     );
     screen(
         &body,
@@ -511,6 +525,10 @@ fn hidden_panel(chat: i64, config: &Value) -> Value {
                 ),
             ],
             vec![delete_button(Lang(false), chat, "channelDelete", delete)],
+            vec![button(
+                &format!("👥 Скрывать данные участников {hide}"),
+                format!("t:{chat}:hideUsers"),
+            )],
             vec![
                 button("🔙 Назад", format!("s:{chat}:more")),
                 button("☀️ Исключения", format!("e:{chat}:exceptChannels")),
@@ -761,7 +779,15 @@ mod tests {
         let rows = &view["reply_markup"]["inline_keyboard"];
         assert_eq!(rows[0][1]["callback_data"], "t:-9:channel.ban");
         assert_eq!(rows[1][0]["callback_data"], "t:-9:channelDelete");
-        assert_eq!(rows[2][1]["callback_data"], "e:-9:exceptChannels");
+        assert_eq!(rows[2][0]["callback_data"], "t:-9:hideUsers");
+        assert_eq!(rows[3][1]["callback_data"], "e:-9:exceptChannels");
+        let permanent = render(-9, &json!({"penalties":{"channel":{"ban":0}}}), "hidden").unwrap();
+        assert!(
+            permanent["text"]
+                .as_str()
+                .unwrap()
+                .contains("любого из его каналов")
+        );
     }
 
     #[test]

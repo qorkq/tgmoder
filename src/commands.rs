@@ -223,7 +223,11 @@ pub fn parse(input: &Value) -> Value {
         name,
         "ban" | "mute" | "rmute" | "delban" | "delmute" | "warn" | "delwarn"
     );
-    let id = !arg.is_empty() && arg.bytes().all(|c| c.is_ascii_digit());
+    let id = (!arg.is_empty() && arg.bytes().all(|c| c.is_ascii_digit()))
+        || (matches!(name, "ban" | "unban" | "kick" | "mute" | "unmute")
+            && arg
+                .strip_prefix('-')
+                .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())));
     let by_reply = (timed || role_shortcut(name).is_some() || matches!(name, "role" | "unrole"))
         && input["hasReply"].as_bool() == Some(true);
     let (target, tail) = if (id && !by_reply) || arg.strip_prefix('@').is_some_and(is_handle) {

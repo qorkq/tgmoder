@@ -69,7 +69,7 @@ fn scoped<'a>(cfg: &'a Value, scope: &str, name: &str) -> &'a Value {
     specific
 }
 
-fn duration(cfg: &Value, scope: &str, action: &str) -> i64 {
+pub(super) fn duration(cfg: &Value, scope: &str, action: &str) -> i64 {
     let valid = |value: &Value| {
         value
             .as_i64()
@@ -106,7 +106,7 @@ pub(crate) fn apply(cfg: &Value, hit: &mut Value, kind: &str) {
     );
 }
 
-fn short(seconds: i64, l: Lang) -> String {
+pub(super) fn short(seconds: i64, l: Lang) -> String {
     if seconds == 0 {
         return l.pick("бессрочно", "forever").into();
     }

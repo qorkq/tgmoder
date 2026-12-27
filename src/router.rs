@@ -401,6 +401,13 @@ impl App {
                     if !edited {
                         self.track_message(&guest, &config, now)?;
                     }
+                    if guest["sender_chat"]["type"] == "channel" {
+                        // This projection can only be filtered, never used for commands.
+                        guest["guest_bot_caller_chat"] = Value::Null;
+                        if self.intercept_sender(&guest, now).await? {
+                            return Ok(());
+                        }
+                    }
                     let caller = if guest["sender_chat"].is_object() {
                         Value::Null
                     } else {
@@ -472,6 +479,9 @@ impl App {
         let config = self.config(id)?;
         if id < 0 && !edited {
             self.track_message(m, &config, now)?;
+        }
+        if by_channel && id < 0 && self.intercept_sender(m, now).await? {
+            return Ok(());
         }
         if by_channel && !edited && id < 0 && m["text"].is_string() {
             let channel_cmd = mapped_command(m, &config, &self.bot);
@@ -724,6 +734,8 @@ pub(crate) fn public_error(error: &anyhow::Error) -> String {
         "Выберите хотя бы один день ",
         "Настройка доступна ",
         "Для защиты нужна ",
+        "Для ограничения канала ",
+        "Для блокировки канала ",
         "Для счётчика ",
         "Это сообщение нельзя опубликовать со счётчиком",
         "Для отключения режима ",

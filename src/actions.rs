@@ -788,6 +788,9 @@ impl Context<'_> {
                 .await?;
             }
             _ => {
+                if self.sender_command(cmd).await? {
+                    return Ok(true);
+                }
                 let Some(target) = self.action_target(cmd).await? else {
                     return Ok(true);
                 };

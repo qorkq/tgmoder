@@ -51,6 +51,22 @@ impl Store {
         self.edit_roles(chat, id, &roles, Some((role, 0)))
     }
 
+    pub fn channel_handle(&self, chat: i64, username: &str, now: i64) -> Result<Option<i64>> {
+        let mut stmt=self.0.prepare_cached(
+            "SELECT json_extract(value,'$.item.id') FROM state
+             WHERE key GLOB ?1 AND expires>?2 AND json_extract(value,'$.item.username')=?3 COLLATE NOCASE LIMIT 2")?;
+        let matches = stmt
+            .query_map(
+                params![format!("sender-seen:{chat}:*"), now, username],
+                |r| r.get::<_, i64>(0),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(match matches.as_slice() {
+            [id] => Some(*id),
+            _ => None,
+        })
+    }
+
     pub fn channel_staff(&self, chat: i64, now: i64) -> Result<Vec<Value>> {
         let mut stmt = self.0.prepare_cached(
             "SELECT value FROM state WHERE key GLOB ?1 AND (expires=0 OR expires>?2) ORDER BY key",

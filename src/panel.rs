@@ -478,6 +478,9 @@ impl App {
         if data.starts_with("perm:") {
             return self.permission_callback(q, now).await;
         }
+        if data.starts_with("sender:") {
+            return self.sender_callback(q, now).await;
+        }
         if data.starts_with("multi:") {
             return self.multi_callback(q, now).await;
         }

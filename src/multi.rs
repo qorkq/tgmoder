@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use tgmoderator::commands;
 
 const STALE: &str = "Кнопка устарела. Отправьте команду заново.";
-const USAGE: &str = "Укажите до 20 участников через запятую или пробел. Срок и причину отделите знаком |. Например, /mmute 123456, @user | 15м флуд.";
+const USAGE: &str = "Укажите до 20 участников или каналов через запятую или пробел. Срок и причину отделите знаком |. Например, /mmute 123456, @user | 15м флуд.";
 const RUN: &str = "multi-run:";
 
 pub(crate) fn action(name: &str) -> Option<&'static str> {
@@ -137,13 +137,19 @@ fn preview(state: &Value, subtitle: &str, phase: &str) -> Value {
             escape(text(&state["reason"]))
         ));
     }
+    if targets.iter().any(|t| t["channel"] == true) {
+        lines.push(crate::sender_chats::impact(text(&state["action"]), duration).into());
+    }
     let cursor = num(&state["cursor"]) as usize;
     lines.push(format!("\nОбработано {cursor} из {}", targets.len()));
     for (n, item) in targets.iter().enumerate() {
         let id = num(&item["id"]);
         let alias = text(&item["name"]);
         let status = state["results"][n].as_str().unwrap_or("▫️");
-        let label = if alias.is_empty() {
+        let label = if item["channel"] == true {
+            let short = text(&item["title"]).chars().take(32).collect::<String>();
+            format!("📢 {} [<code>{id}</code>]", escape(&short))
+        } else if alias.is_empty() {
             format!("<code>{id}</code>")
         } else {
             format!("@{alias} [<code>{id}</code>]")
@@ -181,6 +187,21 @@ impl Context<'_> {
             .filter(|s| !s.is_empty())
         {
             let raw = token.strip_prefix("tg://user?id=").unwrap_or(token);
+            if token.starts_with('-') || (raw == token && !raw.bytes().all(|c| c.is_ascii_digit()))
+            {
+                let key = if token.starts_with('-') {
+                    token.to_string()
+                } else {
+                    format!("@{}", handle(token).ok_or_else(|| anyhow::anyhow!(USAGE))?)
+                };
+                if let Some(item) = self.known_sender(&key)? {
+                    if seen.insert(num(&item["id"])) {
+                        targets.push(item);
+                    }
+                    ensure!(targets.len() <= 20, "{USAGE}");
+                    continue;
+                }
+            }
             let (id, username) = if raw.bytes().all(|c| c.is_ascii_digit()) {
                 (raw.parse::<i64>().unwrap_or_default(), String::new())
             } else {
@@ -306,6 +327,23 @@ impl App {
         let group = num(&state["group"]);
         let actor = num(&state["actor"]);
         let kind = text(&state["action"]);
+        if id < 0 && item["channel"] == true && id != group {
+            let cfg = self.config(group)?;
+            let chat = json!({"id":group});
+            let who = json!({"id":actor});
+            let ctx = self.context(&chat, &who, &Value::Null, &cfg, role, now);
+            let key = format!("{RUN}{}", text(&state["nonce"]));
+            ctx.apply_sender(
+                item,
+                kind,
+                num(&state["seconds"]),
+                text(&state["reason"]),
+                false,
+                Some(&key),
+            )
+            .await?;
+            return Ok("✅");
+        }
         let local = self.store.member(group, id)?;
         if id <= 0
             || id == actor

@@ -409,25 +409,18 @@ impl Context<'_> {
             return Ok(true);
         }
         if let Some(sender) = channel {
-            if matches!(text(&hit["action"]), "ban" | "kick" | "mute") {
-                if hit["action"] == "ban" {
-                    self.api
-                        .call(
-                            "banChatSenderChat",
-                            json!({"chat_id":chat,"sender_chat_id":sender}),
-                        )
-                        .await?;
-                } else if hit["delete"] != true {
-                    self.api
-                        .call("deleteMessage", json!({"chat_id":chat,"message_id":mid}))
-                        .await?;
-                }
+            let action = text(&hit["action"]);
+            if matches!(action, "ban" | "kick" | "mute")
+                && crate::channel_roles::sender(self.message, chat) == Some(sender)
+            {
+                self.automatic_sender(hit).await?;
+            } else {
+                self.event(
+                    crate::audit::Event::Deletion,
+                    &format!("Сообщение канала {sender} · {}", text(&hit["reason"])),
+                )
+                .await;
             }
-            self.event(
-                crate::audit::Event::Deletion,
-                &format!("Сообщение канала {sender} · {}", text(&hit["reason"])),
-            )
-            .await;
         } else if hit["action"] != "delete" {
             self.automatic(hit, None).await?;
         } else if deletion.is_ok() {
