@@ -649,6 +649,10 @@ impl App {
                 .await?;
             }
             true
+        } else if matches!(name, "free" | "unfree")
+            && self.sender_exception_command(&ctx, &cmd).await?
+        {
+            true
         } else if name == "blacklist" {
             if admin(&role) {
                 self.open_group_lists(id, uid, now).await?;

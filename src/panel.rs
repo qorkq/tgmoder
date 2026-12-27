@@ -13,6 +13,13 @@ fn change(
     key: &str,
     value: Option<&str>,
 ) -> std::result::Result<(Value, String), String> {
+    if key == "exceptChannels" && value.is_some() {
+        let (mut next, page) = settings::change(config, key, value)?;
+        if next[key] != config[key] {
+            next.as_object_mut().unwrap().remove("senderNames");
+        }
+        return Ok((next, page));
+    }
     if key.split('.').next() == Some("lockJoin") {
         // A button from a panel created before per-entry modes existed.
         let (mut next, page) = settings::change(config, key, value)?;

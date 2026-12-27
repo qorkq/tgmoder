@@ -18,6 +18,9 @@ use tgmoderator::{
 };
 use tokio::time::timeout;
 
+#[path = "sender_exceptions.rs"]
+mod sender_exceptions;
+
 const LIMIT: usize = 100;
 const PAGE: usize = 8;
 const OLD: &str = "Список изменился или время вышло. Откройте исключения заново.";
@@ -33,6 +36,7 @@ enum Scope {
     Forward,
     Quote,
     Link,
+    Sender,
 }
 use Scope::*;
 
@@ -42,17 +46,20 @@ impl Scope {
             Forward => "trustedForwards",
             Quote => "trustedQuotes",
             Link => "allow_telegram_add",
+            Sender => "exceptChannels",
         }
     }
 
     fn from_state(v: &Value) -> Option<Self> {
-        [Forward, Quote, Link]
+        [Forward, Quote, Link, Sender]
             .into_iter()
             .find(|s| v["key"] == s.key())
     }
 
     fn decode(op: &str) -> (Self, &str) {
-        if let Some(tail) = op.strip_prefix("q.") {
+        if let Some(tail) = op.strip_prefix("s.") {
+            (Sender, tail)
+        } else if let Some(tail) = op.strip_prefix("q.") {
             (Quote, tail)
         } else if let Some(tail) = op.strip_prefix("l.") {
             (Link, tail)
@@ -66,11 +73,15 @@ impl Scope {
             Forward => "",
             Quote => "q.",
             Link => "l.",
+            Sender => "s.",
         };
         json!({"text":label,"callback_data":format!("trust:{group}:{prefix}{op}")})
     }
 
     fn total(self, cfg: &Value) -> usize {
+        if self == Sender {
+            return cfg[self.key()].as_array().map_or(0, Vec::len);
+        }
         cfg[self.key()].as_object().map_or(0, |m| m.len())
     }
 
@@ -81,7 +92,17 @@ impl Scope {
         let group = num(&chat["id"]);
         let count = self.total(cfg);
         let page = at.min(count.saturating_sub(1) / PAGE);
-        let (header, back, action) = if self == Quote {
+        let (header, back, action) = if self == Sender {
+            (
+                tr(
+                    cfg,
+                    "📢 Кто может писать от имени канала",
+                    "📢 Allowed sender channels",
+                ),
+                tr(cfg, "← Сообщения от каналов", "← Sender channels"),
+                "hidden",
+            )
+        } else if self == Quote {
             (
                 tr(cfg, "💬 Разрешённые цитаты", "💬 Allowed quotes"),
                 tr(cfg, "← Цитаты", "← Quotes"),
@@ -97,11 +118,19 @@ impl Scope {
         let mut body = format!(
             "<b>{header}</b> · {count}/{LIMIT}\n{}\n\n{}",
             escape(text(&chat["title"])),
-            tr(
-                cfg,
-                "Разрешение действует по ID канала или группы. Я всё равно проверю слова, ссылки и вложения. Чтобы убрать исключение, нажмите на название источника.",
-                "An exception is tied to a channel or group ID. I still check words, links and attachments. Tap the source below to remove it."
-            )
+            if self == Sender {
+                tr(
+                    cfg,
+                    "Ответьте командой /free на сообщение канала или отправьте в группе /free @канал. Исключение действует только на запрет писать от имени канала. Остальные фильтры сохраняются. Чтобы убрать канал, нажмите на него или используйте /unfree.",
+                    "Reply to a channel with /free or send /free @channel in the group. This only exempts the sender from the channel restriction. Other filters still apply. Tap a name or use /unfree to remove it.",
+                )
+            } else {
+                tr(
+                    cfg,
+                    "Разрешение действует по ID канала или группы. Я всё равно проверю слова, ссылки и вложения. Чтобы убрать исключение, нажмите на название источника.",
+                    "An exception is tied to a channel or group ID. I still check words, links and attachments. Tap the source below to remove it.",
+                )
+            }
         );
         let mut rows = vec![];
         if count < LIMIT {
@@ -111,7 +140,14 @@ impl Scope {
                 "add"
             )]));
         }
-        for (id, record) in cfg[self.key()]
+        let sender_records;
+        let records = if self == Sender {
+            sender_records = sender_exceptions::records(cfg);
+            &sender_records
+        } else {
+            &cfg[self.key()]
+        };
+        for (id, record) in records
             .as_object()
             .into_iter()
             .flatten()
@@ -143,13 +179,17 @@ impl Scope {
         if !nav.is_empty() {
             rows.push(json!(nav));
         }
-        let other = if self == Quote {
-            Forward.btn(group, tr(cfg, "↪ Пересылки", "↪ Forwards"), "page.0")
+        if self == Sender {
+            rows.push(json!([{"text":tr(cfg,"Заменить список по ID","Replace IDs"),"callback_data":format!("e:{group}:exceptChannels")}]));
         } else {
-            Quote.btn(group, tr(cfg, "💬 Цитаты", "💬 Quotes"), "page.0")
-        };
-        rows.push(json!([other,{"text":tr(cfg,"🔗 Ссылки","🔗 Links"),"callback_data":format!("s:{group}:allow_telegram")}]));
-        rows.push(json!([{"text":tr(cfg,"📚 Общий список каналов","📚 Shared channel list"),"callback_data":format!("s:{group}:shared_telegram")}]));
+            let other = if self == Quote {
+                Forward.btn(group, tr(cfg, "↪ Пересылки", "↪ Forwards"), "page.0")
+            } else {
+                Quote.btn(group, tr(cfg, "💬 Цитаты", "💬 Quotes"), "page.0")
+            };
+            rows.push(json!([other,{"text":tr(cfg,"🔗 Ссылки","🔗 Links"),"callback_data":format!("s:{group}:allow_telegram")}]));
+            rows.push(json!([{"text":tr(cfg,"📚 Общий список каналов","📚 Shared channel list"),"callback_data":format!("s:{group}:shared_telegram")}]));
+        }
         rows.push(json!([{"text":back,"callback_data":format!("s:{group}:{action}")}]));
         json!({"text":body,"parse_mode":"HTML","protect_content":true,"reply_markup":{"inline_keyboard":rows}})
     }
@@ -163,8 +203,13 @@ impl Scope {
             .next()
             .and_then(|v| v.parse::<usize>().ok())
             .context(OLD)?;
+        ensure!(parts.next().is_none(), OLD);
+        if self == Sender {
+            sender_exceptions::remove(cfg, id, rev)?;
+            return Ok(at);
+        }
         ensure!(
-            parts.next().is_none()
+            at <= LIMIT / PAGE
                 && id.parse::<i64>().is_ok_and(|v| v < 0)
                 && !rev.is_empty()
                 && cfg[self.key()][id]["revision"] == rev,
@@ -180,6 +225,7 @@ pub(crate) fn decorate(v: &mut Value, group: i64, cfg: &Value, page: &str) {
         return;
     };
     let scope = match page {
+        "hidden" if cfg["lang"] == "en" => Sender,
         "action_forward" | "forward:channel" | "forward:group" => Forward,
         "action_quote" | "quote:channel" | "quote:group" => Quote,
         name if name == "allow_telegram" || name.starts_with("allow_telegram.") => {
@@ -230,6 +276,16 @@ fn preview(chat: &Value, cfg: &Value, scope: Scope, sources: &[Value], token: &s
         Forward => tr(cfg, "Разрешить пересылки?", "Allow forwards?"),
         Quote => tr(cfg, "Разрешить цитаты?", "Allow quotes?"),
         Link => tr(cfg, "Разрешить ссылки?", "Allow links?"),
+        Sender if sources.first().is_some_and(|e| e["remove"].is_string()) => tr(
+            cfg,
+            "Убрать канал из исключений?",
+            "Remove the sender exception?",
+        ),
+        Sender => tr(
+            cfg,
+            "Разрешить писать от имени канала?",
+            "Allow this sender channel?",
+        ),
     };
     let mut body = format!(
         "<b>{heading}</b>\n{} · {}",
@@ -247,12 +303,19 @@ fn preview(chat: &Value, cfg: &Value, scope: Scope, sources: &[Value], token: &s
             let _ = write!(body, "\n<code>{}</code>", escape(link));
         }
     }
+    if scope == Sender {
+        body.push_str(tr(cfg,"\n\nФильтры слов, ссылок и медиа продолжат работать. Это действие не меняет роли и не снимает бан.","\n\nWord, link and media filters still apply. This does not change roles or lift bans."));
+    }
     let mut rows = vec![json!([scope.btn(
         group,
-        tr(cfg, "Разрешить", "Allow"),
+        if scope == Sender && sources.first().is_some_and(|e| e["remove"].is_string()) {
+            tr(cfg, "Убрать исключение", "Remove exception")
+        } else {
+            tr(cfg, "Разрешить", "Allow")
+        },
         &format!("ok.{token}")
     )])];
-    if scope != Link {
+    if matches!(scope, Forward | Quote) {
         rows.push(json!([scope.btn(
             group,
             tr(
@@ -263,7 +326,7 @@ fn preview(chat: &Value, cfg: &Value, scope: Scope, sources: &[Value], token: &s
             &format!("both.{token}")
         )]));
     }
-    if sources.iter().all(|e| e["link"].is_string()) {
+    if scope != Sender && sources.iter().all(|e| e["link"].is_string()) {
         body.push_str(tr(cfg,"\n\nИсключение для ссылок действует по указанному адресу. Пересылки и цитаты сверяю по ID.",
             "\n\nLink exceptions apply to the displayed address. I match forwards and quotes by ID."));
         rows.push(json!([scope.btn(
@@ -291,6 +354,10 @@ fn apply(
     items: &[Value],
 ) -> Result<(Value, &'static str, usize)> {
     ensure!(!items.is_empty() && items.len() <= PAGE, OLD);
+    if scope == Sender {
+        ensure!(mode == "ok", OLD);
+        return sender_exceptions::apply(cfg, items);
+    }
     let mut out = cfg.clone();
     let mut changed = false;
     for list in [Forward, Quote] {
@@ -403,7 +470,9 @@ impl App {
         let key = pending(uid, uid);
         let (mode, token) = op.split_once('.').context(OLD)?;
         ensure!(
-            matches!(mode, "ok" | "both" | "all") && !(scope == Link && mode == "both"),
+            matches!(mode, "ok" | "both" | "all")
+                && !(scope == Link && mode == "both")
+                && (scope != Sender || mode == "ok"),
             OLD
         );
         let state = self.store.get(&key, now)?;
@@ -430,7 +499,11 @@ impl App {
                         continue;
                     }
                     let live = self.lookup_exception(addr, uid).await?;
-                    ensure!(live["id"] == source["id"], OLD);
+                    ensure!(
+                        live["id"] == source["id"]
+                            && (scope != Sender || live["type"] == "channel"),
+                        OLD
+                    );
                 }
                 Ok::<_, anyhow::Error>(())
             })
@@ -496,11 +569,19 @@ impl App {
             if op == "add" {
                 ensure!(scope != Link, OLD);
                 ensure!(scope.total(&cfg) < LIMIT, FULL);
-                let prompt = tr(
-                    &cfg,
-                    "Перешлите публикацию с видимым источником или пришлите до 8 ссылок и @имён каналов или групп. Разделите их пробелами или переносами строк. Для закрытого канала подойдёт пересылка.\n\nСначала я покажу названия и ID. Отменить ввод — /cancel.",
-                    "Forward a post with a visible source or send up to 8 public channel or group links or @names, separated by spaces or new lines. For a private channel, forward a post.\n\nI'll show the names and IDs before saving. Use /cancel to go back.",
-                );
+                let prompt = if scope == Sender {
+                    tr(
+                        &cfg,
+                        "Перешлите пост с видимым названием канала или пришлите до восьми ссылок и @имён каналов. Сначала я покажу их названия и ID. Для отмены отправьте /cancel.",
+                        "Forward a post with a visible channel name or send up to eight channel links or @names. I’ll show their names and IDs for confirmation. Send /cancel to stop.",
+                    )
+                } else {
+                    tr(
+                        &cfg,
+                        "Перешлите публикацию с видимым источником или пришлите до 8 ссылок и @имён каналов или групп. Разделите их пробелами или переносами строк. Для закрытого канала подойдёт пересылка.\n\nСначала я покажу названия и ID. Отменить ввод — /cancel.",
+                        "Forward a post with a visible source or send up to 8 public channel or group links or @names, separated by spaces or new lines. For a private channel, forward a post.\n\nI'll show the names and IDs before saving. Use /cancel to go back.",
+                    )
+                };
                 self.api.send(uid, json!({"text":prompt})).await?;
                 self.store.put(
                     &key,
@@ -563,6 +644,14 @@ impl App {
             self.api.send(uid,json!({"text":tr(&cfg,INVALID,"I couldn't verify every source. Check the addresses or forward a post with a visible channel name.")})).await?;
             return Ok(true);
         };
+        if scope == Sender
+            && sources
+                .iter()
+                .any(|s| s["kind"] != "channel" || s["id"] == group)
+        {
+            self.api.send(uid,json!({"text":tr(&cfg,"В этот список можно добавить только каналы. Пришлите другую ссылку или отправьте /cancel.","Only channels belong in this list. Send a different link or /cancel.")})).await?;
+            return Ok(true);
+        }
         if scope == Link && sources.iter().any(|s| s["link"].is_null()) {
             self.api.send(uid,json!({"text":tr(&cfg,"У этого источника нет доступного адреса. Пришлите ссылку или отправьте /cancel.","This source has no visible link. Send a link or /cancel.")})).await?;
             return Ok(true);

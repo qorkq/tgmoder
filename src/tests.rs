@@ -8578,3 +8578,98 @@ async fn deleting_discussion_albums_removes_every_part_exactly_once_and_suppress
     assert!(text(&page["text"]).contains("на паузе"));
     Ok(())
 }
+
+#[tokio::test]
+async fn sender_exceptions_verify_public_handles_and_only_skip_the_sender_rule() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.source_directory();
+    f.app.store.save(
+        -1001,
+        &json!({"channel":"ban","channelDelete":true,"bannedWords":["казино"],"words":"delete"}),
+        90,
+    )?;
+    f.message(-1001, 10, 1, "/free @Channel_One").await?;
+    let preview = f.events_in("sendMessage", 10).pop().unwrap();
+    assert!(text(&preview["text"]).contains("Канал &lt;1&gt;"));
+    assert_eq!(preview["protect_content"], true);
+    let ok = callback_for(&preview, "Разрешить");
+    assert!(ok.starts_with("trust:-1001:s.ok."));
+    assert!(!preview.to_string().contains(".all."));
+    owner.set(-100901);
+    f.click(10, 10, &ok).await?;
+    assert_eq!(f.app.config(-1001)?["exceptChannels"], json!([]));
+    owner.set(-100900);
+    f.click(10, 10, &ok.replace(".ok.", ".all.")).await?;
+    assert_eq!(f.app.config(-1001)?["exceptChannels"], json!([]));
+    f.admin.set(false);
+    f.click(10, 10, &ok).await?;
+    assert_eq!(f.app.config(-1001)?["exceptChannels"], json!([]));
+    f.admin.set(true);
+    f.click(10, 10, &ok).await?;
+    let saved = f.app.config(-1001)?;
+    assert_eq!(saved["exceptChannels"], json!([-100900]));
+    assert!(saved["trustedForwards"].is_null());
+    assert!(saved["trustedQuotes"].is_null());
+    assert!(f.app.store.roles(-1001, -100900)?.is_empty());
+    assert_eq!(f.app.config(-1002)?["exceptChannels"], json!([]));
+    let post = |mid, body: &str| {
+        json!({"message":{"chat":chat_info(-1001),"message_id":mid,
+        "sender_chat":{"type":"channel","id":-100900,"title":"Новое название"},"text":body,"date":100}})
+    };
+    f.app.update(&post(8, "обсуждаем новости"), 100).await?;
+    assert!(f.requests("deleteMessage").is_empty());
+    f.app.update(&post(9, "казино"), 100).await?;
+    assert_eq!(f.requests("deleteMessage").last().unwrap()["message_id"], 9);
+    assert!(f.requests("banChatSenderChat").is_empty());
+    f.message(-1001, 10, 10, "/unfree @channel_one").await?;
+    let remove = callback_for(
+        &f.events_in("sendMessage", 10).pop().unwrap(),
+        "Убрать исключение",
+    );
+    f.click(10, 10, &remove).await?;
+    assert_eq!(f.app.config(-1001)?["exceptChannels"], json!([]));
+    f.click(10, 10, &ok).await?;
+    assert_eq!(f.app.config(-1001)?["exceptChannels"], json!([]));
+    Ok(())
+}
+
+#[tokio::test]
+async fn sender_exceptions_support_replies_private_channels_and_legacy_ids() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app
+        .store
+        .save(-1001, &json!({"exceptChannels":[-100888]}), 99)?;
+    let incoming = json!({"message":{"chat":chat_info(-1001),"from":{"id":10},"message_id":5,
+        "text":"/free","date":100,"reply_to_message":{"chat":chat_info(-1001),"message_id":4,
+        "sender_chat":{"id":-100900,"type":"channel","title":"Частный"}}}});
+    f.app.update(&incoming, 100).await?;
+    let ok = callback_for(&f.events_in("sendMessage", 10).pop().unwrap(), "Разрешить");
+    f.click(10, 10, &ok).await?;
+    let menu = f.requests("editMessageText").pop().unwrap();
+    let remove = callback_for(&menu, "✕ Частный");
+    let legacy = callback_for(&menu, "✕ Канал -100888");
+    f.click(10, 10, &legacy).await?;
+    assert_eq!(f.app.config(-1001)?["exceptChannels"], json!([-100900]));
+    f.click(10, 10, &remove).await?;
+    assert_eq!(f.app.config(-1001)?["exceptChannels"], json!([]));
+    let page = panel::view(&chat_info(-1001), &f.app.config(-1001)?, "hidden");
+    let open = callback_for(&page, "☀️ Исключения");
+    f.click(-1001, 10, &open).await?;
+    let list = f.events_in("sendMessage", 10).pop().unwrap();
+    assert_eq!(list["protect_content"], true);
+    f.click(10, 10, &callback_for(&list, "＋ Добавить источник"))
+        .await?;
+    let post = |kind: &str| {
+        json!({"message":{"from":{"id":10},"chat":chat_info(10),"message_id":100,"date":100,
+        "forward_origin":{"type":"channel","chat":{"id":-100900,"type":kind,"title":"Частный"}},"text":"/ban 42"}})
+    };
+    f.app.update(&post("supergroup"), 100).await?;
+    assert!(f.app.store.get(&panel::pending(10, 10), 100)?["entries"].is_null());
+    f.app.update(&post("channel"), 100).await?;
+    let confirm = callback_for(&f.events_in("sendMessage", 10).pop().unwrap(), "Разрешить");
+    f.click(10, 10, &confirm).await?;
+    f.click(10, 10, &remove).await?;
+    assert_eq!(f.app.config(-1001)?["exceptChannels"], json!([-100900]));
+    assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}

@@ -1409,7 +1409,7 @@ impl Field {
             Domains => l.pick("Пришлите домены или ссылки через запятую, например example.org, t.me/example.", "Send domains or links separated by commas, e.g. example.org, t.me/example."),
             Words => l.pick("До 100 фраз по 100 символов. Разделяйте запятыми или переносами строк. Для точного совпадения возьмите фразу в двойные кавычки. Между частями слова можно вставить (*), а между обязательными словами — &&.", "Up to 100 words or phrases, 100 characters each. Use commas or new lines."),
             Commands => l.pick("Укажите команды без слэша через запятую, например staff, link, admin.", "List command names without the slash, separated by commas, e.g. staff, link, admin."),
-            Ids if self.key=="exceptChannels" => l.pick("Пришлите отрицательные ID каналов через запятую.","Enter negative channel IDs separated by commas."),
+            Ids if self.key=="exceptChannels" => l.pick("Отправьте отрицательные ID каналов через запятую. Этот список заменит все текущие исключения для сообщений от каналов. Чтобы очистить список, отправьте «-».","Enter negative channel IDs separated by commas. This replaces all current sender exceptions. Send - to clear the list."),
             Ids => l.pick("Отправьте до 100 числовых ID через запятую.", "Send up to 100 numeric IDs separated by commas."),
             Custom => l.pick("До 50 строк по образцу /site = Наш сайт example.org. Каждая команда на новой строке.", "Up to 50 entries, one per line. Example — /site = Our website is example.org"),
             Magic => l.pick("До 50 строк по образцу file_unique_id = /mute 30м спам. Новый список заменяет предыдущий.", "Up to 50 entries such as file_unique_id = /mute 30m spam. Each list replaces the previous one."),
@@ -2648,6 +2648,10 @@ mod tests {
                         }
                     } else {
                         let value = match ty {
+                            "trust" => {
+                                assert_eq!((page.as_str(), key), ("hidden", "s.page.0"));
+                                continue;
+                            }
                             "v" => {
                                 assert!(matches!(
                                     key.split_once('.').unwrap().1,

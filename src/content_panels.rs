@@ -489,7 +489,7 @@ fn hidden_panel(chat: i64, config: &Value) -> Value {
             )],
             vec![
                 button("🔙 Назад", format!("s:{chat}:more")),
-                button("☀️ Исключения", format!("e:{chat}:exceptChannels")),
+                button("☀️ Исключения", format!("trust:{chat}:s.page.0")),
             ],
         ],
     )
@@ -737,7 +737,7 @@ mod tests {
         assert_eq!(rows[0][1]["callback_data"], "t:-9:channel.ban");
         assert_eq!(rows[1][0]["callback_data"], "t:-9:channelDelete");
         assert_eq!(rows[2][0]["callback_data"], "t:-9:hideUsers");
-        assert_eq!(rows[3][1]["callback_data"], "e:-9:exceptChannels");
+        assert_eq!(rows[3][1]["callback_data"], "trust:-9:s.page.0");
         let permanent = render(-9, &json!({"penalties":{"channel":{"ban":0}}}), "hidden").unwrap();
         assert!(
             permanent["text"]
