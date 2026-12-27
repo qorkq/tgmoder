@@ -1,6 +1,6 @@
 //! A recurring post uses the group's time zone. For an overnight
 //! interval, the day of the week is the day on which the interval starts.
-use super::{button, exists, screen, slot};
+use super::{button, dates, exists, screen, slot};
 use crate::app::{num, text};
 use chrono::{DateTime, NaiveDateTime, NaiveTime, Timelike, Utc};
 use serde_json::{Value, json};
@@ -11,7 +11,8 @@ use tgmoderator::{
 
 const DAY: i64 = 86400;
 const DAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-pub(super) const KEYS: [&str; 7] = [
+pub(super) const KEYS: [&str; 8] = [
+    "repeatMonthDays",
     "repeatDays",
     "repeatWindow",
     "repeatStart",
@@ -32,6 +33,9 @@ pub(super) fn handles(key: &str) -> bool {
 
 pub(super) fn prompt(key: &str) -> Option<String> {
     let instruction = match field(key)?.0 {
+        "repeatMonthDays" => {
+            "Пришлите числа месяца через запятую. Подойдут и диапазоны, например «1, 10–15, последний»."
+        }
         "repeatWindow" => {
             "Задайте ежедневное время публикаций, например 09:00–18:00 или 22:00–02:00. Ночной интервал относится к дню его начала."
         }
@@ -109,6 +113,15 @@ pub(super) fn change(
     let (prefix, n) = field(base).filter(|(_, n)| exists(cfg, *n)).ok_or(stale)?;
     let mut next = cfg.clone();
     match (prefix, arg, value.map(str::trim)) {
+        ("repeatMonthDays", action, raw) => {
+            let mask = dates::update(dates::mask(cfg, n), action, raw)?;
+            if mask == dates::ALL {
+                next.as_object_mut().ok_or(stale)?.remove(base);
+            } else {
+                next[base] = json!(mask);
+            }
+            return Ok((next, format!("repeat_dates_{n}")));
+        }
         ("repeatDays", action, None) => {
             let days = day_mask(cfg, n);
             let mask = match action {
@@ -159,10 +172,38 @@ pub(super) fn signature(cfg: &Value, n: usize) -> Value {
     let window = &cfg[format!("repeatWindow{n}")];
     let start = &cfg[format!("repeatStart{n}")];
     let until = &cfg[format!("repeatUntil{n}")];
+    let dates = dates::mask(cfg, n);
+    if dates != dates::ALL {
+        return json!([
+            days,
+            window,
+            start,
+            until,
+            Zone::from(cfg).signature(),
+            dates
+        ]);
+    }
     if days == 127 && window.is_null() && start.is_null() && until.is_null() {
         return Value::Null;
     }
     json!([days, window, start, until, Zone::from(cfg).signature()])
+}
+
+fn hours(cfg: &Value, n: usize) -> Window {
+    let (start, end) = window(text(&cfg[format!("repeatWindow{n}")])).unwrap_or((0, DAY));
+    Window {
+        start,
+        end,
+        days: day_mask(cfg, n),
+        zone: Zone::from(cfg),
+    }
+}
+
+pub(super) fn active_at(cfg: &Value, n: usize, at: i64) -> bool {
+    let until = num(&cfg[format!("repeatUntil{n}")]);
+    at >= num(&cfg[format!("repeatStart{n}")])
+        && (until == 0 || at < until)
+        && dates::contains(&hours(cfg, n), dates::mask(cfg, n), at)
 }
 
 /// First permitted second at or after the proposed instant.
@@ -172,14 +213,7 @@ pub(super) fn opening(cfg: &Value, n: usize, at: i64) -> Option<i64> {
     if until > 0 && at >= until {
         return None;
     }
-    let (start, end) = window(text(&cfg[format!("repeatWindow{n}")])).unwrap_or((0, DAY));
-    let times = Window {
-        start,
-        end,
-        days: day_mask(cfg, n),
-        zone: Zone::from(cfg),
-    };
-    times.opening(at).filter(|t| until == 0 || *t < until)
+    dates::opening(&hours(cfg, n), dates::mask(cfg, n), at, until)
 }
 
 pub(super) fn next(cfg: &Value, n: usize, now: i64, step: i64) -> i64 {
@@ -223,6 +257,7 @@ pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
     };
     let toggle =
         |title: &str, key: &str| set(&format!("{} {title}", mark(key)), &format!("{key}{n}"));
+    let month_days = dates::label(dates::mask(cfg, n));
     let mask = day_mask(cfg, n);
     let weekday = |i: usize| {
         let mut b = set(DAYS[i], &format!("repeatDays{n}.{i}"));
@@ -232,7 +267,7 @@ pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
         b
     };
     let mut body = format!(
-        "🗓 <b>Расписание сообщения №{n}</b>\n\nЧасовой пояс группы — {}\nНачало — {start}\nОкончание — {end}\nВремя публикаций — {period}\nТема — {topic}\n\nЗелёным отмечены дни публикаций. Ночной интервал относится к дню его начала.",
+        "🗓 <b>Расписание сообщения №{n}</b>\n\nЧасовой пояс группы — {}\nНачало — {start}\nОкончание — {end}\nВремя публикаций — {period}\nЧисла месяца — {month_days}\nТема — {topic}\n\nЗелёным отмечены дни публикаций. Ночной интервал относится к дню его начала.",
         zone.label(Utc::now().timestamp())
     );
     if super::mode(cfg, n) == "messages" {
@@ -251,6 +286,10 @@ pub(super) fn render(group: i64, cfg: &Value, n: usize) -> Value {
                 set("Выходные", &format!("repeatDays{n}.weekend")),
                 set("Все дни", &format!("repeatDays{n}.all")),
             ],
+            vec![button(
+                "📅 Числа месяца",
+                format!("s:{group}:repeat_dates_{n}"),
+            )],
             vec![edit("🕒 Время публикаций", "repeatWindow")],
             vec![
                 edit("Начало", "repeatStart"),

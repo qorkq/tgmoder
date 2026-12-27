@@ -45,7 +45,9 @@ impl Window {
         self.days & (1 << (local_day + 3).rem_euclid(7)) != 0
     }
 
-    fn interval(&self, date: i64) -> Option<(i64, i64)> {
+    /// UTC bounds for a selected local day, counted from 1970-01-01.
+    /// The end of an overnight interval belongs to the following day.
+    pub fn interval(&self, date: i64) -> Option<(i64, i64)> {
         if self.start == self.end || !self.selected(date) {
             return None;
         }

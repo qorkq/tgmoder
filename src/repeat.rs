@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 #[path = "post_calendar.rs"]
 mod calendar;
+#[path = "post_dates.rs"]
+mod dates;
 #[path = "recurring_poll.rs"]
 pub(crate) mod poll;
 pub(crate) const SLOTS: std::ops::RangeInclusive<usize> = 1..=50;
@@ -239,6 +241,12 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
     let go = |name: &str, dest: &str| vec![button(name, format!("s:{chat}:{dest}"))];
     let set = |name: &str, key: &str| button(name, format!("t:{chat}:{key}"));
     let back = |dest: &str| go("🔙 Назад", dest);
+    if let Some(n) = page.strip_prefix("repeat_dates_").and_then(slot) {
+        if !exists(cfg, n) {
+            return render(chat, cfg, "repeat");
+        }
+        return Some(dates::render(chat, cfg, n));
+    }
     if let Some(n) = page.strip_prefix("repeat_calendar_").and_then(slot) {
         if !exists(cfg, n) {
             return render(chat, cfg, "repeat");
@@ -462,10 +470,7 @@ impl App {
             return Ok(());
         }
         for n in SLOTS {
-            if mode(cfg, n) != "messages"
-                || !active(cfg, n)
-                || calendar::opening(cfg, n, now) != Some(now)
-            {
+            if mode(cfg, n) != "messages" || !active(cfg, n) || !calendar::active_at(cfg, n, now) {
                 continue;
             }
             let key = job_key(chat, n);
@@ -497,7 +502,7 @@ impl App {
                 self.schedule_repeats(chat, &cfg, now)?;
                 continue;
             }
-            if calendar::opening(&cfg, n, now) != Some(now) {
+            if !calendar::active_at(&cfg, n, now) {
                 let next = calendar::opening(&cfg, n, now).unwrap_or(0);
                 job["next"] = json!(next);
                 self.store.put(&key, &job, next)?;
