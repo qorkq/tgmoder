@@ -65,8 +65,8 @@ impl Menu<'_> {
                 )
             };
             let body=format!("{}\n\n{}",self.header(l.pick("🛡 Антиспам","🛡 Anti-spam")),l.pick(
-                "У каждого типа сообщений своё правило. Для ссылок на сайты и Telegram можно отдельно выбрать наказание и удаление сообщения.",
-                "Choose a rule for each type of content. For web and Telegram links, you can configure removal separately from penalties."));
+                "Выберите, что проверять. Общее правило может действовать на все ссылки или только на сайты. Если совпадёт несколько правил, я применю одно, самое строгое наказание.",
+                "The general rule can apply to all links or just websites. If several rules match, only the strongest penalty applies."));
             return Some(screen(
                 &body,
                 vec![
@@ -75,7 +75,11 @@ impl Menu<'_> {
                         item("forward", "↪ Пересылки", "↪ Forwards"),
                         item("quote", "💬 Цитаты", "💬 Quotes"),
                     ],
-                    vec![item("links", "🌐 Ссылки на сайты", "🌐 Web links")],
+                    vec![if cfg["linksAll"] == true {
+                        item("links", "🔗 Все ссылки", "🔗 All links")
+                    } else {
+                        item("links", "🌐 Ссылки на сайты", "🌐 Web links")
+                    }],
                     self.footer("main"),
                 ],
             ));
@@ -84,12 +88,17 @@ impl Menu<'_> {
             let tg = rule == "telegram";
             let title = if tg {
                 l.pick("📨 Ссылки Telegram", "📨 Telegram links")
+            } else if cfg["linksAll"] == true {
+                l.pick("🔗 Все ссылки", "🔗 All links")
             } else {
                 l.pick("🌐 Ссылки на сайты", "🌐 Web links")
             };
             let explanation = if tg {
                 l.pick("Ссылки на эту группу и её сообщения можно отправлять. Для @имён я сверяюсь с Telegram и учитываю только публичные каналы и группы. Ссылки на ботов включаются отдельно.",
                 "Links to this group and its messages are allowed. I check @names with Telegram and only flag public groups and channels. Bot links have a separate switch.")
+            } else if cfg["linksAll"] == true {
+                l.pick("Проверяю ссылки на сайты и Telegram, в том числе на ботов. Исключения для каждого типа ссылок сохраняются. Упоминания через @ проверяются отдельно.",
+                    "This rule covers web and Telegram links, including links to bots. Both exception lists still apply. @mentions have their own rule.")
             } else {
                 l.pick("Проверяю адреса в сообщениях, подписях и кнопках статей, в том числе ссылки внутри текста. Для Telegram действует отдельное правило.","I check addresses in messages, captions and article buttons, including links behind text. Telegram links have a separate rule.")
             };
@@ -123,6 +132,14 @@ impl Menu<'_> {
                     on,
                 )
             };
+            if !tg {
+                rows.push(vec![toggle(
+                    "linksAll",
+                    cfg["linksAll"] == true,
+                    "Включая ссылки Telegram",
+                    "Include Telegram links",
+                )]);
+            }
             rows.push(vec![toggle(
                 &format!("{rule}Delete"),
                 remove,
@@ -146,11 +163,25 @@ impl Menu<'_> {
             rows.push(vec![self.go(
                 &format!(
                     "{} · {}",
-                    l.pick("🔖 Исключения", "🔖 Exceptions"),
+                    if !tg && cfg["linksAll"] == true {
+                        l.pick("🔖 Исключения для сайтов", "🔖 Website exceptions")
+                    } else {
+                        l.pick("🔖 Исключения", "🔖 Exceptions")
+                    },
                     page_items(cfg, rule).len()
                 ),
                 &format!("allow_{rule}"),
             )]);
+            if !tg && cfg["linksAll"] == true {
+                rows.push(vec![self.go(
+                    &format!(
+                        "{} · {}",
+                        l.pick("🔖 Исключения для Telegram", "🔖 Telegram exceptions"),
+                        page_items(cfg, "telegram").len()
+                    ),
+                    "allow_telegram",
+                )]);
+            }
             rows.push(self.footer("spam"));
             let body = format!(
                 "{}\n\n{explanation}\n\n{} · <b>{}</b>\n{} · <b>{}</b>",

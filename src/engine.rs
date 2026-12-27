@@ -313,8 +313,15 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
         if flags.telegram {
             hit("telegram", "Ссылка Telegram");
         }
-        if flags.external {
-            hit("links", "Внешняя ссылка");
+        if flags.external || (config["linksAll"] == true && flags.telegram_url) {
+            hit(
+                "links",
+                if flags.external {
+                    "Ссылка на сайт"
+                } else {
+                    "Ссылки в этой группе запрещены"
+                },
+            );
         }
         if flags.mentions > config["maxMentions"].as_u64().unwrap_or(3) {
             hit("mentions", "Слишком много упоминаний");

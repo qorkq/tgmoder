@@ -58,7 +58,11 @@ impl Context<'_> {
 
     pub(crate) async fn link_context(&self, input: &mut Value) -> Result<()> {
         let cfg = self.config;
-        if matches!(text(&cfg["telegram"]), "" | "off") && cfg["telegramDelete"] != true {
+        let telegram =
+            !matches!(text(&cfg["telegram"]), "" | "off") || cfg["telegramDelete"] == true;
+        let all = cfg["linksAll"] == true
+            && (!matches!(text(&cfg["links"]), "" | "off") || cfg["linksDelete"] == true);
+        if !telegram && !all {
             return Ok(());
         }
         input["group"] = self.chat.clone();
@@ -133,7 +137,7 @@ impl Context<'_> {
             }
         }
         let mut verified = vec![];
-        for name in scan.handles.iter().take(4) {
+        for name in scan.handles.iter().take(if telegram { 4 } else { 0 }) {
             if let Some(id) = self.public_name(name).await?
                 && id != self.group()
                 && !(cfg["sharedTelegram"] == true && link_policy::shared_id(name) == Some(id))

@@ -486,6 +486,13 @@ const FIELDS: &[Field] = &[
     ),
     field(
         "action_links",
+        "linksAll",
+        "Проверять все ссылки",
+        "Check all links",
+        Toggle(true),
+    ),
+    field(
+        "action_links",
         "linksDelete",
         "Удалять сообщения со ссылками на сайты",
         "Remove web links",

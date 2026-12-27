@@ -7933,3 +7933,51 @@ async fn one_flood_penalty_per_window_still_removes_new_messages_and_checks_word
     assert_eq!(f.app.store.member(group, 42)?["warns"], 5);
     Ok(())
 }
+
+#[test]
+fn the_general_link_rule_keeps_legacy_scope_and_does_not_count_bare_mentions() -> Result<()> {
+    let f = Fixture::new()?;
+    for old in [
+        json!({"links":"warn"}),
+        json!({"linksDelete":true,"links":"off"}),
+    ] {
+        f.app.store.save(-1001, &old, 100)?;
+        assert_eq!(f.app.config(-1001)?["linksAll"], false);
+    }
+    let fresh = f.app.config(-1002)?;
+    assert_eq!(fresh["linksAll"], true);
+    let mut cfg = settings::change(&fresh, "links.warn", None).unwrap().0;
+    cfg["allowedLinks"] = json!(["t.me/allowed", "example.com"]);
+    let hit = |cfg: &Value, body: &str| {
+        tgmoderator::engine::evaluate(&json!({"config":cfg,
+        "message":{"chat":{"id":-1002,"username":"home"},"text":body},"username":"SelfBot"}))
+    };
+    for allowed in [
+        "@DifferentBot",
+        "@news",
+        "/start@otherBot",
+        "t.me/home/100",
+        "tg://resolve?domain=SelfBot",
+        "example.com/news",
+        "t.me/allowed/55",
+    ] {
+        assert!(hit(&cfg, allowed).is_null(), "{allowed}");
+    }
+    for blocked in [
+        "t.me/ForeignBot",
+        "tg://resolve?domain=ForeignBot",
+        "t.me/other_channel",
+        "t.me/+PrivateInvite",
+        "other.org",
+    ] {
+        assert_eq!(hit(&cfg, blocked)["rule"], "links", "{blocked}");
+    }
+    cfg["telegram"] = json!("mute");
+    assert_eq!(hit(&cfg, "t.me/foreign_chat")["rule"], "telegram");
+    assert_eq!(hit(&cfg, "t.me/ForeignBot")["rule"], "links");
+    let (cfg, page) = settings::change(&cfg, "linksAll", None).unwrap();
+    assert_eq!(page, "action_links");
+    assert!(hit(&cfg, "t.me/ForeignBot").is_null());
+    assert_eq!(hit(&cfg, "other.org")["action"], "warn");
+    Ok(())
+}

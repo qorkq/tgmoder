@@ -96,6 +96,13 @@ impl App {
                     base.insert("nightNotices".into(), json!(false));
                 }
             }
+            // Leave an existing web-only filter scoped to external sites.
+            if !other.contains_key("linksAll")
+                && (saved["linksDelete"] == true
+                    || saved["links"].as_str().is_some_and(|a| a != "off"))
+            {
+                base.insert("linksAll".into(), json!(false));
+            }
             for rule in ["links", "telegram"] {
                 let delete = format!("{rule}Delete");
                 if saved[rule].as_str().is_some_and(|s| s != "off") {

@@ -343,6 +343,7 @@ fn valid_hash(hash: &str) -> bool {
 #[derive(Default)]
 pub struct Scan {
     pub telegram: bool,
+    pub telegram_url: bool,
     pub external: bool,
     pub mentions: u64,
     pub foreign_bot: bool,
@@ -376,8 +377,7 @@ impl Policy<'_> {
                     .any(|s| s.as_str().is_some_and(|s| name.eq_ignore_ascii_case(s)))
                 || name.eq_ignore_ascii_case(self.bot)
                 || (self.cfg["sharedTelegram"] == true
-                    && items(self.matched_shared).iter().any(|s| s == &name))
-                || (bot_name(&name) && self.cfg["telegramBots"] == false))
+                    && items(self.matched_shared).iter().any(|s| s == &name)))
         {
             return true;
         }
@@ -425,7 +425,11 @@ impl Scan {
             {
                 self.invites.push(hash.to_owned());
             }
-            self.telegram = true;
+            self.telegram_url = true;
+            // The Telegram bot switch only controls the specialised rule.
+            // A bare @name is never considered a URL by the general one.
+            self.telegram |=
+                policy.cfg["telegramBots"] != false || !url.account().is_some_and(|n| bot_name(&n));
         } else {
             self.external = true;
         }
