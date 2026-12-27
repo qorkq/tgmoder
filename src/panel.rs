@@ -137,6 +137,43 @@ pub fn intro(id: i64) -> Value {
 }
 
 impl App {
+    pub(crate) async fn require_founder(&self, group: i64, user: i64) -> Result<()> {
+        ensure!(group < 0 && user > 0, "Команда доступна в группе.");
+        let role = self.role(group, user).await?;
+        ensure!(
+            role == "owner" || self.store.member(group, user)?["role"] == "cofounder",
+            "Настройка доступна только владельцу и сооснователям группы."
+        );
+        Ok(())
+    }
+
+    pub(crate) async fn group_preferences(
+        &self,
+        ctx: &crate::app::Context<'_>,
+        cmd: &Value,
+    ) -> Result<()> {
+        let group = ctx.group();
+        let chat = self.panel_chat(group, ctx.actor()).await?;
+        let mut cfg = self.config(group)?;
+        let page = if cmd["name"] == "whosettings" {
+            self.require_founder(group, ctx.actor()).await?;
+            "access"
+        } else {
+            let code = text(&cmd["args"]).trim().to_lowercase();
+            if matches!(code.as_str(), "ru" | "en") {
+                cfg["lang"] = json!(code);
+                self.store.save(group, &cfg, ctx.now)?;
+            }
+            "lang"
+        };
+        let mut page = view(&chat, &cfg, page);
+        if ctx.message["is_topic_message"] == true {
+            page["message_thread_id"] = ctx.message["message_thread_id"].clone();
+        }
+        self.api.send(group, page).await?;
+        Ok(())
+    }
+
     pub(crate) async fn panel_chat(&self, group: i64, user: i64) -> Result<Value> {
         ensure!(
             group < 0 && user > 0,
@@ -153,7 +190,9 @@ impl App {
         match text(&live["status"]) {
             "creator" => {}
             "administrator" => ensure!(
-                self.config(group)?["requireChangeInfo"] != true || live["can_change_info"] == true,
+                self.config(group)?["requireChangeInfo"] != true
+                    || live["can_change_info"] == true
+                    || self.store.member(group, user)?["role"] == "cofounder",
                 "Настройки может менять администратор с правом изменения профиля группы."
             ),
             _ => ensure!(
@@ -213,6 +252,9 @@ impl App {
         }
         let chat = self.panel_chat(group, uid).await?;
         let field = text(&state["key"]);
+        if field == "requireChangeInfo" {
+            self.require_founder(group, uid).await?;
+        }
         let (config, page) = match apply_input(self.config(group)?, &state, m) {
             Ok(data) => data,
             Err(error) => {
@@ -373,6 +415,9 @@ impl App {
         }
         let chat = self.panel_chat(group, uid).await?;
         let state = pending(id, uid);
+        if key.split('.').next() == Some("requireChangeInfo") {
+            self.require_founder(group, uid).await?;
+        }
         match op {
             "mode" => return self.mode_callback(q, &chat, key, now).await,
             "files" => return self.blocked_file(q, group, key, now).await,

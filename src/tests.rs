@@ -2537,3 +2537,46 @@ async fn separate_mode_buttons_require_live_permission_and_valid_durations() -> 
     assert_eq!(f.app.config(-1001)?["silenceUntil"], 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn only_the_owner_or_delegated_cofounder_can_open_settings_to_all_admins() -> Result<()> {
+    let mut f = Fixture::new()?;
+    let owner = f.track_target(20);
+    owner.borrow_mut()["status"] = json!("creator");
+    let other = f.track_target(21);
+    *other.borrow_mut() =
+        json!({"user":{"id":21},"status":"administrator","can_change_info":false});
+    assert!(f.app.panel_chat(-1001, 21).await.is_err());
+    assert!(f.message(-1001, 10, 1, "/chimpostazioni").await.is_err());
+    f.click(10, 10, "t:-1001:requireChangeInfo.off").await?;
+    assert_eq!(f.app.config(-1001)?["requireChangeInfo"], true);
+    f.message(-1001, 20, 2, "/whosettings").await?;
+    let menu = f.requests("sendMessage").pop().unwrap();
+    let open = callback_for(&menu, "Все администраторы");
+    f.click(-1001, 20, &open).await?;
+    assert_eq!(f.app.config(-1001)?["requireChangeInfo"], false);
+    assert!(f.app.panel_chat(-1001, 21).await.is_ok());
+    f.app.store.set_role(-1001, 22, "cofounder")?;
+    f.click(22, 22, "t:-1001:requireChangeInfo.on").await?;
+    assert!(f.app.panel_chat(-1001, 21).await.is_err());
+    f.app.store.set_role(-1001, 22, "user")?;
+    f.click(22, 22, &open).await?;
+    assert_eq!(f.app.config(-1001)?["requireChangeInfo"], true);
+    Ok(())
+}
+
+#[tokio::test]
+async fn language_is_separate_for_each_group_and_private_conversation() -> Result<()> {
+    let f = Fixture::new()?;
+    f.message(10, 10, 1, "/lang en").await?;
+    assert_eq!(f.app.store.get("language:10", 100)?, "en");
+    assert_eq!(f.app.config(-1001)?["lang"], "ru");
+    f.message(-1001, 10, 2, "/lang en").await?;
+    assert_eq!(f.app.config(-1001)?["lang"], "en");
+    assert_eq!(f.app.config(-2002)?["lang"], "ru");
+    assert!(f.message(-1001, 11, 3, "/lang ru").await.is_err());
+    assert_eq!(f.app.config(-1001)?["lang"], "en");
+    f.message(10, 10, 4, "/язык ru").await?;
+    assert_eq!(f.app.store.get("language:10", 100)?, "ru");
+    Ok(())
+}

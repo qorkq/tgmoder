@@ -422,6 +422,14 @@ impl App {
             let en = self.store.get(&format!("language:{uid}"), now)? == "en";
             let payload = match name {
                 "help" => settings::help(if en { "main_en" } else { "main" }),
+                "lang" => match text(&cmd["args"]).trim().to_lowercase().as_str() {
+                    language @ ("ru" | "en") => {
+                        self.store
+                            .put(&format!("language:{uid}"), &json!(language), 0)?;
+                        settings::home(&self.bot, language == "en")
+                    }
+                    _ => settings::help("languages"),
+                },
                 "settings" | "pvtconfig" => self.my_groups(uid, 0, now).await?,
                 _ => settings::home(&self.bot, en),
             };
@@ -482,7 +490,10 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if matches!(
+        let handled = if matches!(name, "lang" | "whosettings") {
+            self.group_preferences(&ctx, &cmd).await?;
+            true
+        } else if matches!(
             name,
             "silence" | "unsilence" | "protection" | "unprotection"
         ) {
@@ -545,6 +556,12 @@ fn public_error(error: &anyhow::Error) -> String {
         "Кнопка ",
         "Участник ",
         "Настройки ",
+        "Настройка доступна ",
+        "Для защиты нужна ",
+        "Для отключения режима ",
+        "Дайте боту ",
+        "Назначьте бота ",
+        "Команда доступна ",
         "Укажите ",
         "Добавьте ",
         "Недопустимый ",
@@ -595,7 +612,19 @@ impl Context<'_> {
         }
         match name {
             "settings" => {
-                if !self.allowed(name) {
+                if !self.allowed(name)
+                    || (self.role == "admin"
+                        && self.config["requireChangeInfo"] == true
+                        && self
+                            .api
+                            .call(
+                                "getChatMember",
+                                json!({"chat_id":chat, "user_id":self.actor()}),
+                            )
+                            .await?["can_change_info"]
+                            != true
+                        && self.store.member(chat, self.actor())?["role"] != "cofounder")
+                {
                     self.send(
                         "Настройки доступны только администраторам группы.",
                         json!({}),

@@ -83,7 +83,8 @@ fn permissions(chat: i64, config: &Value, selected: Option<&str>) -> Value {
 }
 
 pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
-    if config["lang"] == "en" {
+    let en = config["lang"] == "en";
+    if en && !matches!(page, "access" | "permissions") {
         return None;
     }
     let go = |label: &str, dest: &str| button(label, format!("s:{chat}:{dest}"));
@@ -181,6 +182,16 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                 back("more"),
             ],
         ),
+        "permissions" if en => screen(
+            "🔏 <b>Permissions</b>\n\nChoose who can run commands and change the group settings.",
+            vec![
+                vec![go("🕹 Command permissions", "command_access")],
+                vec![go("👻 Anonymous admins", "anonymous")],
+                vec![go("⚙️ Settings access", "access")],
+                vec![go("🧰 Group roles", "roles")],
+                vec![go("🔙 Back", "more")],
+            ],
+        ),
         "permissions" => screen(
             "🔏 <b>Разрешения</b>\n\nНастройте права пользователей и администраторов группы.",
             vec![
@@ -219,11 +230,35 @@ pub(super) fn render(chat: i64, config: &Value, page: &str) -> Option<Value> {
                 vec![set(&caption, &format!("requireChangeInfo.{value}"))]
             };
             screen(
-                "⚙️ <b>Кто может изменять настройки?</b>\n\nВыберите всех администраторов или только тех, кто может менять профиль группы.",
+                if en {
+                    "⚙️ <b>Who can change settings?</b>\n\nThe owner and co-founders choose which administrators can manage this group."
+                } else {
+                    "⚙️ <b>Кто может изменять настройки?</b>\n\nВладелец и сооснователи могут открыть настройки всем администраторам или только тем, кто может менять профиль группы."
+                },
                 vec![
-                    choice("Все администраторы", "off", !restricted),
-                    choice("С изменением профиля группы", "on", restricted),
-                    back("permissions"),
+                    choice(
+                        if en {
+                            "All administrators"
+                        } else {
+                            "Все администраторы"
+                        },
+                        "off",
+                        !restricted,
+                    ),
+                    choice(
+                        if en {
+                            "Only with permission to change group info"
+                        } else {
+                            "С изменением профиля группы"
+                        },
+                        "on",
+                        restricted,
+                    ),
+                    if en {
+                        vec![go("🔙 Back", "permissions")]
+                    } else {
+                        back("permissions")
+                    },
                 ],
             )
         }
@@ -302,7 +337,14 @@ mod tests {
         let rows = keyboard(&json!({"anonDelete":true}), "anonymous");
         assert_eq!(rows[0][0]["text"], "Блокировка пользователей ❌");
         assert_eq!(rows[2][0]["text"], "Удаление сообщений ✅");
-        assert!(render(-1001, &json!({"lang":"en"}), "permissions").is_none());
+        assert_eq!(
+            keyboard(&json!({"lang":"en"}), "permissions")[2][0]["callback_data"],
+            "s:-1001:access"
+        );
+        assert_eq!(
+            keyboard(&json!({"lang":"en"}), "access")[0][0]["callback_data"],
+            "t:-1001:requireChangeInfo.off"
+        );
         assert_eq!(
             keyboard(&json!({}), "log")[0][0]["callback_data"],
             "e:-1001:logChat"

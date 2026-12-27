@@ -128,7 +128,8 @@ pub fn help(page: &str) -> Value {
 🕵🏻 Для администраторов
 
 👮🏻 /reload обновляет список администраторов и их права.
-🕵🏻 /settings открывает настройки группы.
+🕵🏻 /settings открывает настройки группы, /lang меняет язык.
+👑 /whosettings определяет, каким администраторам доступны настройки.
 🕵🏻 /silence 15м включает полную тишину, /unsilence возвращает переписку.
 🕵🏻 /protection 1ч усиливает проверку новичков, /unprotection завершает её досрочно.
 
@@ -152,7 +153,8 @@ pub fn help(page: &str) -> Value {
 🕵🏻 Administrators
 
 👮🏻 /reload refreshes administrator permissions.
-🕵🏻 /settings opens group settings.
+🕵🏻 /settings opens group settings, /lang changes the language.
+👑 /whosettings controls which administrators manage settings.
 🕵🏻 /silence 15m keeps the group quiet, /unsilence lets members post again.
 🕵🏻 /protection 1h enables temporary join protection, /unprotection ends it early.
 👮🏻 /ban prevents a member from rejoining.
