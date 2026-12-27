@@ -526,3 +526,69 @@ async fn guest_bot_filters_preserve_exempt_roles_and_discussion_threads() -> Res
     assert_eq!(f.requests("banChatMember")[0]["user_id"], 12);
     Ok(())
 }
+
+#[tokio::test]
+async fn all_group_panels_open_in_private_without_mutating_the_group() -> Result<()> {
+    use std::collections::{BTreeSet, VecDeque};
+    let f = Fixture::new()?;
+    let group = -1001;
+    let original = f.app.config(group)?;
+    let mut visited = BTreeSet::new();
+    let mut sections = BTreeSet::new();
+    let mut pending = VecDeque::from(["main".to_string()]);
+    while let Some(page) = pending.pop_front() {
+        if !visited.insert(page.clone()) {
+            continue;
+        }
+        let data = format!("s:{group}:{page}");
+        f.click(10, 10, &data).await?;
+        let calls = f.calls.borrow();
+        let answer = &calls.last().unwrap().1;
+        assert_eq!(answer["show_alert"], false, "{data} — {answer}");
+        let (method, view) = &calls[calls.len() - 2];
+        assert_eq!(method, "editMessageText", "{data}");
+        assert_eq!(view["chat_id"], 10);
+        let units = text(&view["text"]).encode_utf16().count();
+        assert!((1..=4096).contains(&units), "{data}");
+        let mut count = 0;
+        for row in view["reply_markup"]["inline_keyboard"].as_array().unwrap() {
+            let row = row.as_array().unwrap();
+            assert!((1..=8).contains(&row.len()), "{data}");
+            count += row.len();
+            for button in row {
+                let Some(next) = button["callback_data"].as_str() else {
+                    continue;
+                };
+                assert!((1..=64).contains(&next.len()), "{data} -> {next}");
+                if let Some(key) = next.strip_prefix("s:-1001:") {
+                    if matches!(page.as_str(), "main" | "more")
+                        && !matches!(key, "main" | "more" | "lang")
+                    {
+                        sections.insert(key.to_owned());
+                    }
+                    pending.push_back(key.to_owned());
+                }
+            }
+        }
+        assert!(count <= 100, "{data}");
+    }
+    assert_eq!(sections.len(), 31);
+    for expected in [
+        "edit_rules",
+        "delete_timer",
+        "delete_bulk",
+        "media3",
+        "command_access",
+        "anonymous",
+        "bind_aliases",
+        "magic_help",
+        "mention_filter",
+        "comment",
+    ] {
+        assert!(visited.contains(expected), "{expected}");
+    }
+    assert_eq!(f.app.config(group)?, original);
+    assert!(f.requests("deleteMessages").is_empty());
+    assert!(f.requests("banChatMember").is_empty());
+    Ok(())
+}
