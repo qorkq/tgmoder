@@ -163,6 +163,8 @@ impl Canvas {
         let width: f32 = s.chars().map(|c| scaled.h_advance(font.glyph_id(c))).sum();
         let mut pen = x - width * align;
         let rgb = color.to_be_bytes();
+        let width = self.image.width() as usize;
+        let height = self.image.height() as usize;
         let pixels = self.image.data_mut();
         for ch in s.chars() {
             let id = font.glyph_id(ch);
@@ -173,10 +175,10 @@ impl Canvas {
                 outlined.draw(|i, j, coverage| {
                     let col = (bounds.min.x as i32 + i as i32) as usize;
                     let row = (bounds.min.y as i32 + j as i32) as usize;
-                    if col >= WIDTH || row >= HEIGHT {
+                    if col >= width || row >= height {
                         return;
                     }
-                    let start = (row * WIDTH + col) * 4;
+                    let start = (row * width + col) * 4;
                     for (dst, src) in pixels[start..start + 3].iter_mut().zip(&rgb[1..]) {
                         *dst = (*dst as f32 + (*src as f32 - *dst as f32) * coverage).round() as u8;
                     }
@@ -292,6 +294,154 @@ fn render(series: &Series, fonts: [FontArc; 2]) -> Result<Vec<u8>> {
     Ok(c.image.encode_png()?)
 }
 
+// Strip controls and unsupported glyphs in the raster only. A
+// clickable Telegram name remains in the accessible caption.
+fn fit_label(font: &FontArc, raw: &str, size: f32, max: f32) -> String {
+    let scaled = font.as_scaled(size);
+    let value = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut label = String::new();
+    let mut width = 0.;
+    let reserve = scaled.h_advance(font.glyph_id('…'));
+    for ch in value.chars().take(128) {
+        let glyph = font.glyph_id(ch);
+        if glyph.0 == 0
+            || ch.is_control()
+            || matches!(ch,'\u{200b}'..='\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{fe00}'..='\u{fe0f}')
+        {
+            continue;
+        }
+        let advance = scaled.h_advance(glyph);
+        if width + advance > max {
+            while width + reserve > max {
+                let Some(last) = label.pop() else { break };
+                width -= scaled.h_advance(font.glyph_id(last));
+            }
+            label.push('…');
+            break;
+        }
+        width += advance;
+        label.push(ch);
+    }
+    label.trim().to_owned()
+}
+
+fn grouped(value: i64) -> String {
+    let digits = value.max(0).to_string();
+    let mut result = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            result.push(' ');
+        }
+        result.push(c)
+    }
+    result
+}
+
+pub(crate) fn draw_ranking(entries: &[Value], period: i64, now: i64, en: bool) -> Result<Vec<u8>> {
+    ranking(entries, period, now, en, fonts()?)
+}
+
+fn ranking(
+    entries: &[Value],
+    period: i64,
+    now: i64,
+    en: bool,
+    fonts: [FontArc; 2],
+) -> Result<Vec<u8>> {
+    use crate::{app::text, moderation::name};
+    ensure!((1..=10).contains(&entries.len()), "Нет данных о сообщениях");
+    let peak = entries
+        .iter()
+        .map(|row| num(&row["count"]))
+        .max()
+        .unwrap_or_default();
+    ensure!(peak > 0, "Нет данных о сообщениях");
+    let n = entries.len();
+    let step = if n <= 4 { 82. } else { 63. };
+    let height = (201. + step * n as f32) as u32;
+    let mut c = Canvas {
+        image: Pixmap::new(WIDTH as u32, height).context("Недостаточно памяти для графика.")?,
+        fonts,
+    };
+    c.image.fill(Color::from_rgba8(16, 29, 46, 255));
+    let tr = |ru, eng| if en { eng } else { ru };
+    let format_day = |t| {
+        DateTime::from_timestamp(t, 0)
+            .map(|d| d.format("%d.%m.%Y").to_string())
+            .unwrap_or_default()
+    };
+    let range = match period {
+        1 => format!("{}   ·   UTC", format_day(now)),
+        7 | 30 => format!(
+            "{} – {}   ·   UTC",
+            format_day(now - (period - 1) * 86400),
+            format_day(now)
+        ),
+        _ => tr("За всё время", "All time").to_owned(),
+    };
+    c.label(
+        tr("Активность участников", "Most active members"),
+        48.,
+        73.,
+        -50.,
+        0.,
+        INK,
+    );
+    c.label(&range, 1152., 70., 32., 1., MUTED);
+    c.rect(48., 108., 1104., 2., GRID);
+    c.label("№", 48., 153., 29., 0., MUTED);
+    c.label(tr("Участник", "Member"), 131., 153., 29., 0., MUTED);
+    c.label(tr("Сообщения", "Messages"), 1152., 153., 29., 1., MUTED);
+    let color = |index| match index {
+        0 => GREEN,
+        1 | 2 => BLUE,
+        _ => 0x558ac4,
+    };
+    let size = if n <= 4 { 35. } else { 32. };
+    let largest = grouped(peak);
+    let number_width: f32 = largest
+        .chars()
+        .map(|ch| {
+            c.fonts[1]
+                .as_scaled(size)
+                .h_advance(c.fonts[1].glyph_id(ch))
+        })
+        .sum();
+    let start = 495.;
+    let available = 1152. - number_width.max(94.) - start - 33.;
+    for (i, row) in entries.iter().enumerate() {
+        let y = 176. + step * (i as f32 + 0.5);
+        let mut label = fit_label(&c.fonts[0], &name(row), size, 334.);
+        if label.is_empty() || !label.chars().any(|ch| ch.is_alphanumeric()) {
+            label = if !text(&row["username"]).is_empty() {
+                fit_label(
+                    &c.fonts[0],
+                    &format!("@{}", text(&row["username"])),
+                    size,
+                    334.,
+                )
+            } else {
+                format!("{} {}", tr("Участник", "Member"), i + 1)
+            };
+        }
+        c.label(
+            &(i + 1).to_string(),
+            49.,
+            y + 10.,
+            -size,
+            0.,
+            if i < 3 { color(i) } else { MUTED },
+        );
+        c.label(&label, 131., y + 10., size, 0., INK);
+        let count = num(&row["count"]).max(0);
+        let width = (available * count as f32 / peak as f32).max(4.);
+        c.rect(start, y - 9., available, 18., GRID);
+        c.rect(start, y - 9., width, 18., color(i));
+        c.label(&grouped(count), 1152., y + 10., -size, 1., INK);
+    }
+    Ok(c.image.encode_png()?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,6 +486,52 @@ mod tests {
         let decoded = Pixmap::decode_png(&png)?;
         assert_eq!(decoded.width(), WIDTH as u32);
         assert_eq!(decoded.height(), HEIGHT as u32);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ranking_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn ranking_fits_long_names_unsupported_glyphs_and_large_counts() -> Result<()> {
+        let Ok(faces) = fonts() else { return Ok(()) };
+        assert_eq!(grouped(1_234_567), "1 234 567");
+        let labels = [
+            "Елизавета Воронцова",
+            "Марк",
+            "София",
+            "Леонид Петрович Андреев-Казанский",
+            "Разработка · Анна",
+            "Maksim",
+            "🌐🪁",
+            "Līga",
+            "Василий <тест>",
+            "Алексей",
+        ];
+        let counts = [11002, 9820, 9150, 8230, 7445, 5534, 3724, 2230, 1473, 158];
+        let entries: Vec<_> = labels
+            .into_iter()
+            .zip(counts)
+            .map(|(name, n)| json!({"name":name,"count":n}))
+            .collect();
+        let long = fit_label(&faces[0], &"Щ".repeat(120), 32., 334.);
+        assert!(long.ends_with('…'));
+        assert!(
+            long.chars()
+                .map(|c| faces[0].as_scaled(32.).h_advance(faces[0].glyph_id(c)))
+                .sum::<f32>()
+                <= 334.
+        );
+        let at = DateTime::parse_from_rfc3339("2026-12-27T18:00:00Z")?.timestamp();
+        assert!(ranking(&[], 0, at, false, faces.clone()).is_err());
+        for len in [1, 4, 10] {
+            let png = ranking(&entries[..len], 7, at, false, faces.clone())?;
+            let decoded = Pixmap::decode_png(&png)?;
+            assert_eq!(decoded.width(), 1200);
+            assert!(decoded.height() <= 850);
+        }
         Ok(())
     }
 }

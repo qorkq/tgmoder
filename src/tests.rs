@@ -2014,9 +2014,21 @@ async fn activity_reports_do_not_expose_a_hidden_roster_and_stop_after_demotion(
     }
     f.message(-1001, 10, 50, "/top10 7").await?;
     let first = f.requests("sendMessage");
-    assert_eq!(first[0]["chat_id"], 10);
-    assert_eq!(text(&first[0]["text"]).matches("tg://user").count(), 10);
-    assert!(!text(&first[1]["text"]).contains("tg://user"));
+    let images = f.requests("sendPhoto");
+    if let Some(photo) = images.first() {
+        assert_eq!(photo["chat_id"], 10);
+        assert_eq!(photo["protect_content"], true);
+        assert_eq!(text(&photo["caption"]).matches("tg://user").count(), 10);
+    } else {
+        assert_eq!(first[0]["chat_id"], 10);
+        assert_eq!(text(&first[0]["text"]).matches("tg://user").count(), 10);
+    }
+    assert!(
+        first
+            .iter()
+            .filter(|m| m["chat_id"] == -1001)
+            .all(|m| !text(&m["text"]).contains("tg://user"))
+    );
     f.message(-1001, 10, 51, "/views 7").await?;
     let reports = f.requests("sendMessage");
     let list = reports.iter().rev().find(|s| s["chat_id"] == 10).unwrap();
@@ -6527,5 +6539,74 @@ async fn a_delayed_batch_uses_telegram_event_times_for_the_quick_exit_rule() -> 
     assert_eq!(f.app.store.member(-1001, 42)?["active"], false);
     f.app.update(&event(100, "left", "member"), 502).await?;
     assert_eq!(f.app.store.member(-1001, 42)?["active"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn rankings_stay_in_the_requesting_topic_and_fall_back_to_a_readable_list() -> Result<()> {
+    for mode in ["normal", "media-denied", "private-denied", "empty"] {
+        let mut f = Fixture::new()?;
+        let base = f.app.api.mock.take().unwrap();
+        f.app.api.mock = Some(Box::new(move |method, body| {
+            let answer = base(method, body)?;
+            if (mode == "media-denied" && method == "sendPhoto")
+                || (mode == "private-denied"
+                    && body["chat_id"] == 10
+                    && matches!(method, "sendPhoto" | "sendMessage"))
+            {
+                return Api::decode(method, json!({"ok":false,"error_code":403}));
+            }
+            Ok(answer)
+        }));
+        f.app
+            .store
+            .save(-1001, &json!({"hideUsers":mode=="private-denied"}), 90)?;
+        if mode != "empty" {
+            for id in 11..=22 {
+                f.app.store.observe(
+                    -1001,
+                    &json!({"id":id,"first_name":format!("Имя <&> {id} {}", "🧪".repeat(60))}),
+                    98,
+                    "message",
+                )?;
+            }
+        }
+        let mut chat = chat_info(-1001);
+        chat["title"] = json!("😄".repeat(128));
+        f.app
+            .update(
+                &json!({"message":{"chat":chat,"message_id":201,"from":{"id":10},"text":"/top10 7",
+            "date":100,"is_topic_message":true,"message_thread_id":777}}),
+                100,
+            )
+            .await?;
+        let sent = f.events_in("sendMessage", -1001);
+        let images = f.requests("sendPhoto");
+        if mode == "private-denied" {
+            assert!(
+                images
+                    .iter()
+                    .all(|v| v["chat_id"] == 10 && v["message_thread_id"].is_null())
+            );
+            assert!(sent.iter().all(|v| !text(&v["text"]).contains("tg://user")));
+            assert!(text(&sent[0]["text"]).contains("Откройте личный чат"));
+        } else if mode == "empty" {
+            assert!(images.is_empty());
+            assert!(text(&sent[0]["text"]).contains("сообщений нет"));
+        } else {
+            let (msg, body) = if mode == "normal" && !images.is_empty() {
+                assert!(sent.is_empty());
+                (&images[0], text(&images[0]["caption"]))
+            } else {
+                assert_eq!(sent.len(), 1);
+                (&sent[0], text(&sent[0]["text"]))
+            };
+            assert_eq!(msg["message_thread_id"], 777);
+            assert_eq!(msg["chat_id"], -1001);
+            assert_eq!(body.matches("tg://user").count(), 10);
+            assert!(body.contains("&lt;&amp;&gt;") && body.contains("за 7 дней"));
+            assert!(!body.contains("id=22"));
+        }
+    }
     Ok(())
 }

@@ -40,6 +40,20 @@ fn page(body: String, rows: Vec<Vec<Value>>) -> Value {
     result
 }
 
+fn short_html(value: &str, limit: usize) -> String {
+    let mut out = String::new();
+    let mut size = 0;
+    for c in value.chars() {
+        size += c.len_utf16();
+        if size > limit {
+            out.push('…');
+            break;
+        }
+        out.push(c);
+    }
+    escape(&out)
+}
+
 fn until(state: &Value, offset: i64) -> String {
     match num(&state["until"]) {
         0 => "без срока".into(),
@@ -127,11 +141,19 @@ impl Context<'_> {
     }
 
     fn activity_page(&self, command: &str, period: i64, offset: i64) -> Result<Value> {
+        let entries = self.store.ranking(
+            self.group(),
+            self.now,
+            period,
+            offset,
+            command == "addviews",
+        )?;
+        Ok(self.activity_text(command, period, offset, &entries))
+    }
+
+    fn activity_text(&self, command: &str, period: i64, offset: i64, entries: &[Value]) -> Value {
         let group = self.group();
         let by_invites = command == "addviews";
-        let entries = self
-            .store
-            .ranking(group, self.now, period, offset, by_invites)?;
         let total = entries.first().map_or(0, |m| num(&m["total"]));
         let window = match period {
             1 => "сегодня, UTC",
@@ -146,7 +168,10 @@ impl Context<'_> {
         };
         let mut body = format!(
             "<b>{title}</b> · {}\n{window}",
-            escape(text(&self.chat["title"]))
+            short_html(
+                text(&self.chat["title"]),
+                if command == "top10" { 96 } else { 256 }
+            )
         );
         if by_invites {
             body.push_str("\nПриглашения указаны за всё время.");
@@ -157,8 +182,7 @@ impl Context<'_> {
         }
         for (i, m) in entries.iter().enumerate() {
             let pos = offset + i as i64 + 1;
-            let shown = name(m).chars().take(64).collect::<String>();
-            let title = escape(&shown);
+            let title = short_html(&name(m), if command == "top10" { 44 } else { 64 });
             let _ = write!(
                 body,
                 "\n{pos}. <a href=\"tg://user?id={}\">{title}</a> · 💬 {}",
@@ -202,7 +226,55 @@ impl Context<'_> {
             };
             rows.push(vec![btn(label, group, other, &format!("{period}.0"))]);
         }
-        Ok(page(body, rows))
+        page(body, rows)
+    }
+
+    async fn top_ten(&self, period: i64) -> Result<()> {
+        let entries = self
+            .store
+            .ranking(self.group(), self.now, period, 0, false)?;
+        let mut p = self.activity_text("top10", period, 0, &entries);
+        let private = self.config["hideUsers"] == true;
+        let now = self.now;
+        let en = self.config["lang"] == "en";
+        let target = if private { self.actor() } else { self.group() };
+        if private {
+            p["protect_content"] = json!(true);
+        }
+        if !entries.is_empty()
+            && let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || {
+                crate::membership_chart::draw_ranking(&entries, period, now, en)
+            })
+            .await
+        {
+            let mut photo = p.clone();
+            photo["chat_id"] = json!(target);
+            if !private && self.message["is_topic_message"] == true {
+                photo["message_thread_id"] = self.message["message_thread_id"].clone();
+            }
+            match self.api.photo(photo, bytes).await {
+                Ok(_) => {
+                    if private {
+                        self.sent_privately().await?;
+                    }
+                    return Ok(());
+                }
+                Err(e)
+                    if crate::api::rejected(&e, "sendPhoto", 400)
+                        || crate::api::rejected(&e, "sendPhoto", 403) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if private {
+            self.private_roster(p).await
+        } else {
+            self.send(
+                text(&p["text"]),
+                json!({"parse_mode":"HTML","link_preview_options":{"is_disabled":true}}),
+            )
+            .await?;
+            Ok(())
+        }
     }
 
     async fn private_roster(&self, payload: Value) -> Result<()> {
@@ -325,16 +397,10 @@ impl App {
                     .await?;
                     return Ok(());
                 };
-                let p = ctx.activity_page(command, period, 0)?;
-                if command == "top10" && ctx.config["hideUsers"] != true {
-                    ctx.send(
-                        text(&p["text"]),
-                        json!({"parse_mode":"HTML","link_preview_options":{"is_disabled":true}}),
-                    )
-                    .await?;
-                    return Ok(());
+                if command == "top10" {
+                    return ctx.top_ten(period).await;
                 }
-                p
+                ctx.activity_page(command, period, 0)?
             }
             _ => bail!("{STALE}"),
         };
