@@ -2330,3 +2330,74 @@ async fn word_and_alias_shortcuts_share_validation_and_prevent_privilege_escalat
     assert!(f.app.config(-1001)?["aliases"]["выдать"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+async fn block_one_sticker_or_a_pack_with_group_and_actor_bound_buttons() -> Result<()> {
+    let f = Fixture::new()?;
+    let sticker = json!({"file_id":"first","file_unique_id":"AA1","set_name":"Set_A","emoji":"👍"});
+    let cmd = json!({"message":{"chat":chat_info(-1001),"message_id":1,"from":{"id":10},"text":"/block",
+        "reply_to_message":{"message_id":10,"sticker":sticker}}});
+    f.app.update(&cmd, 100).await?;
+    let choice = f.requests("sendMessage").pop().unwrap();
+    let pack = callback_for(&choice, "📦 Весь набор Set_A");
+    let file = callback_for(&choice, "🎟 Только этот стикер");
+    f.click(-1001, 11, &pack).await?;
+    f.click(-1002, 10, &pack).await?;
+    assert!(f.app.config(-1001)?["blockedMedia"].is_null());
+    f.click(-1001, 10, &pack).await?;
+    f.click(-1001, 10, &file).await?;
+    let cfg = f.app.config(-1001)?;
+    assert_eq!(cfg["blockedMedia"].as_object().unwrap().len(), 1);
+    assert_eq!(cfg["blockedMedia"]["pack:set_a"]["file"], "first");
+    for (chat, uid, mid, set) in [
+        (-1001, 11, 11, "set_a"),
+        (-1001, 10, 12, "Set_A"),
+        (-1002, 11, 13, "Set_A"),
+        (-1001, 11, 14, "set_b"),
+    ] {
+        f.app.update(&json!({"message":{"chat":chat_info(chat),"message_id":mid,"from":{"id":uid},"date":100,
+            "sticker":{"file_id":"second","file_unique_id":"AA2","set_name":set}}}),100).await?;
+    }
+    assert_eq!(
+        f.requests("deleteMessage"),
+        [json!({"chat_id":-1001,"message_id":11})]
+    );
+    f.click(10, 10, "s:-1001:blocked.0").await?;
+    let menu = f.requests("editMessageText").pop().unwrap();
+    f.click(10, 10, &callback_for(&menu, "📦 Set_A")).await?;
+    assert_eq!(f.requests("sendSticker")[0]["sticker"], "first");
+    f.click(10, 10, &callback_for(&menu, "🔓")).await?;
+    let confirm = f.requests("editMessageText").pop().unwrap();
+    let drop = callback_for(&confirm, "✅ Снять блокировку");
+    f.click(10, 10, &drop).await?;
+    assert!(f.app.config(-1001)?["blockedMedia"]["pack:set_a"].is_null());
+    f.app.update(&cmd, 100).await?;
+    let old = f.requests("sendMessage").pop().unwrap();
+    f.click(-1001, 10, &callback_for(&old, "📦 Весь набор Set_A"))
+        .await?;
+    f.click(10, 10, &drop).await?;
+    assert!(f.app.config(-1001)?["blockedMedia"]["pack:set_a"].is_object());
+    Ok(())
+}
+
+#[tokio::test]
+async fn gif_blocks_survive_file_id_changes_but_never_turn_into_global_media_bans() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut command = json!({"message":{"chat":chat_info(-1001),"message_id":1,"from":{"id":10},"text":"/block",
+        "reply_to_message":{"message_id":10,"animation":{"file_id":"old","file_unique_id":"unique"}}}});
+    f.app.update(&command, 100).await?;
+    let gif = |id: i64, unique: &str| {
+        json!({"message":{"chat":chat_info(-1001),"message_id":id,"date":100,"from":{"id":11},
+        "animation":{"file_id":"new","file_unique_id":unique}}})
+    };
+    f.app.update(&gif(2, "unique"), 100).await?;
+    f.app.update(&gif(3, "other"), 100).await?;
+    command["message"]["text"] = json!("/unblock");
+    f.app.update(&command, 100).await?;
+    f.app.update(&gif(4, "unique"), 100).await?;
+    assert_eq!(
+        f.requests("deleteMessage"),
+        [json!({"chat_id":-1001,"message_id":2})]
+    );
+    Ok(())
+}

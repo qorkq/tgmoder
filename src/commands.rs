@@ -47,6 +47,8 @@ pub fn canonical(name: &str) -> &str {
         "remove" | "удалитькоманду" => "unpersonal",
         "создатькоманду" => "personal",
         "антифлуд" => "antiflood",
+        "блок" => "block",
+        "снятьблок" => "unblock",
         "логдел" => "logdel",
         "лог" => "log",
         "открепитьвсе" => "unpinall",
@@ -252,6 +254,7 @@ pub fn allowed(input: &Value) -> Value {
         "del" | "logdel" => admin || matches!(role, "manager" | "cleaner"),
         "personal" | "alias" | "unalias" | "unpersonal" | "reply" | "unreply" | "commands"
         | "antiflood" | "badd" | "bdel" | "b2add" | "b2del" => admin,
+        "block" | "unblock" => admin,
         "mutelist" => admin || matches!(role, "moderator" | "muter"),
         "banlist" => admin || role == "moderator",
         "ammoniti" | "top10" | "views" | "addviews" | "chatid" => admin,

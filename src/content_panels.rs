@@ -281,6 +281,16 @@ fn media(chat: i64, config: &Value, current: &str, items: &[Item]) -> Value {
         }
         rows.push(row);
     }
+    if current == "media" {
+        let count = config["blockedMedia"].as_object().map_or(0, |m| m.len());
+        rows.push(vec![button(
+            &format!(
+                "{} · {count}",
+                lang.pick("🚫 Стикеры, наборы и GIF", "🚫 Stickers, sets and GIFs")
+            ),
+            format!("s:{chat}:blocked.0"),
+        )]);
+    }
     rows.push(
         MEDIA
             .iter()
@@ -817,7 +827,10 @@ mod tests {
         for &(page, items) in MEDIA {
             let view = render(-123, &json!({}), page).unwrap();
             let rows = view["reply_markup"]["inline_keyboard"].as_array().unwrap();
-            assert_eq!(rows.len(), items.len() + 2);
+            assert_eq!(rows.len(), items.len() + 2 + usize::from(page == "media"));
+            if page == "media" {
+                assert_eq!(rows[items.len()][0]["callback_data"], "s:-123:blocked.0");
+            }
             for (row, (key, _, _, _)) in rows.iter().zip(items) {
                 total += 1;
                 assert_eq!(row[0]["style"], "primary");

@@ -72,6 +72,7 @@ impl Context<'_> {
         }
         if exempt(&state, "media") {
             policy["mediaRules"] = Value::Null;
+            policy["blockedMedia"] = Value::Null;
         }
         if exempt(&state, "spam") {
             policy["channelDelete"] = json!(false);

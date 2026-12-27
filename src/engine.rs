@@ -388,6 +388,22 @@ fn night_media(msg: &Value) -> bool {
     media || msg["sticker"].is_object()
 }
 
+fn blocked_attachment(msg: &Value, config: &Value) -> bool {
+    let Some(entries) = config["blockedMedia"].as_object().filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    ["sticker", "animation"].into_iter().any(|kind| {
+        let file = &msg[kind];
+        file["file_unique_id"]
+            .as_str()
+            .is_some_and(|id| entries.contains_key(&format!("file:{id}")))
+            || (kind == "sticker"
+                && file["set_name"].as_str().is_some_and(|set| {
+                    entries.contains_key(&format!("pack:{}", set.to_ascii_lowercase()))
+                }))
+    })
+}
+
 fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
     let msg = &input["message"];
     let config = &input["config"];
@@ -403,6 +419,9 @@ fn message_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
         &msg["caption_entities"]
     };
 
+    if blocked_attachment(msg, config) {
+        hit("blockedMedia", "Заблокированный стикер, набор или GIF");
+    }
     if msg["sender_chat"]["type"] == "channel"
         && msg["is_automatic_forward"] != true
         && !items(&config["exceptChannels"]).contains(&msg["sender_chat"]["id"])
@@ -753,7 +772,7 @@ pub fn evaluate(input: &Value) -> Value {
         let action = match rule {
             "flood" => config[rule].as_str().unwrap_or("delete"),
             "night" if config["night"] == "media" => "delete",
-            "topics" | "discussionOnly" => "delete",
+            "topics" | "discussionOnly" | "blockedMedia" => "delete",
             _ => config[rule].as_str().unwrap_or("off"),
         };
         let delete = action != "off"

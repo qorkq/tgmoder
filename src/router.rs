@@ -482,7 +482,10 @@ impl App {
         {
             self.panel_chat(id, uid).await?;
         }
-        let handled = if crate::personal::handles(name) {
+        let handled = if matches!(name, "block" | "unblock") {
+            self.media_block_command(&ctx, &cmd).await?;
+            true
+        } else if crate::personal::handles(name) {
             self.personal_command(&ctx, &cmd).await?;
             true
         } else if crate::rosters::handles(name) {

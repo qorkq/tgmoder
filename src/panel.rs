@@ -83,7 +83,8 @@ use tgmoderator::{commands, settings};
 
 pub(crate) fn view(chat: &Value, config: &Value, page: &str) -> Value {
     let id = num(&chat["id"]);
-    repeat::render(id, config, page)
+    crate::blocked_media::render(id, config, page)
+        .or_else(|| repeat::render(id, config, page))
         .or_else(|| crate::admission_menu::render(id, config, page))
         .or_else(|| crate::warning_panel::render(id, config, page))
         .or_else(|| crate::cleanup::render(id, config, page))
@@ -280,6 +281,9 @@ impl App {
             id != 0 && uid > 0 && m["from"]["id"] == self.bot["id"],
             "Эта кнопка устарела."
         );
+        if data.starts_with("block-file:") {
+            return self.choose_media_block(q, now).await;
+        }
         if data.starts_with("unpin:") {
             return self.unpin_callback(q, now).await;
         }
@@ -368,6 +372,7 @@ impl App {
         let chat = self.panel_chat(group, uid).await?;
         let state = pending(id, uid);
         match op {
+            "files" => return self.blocked_file(q, group, key, now).await,
             "preview" => return self.response_preview(key, m, user, &chat, &config).await,
             "warnall" => return self.clear_group_warnings(q, group, key, now).await,
             "x" => {
