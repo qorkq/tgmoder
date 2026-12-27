@@ -465,6 +465,20 @@ const FIELDS: &[Field] = &[
     field("spam", "forward", "Пересылки", "Forwards", PENALTY),
     field("spam", "quote", "Цитаты", "Quotes", PENALTY),
     field(
+        "action_quote",
+        "quoteLocal",
+        "Цитаты внутри группы",
+        "Quotes within this group",
+        Toggle(false),
+    ),
+    field(
+        "action_quote",
+        "quoteFormatting",
+        "Оформление цитатой",
+        "Block quote formatting",
+        Toggle(false),
+    ),
+    field(
         "spam",
         "allowedLinks",
         "Разрешённые ссылки",
@@ -1413,10 +1427,10 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     }
     Ok((
         Value::Object(result),
-        if id == "forward" {
-            "action_forward"
-        } else {
-            f.page
+        match id {
+            "forward" => "action_forward",
+            "quote" => "action_quote",
+            _ => f.page,
         }
         .into(),
     ))
@@ -1801,8 +1815,17 @@ impl Menu<'_> {
                 .cloned()
                 .unwrap_or_else(|| f.kind.initial());
             let mut rows = self.choices(f.key, options, &current);
+            let mut body = self.header(l.pick(f.ru, f.en));
+            if page == "action_quote" {
+                body.push_str(l.pick(
+                    "\n\nПо умолчанию правило действует на ответы с цитатой из другого чата. Дополнительно можно проверять цитаты внутри группы и текст, оформленный как цитата.",
+                    "\n\nBy default, this rule covers replies to messages from other chats. You can also check quotes within the group and text formatted as a block quote."));
+                for item in FIELDS.iter().filter(|item| item.page == page) {
+                    self.field_rows(item, false, &mut body, &mut rows);
+                }
+            }
             rows.push(self.footer(f.page));
-            return screen(&self.header(l.pick(f.ru, f.en)), rows);
+            return screen(&body, rows);
         }
         let section = [("main", MAIN), ("more", MORE)]
             .into_iter()

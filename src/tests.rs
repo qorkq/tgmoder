@@ -4462,3 +4462,44 @@ fn popup_and_delete_are_explicit_actions_only_for_personal_responses() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn quote_filter_distinguishes_other_chats_forum_topics_and_plain_formatting() -> Result<()> {
+    let f = Fixture::new()?;
+    let (cfg, page) = settings::change(&f.app.config(-1001)?, "quote.warn", None).unwrap();
+    assert_eq!(page, "action_quote");
+    let matched = |cfg: &Value, mut msg: Value| {
+        msg["chat"] = chat_info(-1001);
+        let hit = tgmoderator::engine::evaluate(&json!({"config":cfg,"message":msg}));
+        hit["rule"] == "quote"
+    };
+    let other = json!({"external_reply":{"chat":{"id":-1002}},"quote":{"text":"чужая цитата"}});
+    let topic = json!({"external_reply":{"chat":{"id":-1001}}});
+    let local = json!({"reply_to_message":{"message_id":1},"quote":{"text":"своя цитата"}});
+    let format = json!({"caption":"цитата","caption_entities":[{"type":"expandable_blockquote","offset":0,"length":6}]});
+    assert!(matched(&cfg, other));
+    assert!(matched(
+        &cfg,
+        json!({"external_reply":{"origin":{"type":"hidden_user"}}})
+    ));
+    for msg in [&topic, &local, &format] {
+        assert!(!matched(&cfg, msg.clone()));
+    }
+    let (with_local, back) = settings::change(&cfg, "quoteLocal", None).unwrap();
+    assert_eq!(back, page);
+    assert!(matched(&with_local, topic));
+    assert!(matched(&with_local, local.clone()));
+    assert!(!matched(&with_local, format.clone()));
+    let (with_format, _) = settings::change(&cfg, "quoteFormatting", None).unwrap();
+    assert!(!matched(&with_format, local.clone()));
+    assert!(matched(&with_format, format.clone()));
+    assert!(!matched(
+        &with_format,
+        json!({"reply_to_message":{"message_id":1}})
+    ));
+    f.app.store.save(-1001, &json!({"quote":"delete"}), 100)?;
+    let legacy = f.app.config(-1001)?;
+    assert!(matched(&legacy, format));
+    assert!(matched(&legacy, local));
+    Ok(())
+}

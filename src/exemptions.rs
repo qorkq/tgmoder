@@ -40,7 +40,7 @@ impl Context<'_> {
             (
                 "spam",
                 &[
-                    "links", "telegram", "mentions", "block", "forward", "channel",
+                    "links", "telegram", "mentions", "block", "forward", "quote", "channel",
                 ],
             ),
             ("media", &["media", "porn"]),
@@ -58,7 +58,6 @@ impl Context<'_> {
                     "words",
                     "words2",
                     "alphabet",
-                    "quote",
                 ],
             ),
             ("night", &["night"]),

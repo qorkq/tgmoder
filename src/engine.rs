@@ -460,16 +460,29 @@ fn message_checks(
             "Разрешены только комментарии к публикациям канала",
         );
     }
-    if !msg["external_reply"].is_null()
-        || !msg["quote"].is_null()
-        || items(entities).iter().any(|e| {
-            matches!(
-                e["type"].as_str(),
-                Some("blockquote" | "expandable_blockquote")
-            )
-        })
-    {
-        hit("quote", "Цитирование запрещено");
+    if active("quote") {
+        let other_topic = msg["external_reply"]["chat"]["id"]
+            .as_i64()
+            .is_some_and(|id| msg["chat"]["id"] == id);
+        let external = msg["external_reply"].is_object() && !other_topic;
+        let local = config["quoteLocal"] != false && (other_topic || msg["quote"].is_object());
+        let formatted = config["quoteFormatting"] != false
+            && items(entities).iter().any(|e| {
+                matches!(
+                    e["type"].as_str(),
+                    Some("blockquote" | "expandable_blockquote")
+                )
+            });
+        if external || local || formatted {
+            hit(
+                "quote",
+                if external {
+                    "Цитата из другого чата"
+                } else {
+                    "Цитирование запрещено"
+                },
+            );
+        }
     }
     if input["duplicate"] == true {
         hit("repeated", "Повтор сообщения");

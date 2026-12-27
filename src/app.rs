@@ -86,6 +86,17 @@ impl App {
         let mut config = settings::defaults();
         if let (Some(base), Some(other)) = (config.as_object_mut(), saved.as_object()) {
             base.extend(other.clone());
+            // Retain the broader scope of an already enabled quote filter.
+            if saved["quote"]
+                .as_str()
+                .is_some_and(|action| action != "off")
+            {
+                for key in ["quoteLocal", "quoteFormatting"] {
+                    if !other.contains_key(key) {
+                        base.insert(key.into(), json!(true));
+                    }
+                }
+            }
             // Existing active timers used to cover all members, including staff.
             if !other.contains_key("timerProtectStaff") && num(&saved["deleteAfter"]) > 0 {
                 base.insert("timerProtectStaff".into(), json!(false));
