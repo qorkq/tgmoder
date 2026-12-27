@@ -394,7 +394,7 @@ impl App {
             "mutelist" | "banlist" => ctx.restrictions(command, 0)?,
             "ammoniti" => {
                 let chat = self.panel_chat(group, ctx.actor()).await?;
-                let mut p = self.warning_page(group, ctx.config, "warning_list")?;
+                let mut p = self.warning_page(group, ctx.config, "warning_list", ctx.now)?;
                 p["text"] = json!(format!(
                     "👥 {}\n\n{}",
                     escape(text(&chat["title"])),

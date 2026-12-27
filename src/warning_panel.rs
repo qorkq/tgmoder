@@ -49,7 +49,7 @@ pub fn render(group: i64, config: &Value, page: &str) -> Option<Value> {
         _ => "Выкл ❌",
     };
     let mut body = format!(
-        "<b>❗️ Предупреждение пользователей</b>\n\nВыдавайте предупреждения командой /warn в ответ на сообщение или укажите пользователя. Проверьте их количество командой /warns.\n\n<b>Лимит предупреждений</b> — {limit}\n<b>Наказание</b> — {title}"
+        "<b>❗️ Предупреждение пользователей</b>\n\nВыдавайте предупреждения командой /warn в ответ на сообщение или укажите пользователя. Проверьте их количество командой /warns. Эти команды действуют и для сообщений от имени каналов.\n\n<b>Лимит предупреждений</b> — {limit}\n<b>Наказание</b> — {title}"
     );
     let mut rows = vec![
         vec![go("warning_list", "📃 Список предупреждений")],
@@ -67,6 +67,9 @@ pub fn render(group: i64, config: &Value, page: &str) -> Option<Value> {
             format!("{duration} сек.")
         };
         let _ = write!(body, "\n<b>Длительность</b> — {display}");
+        if config["warnAction"] == "ban" && duration == 0 {
+            body.push_str("\n\n⚠️ При автоматическом бессрочном бане Telegram запрещает владельцу писать в группу от имени любого из его каналов.");
+        }
         let label = if config["warnAction"] == "ban" {
             "🚷⏱ Длительность блокировки"
         } else {
@@ -91,17 +94,28 @@ pub fn render(group: i64, config: &Value, page: &str) -> Option<Value> {
 }
 
 impl App {
-    pub(crate) fn warning_page(&self, group: i64, config: &Value, page: &str) -> Result<Value> {
+    pub(crate) fn warning_page(
+        &self,
+        group: i64,
+        config: &Value,
+        page: &str,
+        now: i64,
+    ) -> Result<Value> {
         let go = |key: &str, label: &str| btn(label, format!("s:{group}:{key}"));
         let limit = num(&config["warnLimit"]);
         if let Some(detail) = page.strip_prefix("warning_user.") {
             let (id, offset) = detail.split_once('.').unwrap_or((detail, "0"));
             let id = id.parse::<i64>().unwrap_or_default();
-            ensure!(id > 0, "Укажите участника группы.");
+            ensure!(id != 0 && id != group, "Укажите участника группы.");
             let entries = self.store.warning_list(group, id)?;
             let member = self.store.member(group, id)?;
             ensure!(!member.is_null(), "Пользователь не найден.");
-            let mut body = format!("<b>❗️ Предупреждения</b>\n{}\n\n", mention(&member));
+            let person = if id < 0 {
+                crate::sender_chats::label(&self.sender_in_list(group, id, now)?)
+            } else {
+                mention(&member)
+            };
+            let mut body = format!("<b>❗️ Предупреждения</b>\n{person}\n\n");
             let offset = offset
                 .parse::<usize>()
                 .unwrap_or_default()
@@ -113,7 +127,7 @@ impl App {
                 if num(&entry["issued"]) > 0 {
                     let _ = write!(body, " · {}", stamp("issued"));
                 }
-                if num(&entry["moderator"]) > 0 {
+                if num(&entry["moderator"]) > 0 || entry["moderator"] == id {
                     let who = if entry["moderator"] == id {
                         "автомодерация".into()
                     } else {
@@ -170,7 +184,17 @@ impl App {
             for m in members.iter().skip(offset).take(8) {
                 let label = format!(
                     "{} · {}/{}",
-                    name(m).chars().take(32).collect::<String>(),
+                    if num(&m["id"]) < 0 {
+                        format!(
+                            "📢 {}",
+                            text(&self.sender_in_list(group, num(&m["id"]), now)?["title"])
+                        )
+                    } else {
+                        name(m)
+                    }
+                    .chars()
+                    .take(32)
+                    .collect::<String>(),
                     m["warns"],
                     limit
                 );
@@ -243,7 +267,7 @@ impl App {
                 "Модератор {actor} снял предупреждения в группе · {count}"
             ))
             .await;
-        self.edit(m, self.warning_page(group, &config, "warning_list")?)
+        self.edit(m, self.warning_page(group, &config, "warning_list", now)?)
             .await?;
         Ok(format!("Снято предупреждений — {count}"))
     }

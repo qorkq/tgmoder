@@ -618,7 +618,7 @@ impl App {
                     || key.starts_with("warning_list.")
                     || key.starts_with("warning_user.")
                 {
-                    self.warning_page(group, &config, key)?
+                    self.warning_page(group, &config, key, now)?
                 } else {
                     view(&chat, &config, key)
                 };

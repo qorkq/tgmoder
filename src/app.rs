@@ -410,7 +410,7 @@ impl Context<'_> {
         }
         if let Some(sender) = channel {
             let action = text(&hit["action"]);
-            if matches!(action, "ban" | "kick" | "mute")
+            if matches!(action, "ban" | "kick" | "mute" | "warn")
                 && crate::channel_roles::sender(self.message, chat) == Some(sender)
             {
                 self.automatic_sender(hit).await?;

@@ -13,6 +13,8 @@ use tgmoderator::storage::Store;
 
 #[path = "sender_actions.rs"]
 mod actions;
+#[path = "sender_warnings.rs"]
+mod warnings;
 
 pub(crate) const NATIVE_WARNING: &str = "⚠️ Telegram запретит владельцу писать в эту группу от имени любого из его каналов. Личный аккаунт останется доступен.";
 const STALE: &str = "Кнопка устарела. Проверьте текущее ограничение канала.";
@@ -134,6 +136,10 @@ impl Context<'_> {
             &known["item"]
         } else if qualified(&prior, group, id) {
             &prior
+        } else if num(&self.store.member(group, id)?["warns"]) > 0 {
+            return Ok(Some(
+                json!({"channel":true,"id":id,"title":"Канал","previous":null}),
+            ));
         } else {
             bail!("{UNKNOWN}")
         };
@@ -165,6 +171,12 @@ impl Context<'_> {
             actor > 0,
             "Для ограничения канала отправьте команду от своего имени."
         );
+        self.verify_channel_handle(item).await?;
+        self.verify_sender_rights(id, group, kind, native).await
+    }
+
+    async fn verify_channel_handle(&self, item: &Value) -> Result<()> {
+        let id = num(&item["id"]);
         let alias = text(&item["name"]);
         if !alias.is_empty() {
             let found = self
@@ -178,6 +190,16 @@ impl Context<'_> {
                 "Укажите ID канала. Имя пользователя изменилось."
             );
         }
+        Ok(())
+    }
+
+    async fn verify_sender_rights(
+        &self,
+        id: i64,
+        group: i64,
+        kind: &str,
+        native: bool,
+    ) -> Result<()> {
         if !native && matches!(kind, "unmute" | "unban") {
             return Ok(());
         }
@@ -263,6 +285,15 @@ impl Context<'_> {
             );
         }
         if automatic {
+            if native {
+                let chat = self.api.call("getChat", json!({"chat_id":group})).await?;
+                ensure!(
+                    chat["id"] == group
+                        && chat["linked_chat_id"] != id
+                        && chat["type"] == "supergroup",
+                    "{PROTECTED}"
+                );
+            }
             ensure!(
                 !undo
                     && !self.has_channel_role(id)?
@@ -368,17 +399,14 @@ impl Context<'_> {
         }
         let kind = text(&hit["action"]);
         let seconds = num(&hit["seconds"]);
-        if kind == "ban" && seconds == 0 {
-            let chat = self
-                .api
-                .call("getChat", json!({"chat_id":self.group()}))
-                .await?;
-            ensure!(
-                chat["id"] == self.group()
-                    && chat["linked_chat_id"] != id
-                    && chat["type"] == "supergroup",
-                "{PROTECTED}"
-            );
+        if kind == "warn" {
+            return self
+                .sender_warning(
+                    &json!({"item":item,"command":"warn","seconds":seconds,
+                "reason":hit["reason"],"automatic":true,"silent":hit["silent"]}),
+                    false,
+                )
+                .await;
         }
         let result = self
             .apply_sender(&item, kind, seconds, text(&hit["reason"]), true, None)

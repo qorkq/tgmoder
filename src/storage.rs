@@ -569,6 +569,11 @@ impl Store {
         tx.execute("DELETE FROM messages WHERE at<=?1-300", [now])?;
         tx.execute("DELETE FROM deletion_queue WHERE sent<=?1-172800", [now])?;
         tx.execute("DELETE FROM arrivals WHERE at<=?1-60", [now])?;
+        // Negative member rows are counters created by the warning trigger.
+        tx.execute(
+            "DELETE FROM members WHERE id<0 AND warns=0 AND active=0 AND role='user'",
+            [],
+        )?;
         tx.execute(
             "DELETE FROM deny_entries WHERE expires>0 AND expires<=?1",
             [now],

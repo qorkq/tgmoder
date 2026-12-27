@@ -11,7 +11,7 @@ fn reason(action: &mut String, why: &str) {
     }
 }
 
-fn details(state: &Value, offset: i64) -> String {
+pub(super) fn details(state: &Value, offset: i64) -> String {
     let verb = match (text(&state["action"]), state["native"] == true) {
         ("ban", true) => "🚷 заблокирован в Telegram.",
         ("ban", false) => "🚷 временно заблокирован. Бот удаляет сообщения канала.",
@@ -43,12 +43,15 @@ fn buttons(nonce: &str, stage: &str, kind: &str) -> Value {
 }
 
 impl Context<'_> {
-    async fn sender_card(&self, mut data: Value, body: &str, edit: bool) -> Result<()> {
+    pub(super) async fn sender_card(&self, mut data: Value, body: &str, edit: bool) -> Result<()> {
         let token = format!("{:032x}", rand::random::<u128>());
         let stage = text(&data["stage"]);
         let confirm = stage == "apply";
-        let live = confirm || stage == "undo";
-        let rows = if live {
+        let warning = matches!(stage, "warning" | "warnings");
+        let live = confirm || stage == "undo" || warning;
+        let rows = if warning {
+            super::warnings::keyboard(&token, stage, num(&data["totals"]["n"]) > 0)
+        } else if live {
             buttons(&token, stage, text(&data["item"]["action"]))
         } else {
             json!([])
@@ -73,6 +76,9 @@ impl Context<'_> {
             let mut deadline = self.now + if confirm { 120 } else { 30 * 86400 };
             if !confirm && num(&data["item"]["until"]) > 0 {
                 deadline = deadline.min(num(&data["item"]["until"]));
+            }
+            if num(&data["expires"]) > 0 {
+                deadline = deadline.min(num(&data["expires"]));
             }
             self.store
                 .put(&format!("sender-btn:{token}"), &data, deadline)?;
@@ -146,6 +152,10 @@ impl Context<'_> {
                 | "kick"
                 | "mute"
                 | "unmute"
+                | "warn"
+                | "delwarn"
+                | "warns"
+                | "unwarn"
                 | "delban"
                 | "delkick"
                 | "delmute"
@@ -156,7 +166,10 @@ impl Context<'_> {
         }
         let reply = &self.message["reply_to_message"];
         let group = self.group();
-        let delete = matches!(name, "del" | "logdel" | "delban" | "delkick" | "delmute");
+        let delete = matches!(
+            name,
+            "del" | "logdel" | "delban" | "delkick" | "delmute" | "delwarn"
+        );
         let item = if reply.is_object() {
             let Some(id) = sender(reply, group) else {
                 return Ok(false);
@@ -212,7 +225,9 @@ impl Context<'_> {
             .take(700)
             .collect::<String>();
         let plan = json!({"stage":"apply","item":item,"command":name,"seconds":seconds,"reason":why,"delete":if delete{mid}else{0}});
-        if kind == "ban" && seconds == 0 {
+        if matches!(kind, "warn" | "unwarn" | "warns") {
+            self.sender_warning(&plan, false).await?;
+        } else if kind == "ban" && seconds == 0 {
             self.sender_checks(&item, kind, true).await?;
             let mut body = format!(
                 "🚷 <b>Заблокировать канал?</b>\n\n{}\n\n{NATIVE_WARNING}",
@@ -270,10 +285,13 @@ impl App {
                     return Ok(String::new());
                 }
                 ensure!(
-                    matches!(text(&saved["command"]), "ban" | "delban") && saved["seconds"] == 0,
+                    (matches!(text(&saved["command"]), "ban" | "delban") && saved["seconds"] == 0)
+                        || (matches!(text(&saved["command"]), "warn" | "delwarn")
+                            && saved["threshold"].is_object()),
                     "{STALE}"
                 );
             }
+            ("warning" | "warnings", _) => {}
             ("undo", "undo") => {
                 let ticket = &saved["item"];
                 let id = num(&ticket["id"]);
@@ -296,9 +314,17 @@ impl App {
         let cfg = self.config(group)?;
         let chat = json!({"id":group,"type":"supergroup"});
         let ctx = self.context(&chat, &q["from"], m, &cfg, &role, now);
-        ctx.require_authority(text(&plan["command"])).await?;
-        ensure!(self.store.consume_preview(&key, &saved, now)?, "{STALE}");
-        ctx.finish_sender(&plan, true).await?;
+        if matches!(text(&saved["stage"]), "warning" | "warnings") {
+            ctx.warning_button(&key, &saved, op).await?;
+        } else {
+            ctx.require_authority(text(&plan["command"])).await?;
+            ensure!(self.store.consume_preview(&key, &saved, now)?, "{STALE}");
+            if saved["threshold"].is_object() {
+                ctx.sender_warning(&plan, true).await?;
+            } else {
+                ctx.finish_sender(&plan, true).await?;
+            }
+        }
         Ok(String::new())
     }
 }
