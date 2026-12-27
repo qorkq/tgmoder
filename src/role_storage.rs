@@ -244,6 +244,47 @@ impl Store {
     }
 }
 
+impl Store {
+    /// One row per live group-local assignment. Telegram administrators without
+    /// a special role belong in /staff and are not implicit assignments here.
+    pub fn assigned_roles(
+        &self,
+        chat: i64,
+        now: i64,
+        offset: i64,
+        limit: i64,
+    ) -> Result<Vec<Value>> {
+        ensure!(
+            chat < 0 && (0..=10_000_000).contains(&offset) && (1..=64).contains(&limit),
+            "Укажите страницу списка."
+        );
+        let mut stmt = self.0.prepare_cached(
+            "WITH grants(member,role) AS (
+                SELECT id, role FROM members WHERE chat=?1 AND role!='user'
+                UNION ALL SELECT member,role FROM additional_roles WHERE chat=?1
+            ), assignments(member,role,expires,custom) AS (
+                SELECT g.member,g.role,COALESCE(e.expires,0),0 FROM grants g
+                    LEFT JOIN role_expiry e ON e.chat=?1 AND e.member=g.member AND e.role=g.role
+                UNION ALL SELECT member,role,expires,1 FROM named_grants WHERE chat=?1
+            ), staff(id,name,username,role,expires,custom) AS (
+                SELECT m.id,m.name,m.username,a.role,a.expires,a.custom
+                FROM assignments a JOIN members m ON m.chat=?1 AND m.id=a.member
+                WHERE m.active=1 AND m.is_bot=0 AND m.id>0 AND (a.expires=0 OR a.expires>?2)
+                UNION ALL
+                SELECT json_extract(value,'$.id'),json_extract(value,'$.title'),'',
+                       json_extract(value,'$.role'),expires,0
+                FROM state WHERE key GLOB ?3 AND (expires=0 OR expires>?2)
+            )
+            SELECT * FROM staff ORDER BY id,custom,role LIMIT ?4 OFFSET ?5",
+        )?;
+        let rows=stmt.query_map(params![chat,now,format!("channel-role:{chat}:*"),limit+1,offset], |r|{
+            Ok(json!({"id":r.get::<_,i64>(0)?,"name":r.get::<_,String>(1)?,"username":r.get::<_,String>(2)?,
+                "role":r.get::<_,String>(3)?,"expires":r.get::<_,i64>(4)?,"custom":r.get::<_,bool>(5)?}))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

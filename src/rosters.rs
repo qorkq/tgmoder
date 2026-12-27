@@ -454,7 +454,10 @@ impl App {
         );
         ensure!(
             parts.next().is_none()
-                && matches!(command, "mutelist" | "banlist" | "views" | "addviews"),
+                && matches!(
+                    command,
+                    "mutelist" | "banlist" | "views" | "addviews" | "listroles"
+                ),
             "{STALE}"
         );
         let n = arg
@@ -472,6 +475,7 @@ impl App {
             "Нельзя открыть этот список с вашей ролью."
         );
         let payload = match (command, op) {
+            ("listroles", "page") if n <= 10_000_000 => ctx.assigned_page(n)?,
             ("mutelist" | "banlist", "show") => {
                 ctx.restriction_card(command, n).await?;
                 return Ok(String::new());

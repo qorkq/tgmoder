@@ -95,3 +95,79 @@ async fn empty_index_has_no_paid_restrictions_and_blocked_private_delivery_posts
     );
     Ok(())
 }
+#[tokio::test]
+async fn special_roles_omit_unassigned_telegram_administrators_and_keep_the_original_title()
+-> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.refresh_admins(
+        G,
+        &[json!({"status":"creator","user":{"id":10,"first_name":"Админ"}})],
+        100,
+    )?;
+    f.message(G, 10, 1, "/listroles").await?;
+    let card = f.events_in("sendMessage", 10).pop().unwrap();
+    assert_eq!(card["text"], "ОСОБЫЕ РОЛИ");
+    assert_eq!(card["entities"][0]["type"], "bold");
+    assert_eq!(card["entities"][1]["type"], "underline");
+    assert!(card["reply_markup"].is_null());
+    assert_eq!(
+        f.events_in("sendMessage", G)[0]["text"],
+        "<i>Список ролей в личных сообщениях</i>"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn special_roles_include_multiple_assignments_and_expiry_and_recheck_access_when_paging()
+-> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        G,
+        &json!({"namedRoles":{"009ccdaf881d":{"name":"Редактор","rights":{"mute":true}}}}),
+        90,
+    )?;
+    for id in 21..=30 {
+        f.app.store.observe(
+            G,
+            &json!({"id":id,"first_name":format!("🦊 Гость {id}")}),
+            90,
+            "seen",
+        )?;
+        f.app.store.set_role(G, id, "helper")?;
+    }
+    f.app.store.edit_roles(
+        G,
+        21,
+        &["muter".into(), "helper".into()],
+        Some(("muter", 300)),
+    )?;
+    f.app
+        .store
+        .set_named_grant(G, 21, "009ccdaf881d", Some(500))?;
+    f.message(G, 10, 1, "/list roles").await?;
+    let card = f.events_in("sendMessage", 10).pop().unwrap();
+    assert_eq!(card["protect_content"], true);
+    let body = text(&card["text"]);
+    for label in ["ОСОБЫЕ РОЛИ", "Редактор до ", "Помощник", "UTC"] {
+        assert!(body.contains(label), "{body}");
+    }
+    assert_eq!(body.matches("🦊 Гость 21").count(), 3);
+    let position = &card["entities"][2];
+    let begin = position["offset"].as_u64().unwrap() as usize;
+    let end = begin + position["length"].as_u64().unwrap() as usize;
+    assert_eq!(
+        String::from_utf16(&body.encode_utf16().collect::<Vec<_>>()[begin..end])?,
+        "🦊 Гость 21"
+    );
+    let next = callback_for(&card, "➡️");
+    f.click(10, 10, &next).await?;
+    let second = f.events_in("editMessageText", 10).pop().unwrap();
+    assert!(text(&second["text"]).contains("🦊 Гость 30"));
+    f.admin.set(false);
+    f.click(10, 10, &callback_for(&second, "⬅️")).await?;
+    assert_eq!(f.requests("editMessageText").len(), 1);
+    let db = &f.app.store;
+    assert_eq!(db.assigned_roles(G, 501, 0, 20)?.len(), 10);
+    assert!(db.assigned_roles(-2002, 100, 0, 20)?.is_empty());
+    Ok(())
+}

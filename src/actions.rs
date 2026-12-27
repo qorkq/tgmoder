@@ -143,6 +143,8 @@ mod directory;
 mod pins;
 #[path = "role_commands.rs"]
 mod role_commands;
+#[path = "role_directory.rs"]
+mod role_directory;
 
 fn last_seen(member: &Value) -> i64 {
     num(&member["last"]).max(num(&member["joined"]))
@@ -482,64 +484,33 @@ impl Context<'_> {
                 .action_reply("Используйте /list или /list roles.")
                 .await;
         }
+        if roles && name == "list" {
+            return self.special_roles().await;
+        }
         let admins = self.live_admins().await?;
         let mut people = self.store.list(num(&self.chat["id"]))?;
         merge_admins(&mut people, &admins);
         people.retain(|p| flag(&p["active"]) && !flag(&p["is_bot"]));
-        let channels = if roles || name == "staff" {
-            self.store.channel_staff(self.group(), self.now)?
-        } else {
-            vec![]
-        };
         if name == "staff" {
-            people.extend(channels);
+            people.extend(self.store.channel_staff(self.group(), self.now)?);
             return self.send_staff(&people).await;
         }
-        if roles {
-            let named = self.store.named_members(self.group(), self.now)?;
-            people.retain(|p| {
-                !matches!(text(&p["role"]), "" | "user") || named.contains(&num(&p["id"]))
-            });
-        }
         people.sort_by_key(|p| std::cmp::Reverse(num(&p["count"])));
-        let title = if roles {
-            "Особые роли"
-        } else {
-            "Участники и число сообщений"
-        };
-        let mut output = format!("👥 {}\n{title}\n", text(&self.chat["title"]));
+        let mut output = format!(
+            "👥 {}\nУчастники и число сообщений\n",
+            text(&self.chat["title"])
+        );
         for (i, p) in people.iter().enumerate() {
-            let field = if roles {
-                self.roster_roles(p)?
-            } else {
-                num(&p["count"]).to_string()
-            };
             let _ = write!(
                 output,
-                "\n{}. {} ({}) — {field}",
+                "\n{}. {} ({}) — {}",
                 i + 1,
                 display_name(p),
-                p["id"]
+                p["id"],
+                num(&p["count"])
             );
         }
-        if !channels.is_empty() {
-            output.push_str("\n\n📢 Каналы");
-            for channel in &channels {
-                let until = num(&channel["expires"]);
-                let deadline = chrono::DateTime::from_timestamp(until, 0)
-                    .filter(|_| until > 0)
-                    .map(|t| format!(" до {} UTC", t.format("%d.%m.%Y %H:%M")))
-                    .unwrap_or_default();
-                let _ = write!(
-                    output,
-                    "\n{} ({}) — {}{deadline}",
-                    display_name(channel),
-                    channel["id"],
-                    label(text(&channel["role"]))
-                );
-            }
-        }
-        if people.is_empty() && channels.is_empty() {
+        if people.is_empty() {
             output.push_str("\nСписок пока пуст.")
         }
         self.private_report(&output, None).await

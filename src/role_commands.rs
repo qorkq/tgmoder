@@ -119,31 +119,6 @@ fn plan<'a>(
 }
 
 impl Context<'_> {
-    pub(super) fn roster_roles(&self, member: &Value) -> Result<String> {
-        let id = num(&member["id"]);
-        let primary = text(&member["role"]);
-        let mut names = vec![];
-        if matches!(primary, "admin" | "owner") {
-            names.push(label(primary).into());
-        }
-        let deadlines = self.store.role_deadlines(self.group(), id)?;
-        for role in self.store.roles(self.group(), id)? {
-            let mut title = label(&role).to_owned();
-            if let Some(at) = deadlines[&role]
-                .as_i64()
-                .and_then(|v| chrono::DateTime::from_timestamp(v, 0))
-            {
-                title.push_str(&format!(" до {} UTC", at.format("%d.%m.%Y %H:%M")));
-            }
-            names.push(title);
-        }
-        names.extend(self.named_labels(id)?);
-        if names.is_empty() {
-            names.push(label(primary).to_owned());
-        }
-        Ok(names.join(", "))
-    }
-
     pub(super) async fn change_member_role(&self, cmd: &Value, target: &Target) -> Result<()> {
         let group = self.group();
         if self
