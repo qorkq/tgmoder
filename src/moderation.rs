@@ -47,7 +47,7 @@ pub fn timestamp(at: i64, zone: impl Into<tgmoderator::zone::Zone>) -> String {
     )
 }
 
-fn action_label(action: &str) -> &'static str {
+pub(crate) fn action_label(action: &str) -> &'static str {
     match action {
         "mute" => "🔇 Мут",
         "unmute" => "🔊 Мут снят",
@@ -55,6 +55,14 @@ fn action_label(action: &str) -> &'static str {
         "unban" => "✅ Бан снят",
         "kick" => "🚪 Исключение из группы",
         _ => "",
+    }
+}
+
+pub(crate) fn receipt_title(action: &str, who: &str, count: i64, limit: i64) -> String {
+    if action == "warn" {
+        format!("⚠️ <b>Предупреждение {count}/{limit}</b>\n{who}")
+    } else {
+        format!("<b>{}</b>\n{who}", action_label(action))
     }
 }
 
@@ -404,7 +412,7 @@ impl Context<'_> {
                     self.store
                         .add_warning(chat, id, self.actor(), self.now, until, &reason)?;
                 state = json!({"action":"warn","seq":seq});
-                answer = format!("⚠️ <b>Предупреждение {n}/{limit}</b>\n{who}");
+                answer = receipt_title("warn", &who, n, limit);
                 summary = format!("Предупреждение {n}/{limit}");
                 let escalation = text(&self.config["warnAction"]);
                 if n >= limit && matches!(escalation, "mute" | "ban" | "kick") {
@@ -458,7 +466,7 @@ impl Context<'_> {
             until = num(&applied["until"]);
             state = applied;
             summary.push_str(action_label(action));
-            format!("<b>{}</b>\n{who}", action_label(action))
+            receipt_title(action, &who, 0, 0)
         };
         let timed = matches!(text(&state["action"]), "mute" | "ban" | "warn");
         notice_details(&mut body, timed.then_some(until), zone, &reason);

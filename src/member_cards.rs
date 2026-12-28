@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 pub(crate) mod exemptions;
 #[path = "profile.rs"]
 mod profile;
+#[path = "receipt_sample.rs"]
+mod sample;
 
 const STALE: &str = "Кнопка устарела. Запросите сведения об участнике заново.";
 

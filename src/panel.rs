@@ -660,7 +660,12 @@ impl App {
             return Ok(String::new());
         }
         if op == "demo" {
-            return Ok("Это предпросмотр. Проверка не запущена.".into());
+            return Ok(if key == "notice" {
+                "Это пример. Права и предупреждения участников не меняются."
+            } else {
+                "Это предпросмотр. Проверка не запущена."
+            }
+            .into());
         }
         let (chat, live) = self.panel_access(group, uid).await?;
         if matches!(op, "warnall" | "warnone")
@@ -816,6 +821,18 @@ impl App {
                     page
                 } else if let Some(page) = self.post_details(group, &config, key)? {
                     page
+                } else if let Some(example) = key.strip_prefix("ex:") {
+                    let ctx = self.context(&chat, user, m, &config, "admin", now);
+                    let sample = ctx.example_receipt(example)?;
+                    if id == group {
+                        self.api.send(uid, sample).await.map_err(|_| {
+                            anyhow::anyhow!(
+                                "Сначала откройте личный чат с ботом и нажмите «Старт»."
+                            )
+                        })?;
+                        return Ok("Пример отправлен в личные сообщения.".into());
+                    }
+                    sample
                 } else if key == "diagnostics" {
                     ensure!(
                         id == uid && m["chat"]["type"] == "private",

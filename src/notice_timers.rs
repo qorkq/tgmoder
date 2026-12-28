@@ -178,6 +178,16 @@ pub(super) fn panel(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
         tr(en, "✍️ Установить время", "✍️ Custom delay"),
         format!("e:{chat}:{key}"),
     )]);
+    if let Some(scope) = match page {
+        "delete_automatic" => Some("automatic"),
+        "delete_manual" => Some("manual"),
+        _ => None,
+    } {
+        rows.push(vec![button(
+            tr(en, "🧪 Посмотреть пример ответа", "🧪 Preview a reply"),
+            format!("s:{chat}:ex:mute:{scope}"),
+        )]);
+    }
     rows.push(back("delete_notices"));
     Some(screen(&body, rows))
 }

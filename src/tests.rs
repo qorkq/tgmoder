@@ -9003,3 +9003,97 @@ async fn trial_picker_compares_modes_without_switching_active_captcha_or_guard()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn sample_receipts_use_live_filter_settings_but_never_create_authorized_controls()
+-> Result<()> {
+    let f = Fixture::new()?;
+    let group = -1001;
+    f.app.store.save(
+        group,
+        &json!({"manualSilent":true,"warnLimit":3,"warnAction":"ban","warnDuration":7200,
+        "penalties":{"media":{"reason":"Скрытая <ссылка> & фото","mute":720,"silent":false},
+            "media:photo":{"mute":900}},"silent":true,"autoNoticeAfter":60}),
+        90,
+    )?;
+    let cfg = f.app.config(group)?;
+    f.click(10, 10, "s:-1001:penalty:media:photo").await?;
+    let origin = f.requests("editMessageText").pop().unwrap();
+    let open = callback_for(&origin, "🧪 Посмотреть пример ответа");
+    assert_eq!(open, "s:-1001:ex:mute:media:photo");
+    f.click(10, 10, &open).await?;
+    let sample = f.requests("editMessageText").pop().unwrap();
+    let body = text(&sample["text"]);
+    for part in [
+        "<b>🔇 Мут</b>",
+        "Скрытая &lt;ссылка&gt; &amp; фото",
+        "unix=\"1000\"",
+        "уберёт ответ через 1 мин",
+    ] {
+        assert!(body.contains(part), "{body}");
+    }
+    assert!(!body.contains("tg://user"));
+    assert!(!sample.to_string().contains("member:"));
+    assert!(!sample.to_string().contains("perms_"));
+    for name in ["🕹 Разрешения", "🔊 Снять мут"] {
+        let data = callback_for(&sample, name);
+        assert_eq!(data, "demo:-1001:notice");
+        f.click(10, 10, &data).await?;
+    }
+    for (action, label) in [
+        ("Бан", "⛔️ Бан"),
+        ("Исключение", "🚪 Исключение из группы"),
+        ("Предупреждение", "Предупреждение 1/3"),
+        ("Лимит достигнут", "Предупреждение 3/3"),
+    ] {
+        f.click(10, 10, &callback_for(&sample, action)).await?;
+        let card = f.requests("editMessageText").pop().unwrap();
+        let body = text(&card["text"]);
+        assert!(body.contains(label), "{body}");
+        if action == "Лимит достигнут" {
+            assert!(body.contains("Лимит достигнут. <b>⛔️ Бан</b>"));
+            assert!(body.contains("unix=\"7300\""));
+            assert_eq!(callback_for(&card, "🔓 Снять бан"), "demo:-1001:notice");
+        }
+        assert_eq!(
+            callback_for(&card, "🔙 Назад"),
+            "s:-1001:penalty:media:photo"
+        );
+    }
+    f.click(-1001, 10, "s:-1001:ex:mute:manual").await?;
+    let dm = f.requests("sendMessage").pop().unwrap();
+    assert_eq!(dm["chat_id"], 10);
+    assert!(text(&dm["text"]).contains("Ответы в группе отключены"));
+    assert_eq!(callback_for(&dm, "🔙 Назад"), "s:-1001:delete_manual");
+    assert_eq!(f.app.config(group)?, cfg);
+    for method in [
+        "banChatMember",
+        "restrictChatMember",
+        "unbanChatMember",
+        "deleteMessage",
+        "approveChatJoinRequest",
+    ] {
+        assert!(f.requests(method).is_empty(), "{method}");
+    }
+    assert_eq!(f.app.store.warning_snapshot(group, None)?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_sample_requires_current_panel_access_and_recognized_filter_names() -> Result<()> {
+    let f = Fixture::new()?;
+    for code in [
+        "ex:mute:unknown",
+        "ex:reset:manual",
+        "ex:ban:media:unknown",
+        "ex:warn:channel",
+        "ex:unban:automatic",
+    ] {
+        f.click(10, 10, &format!("s:-1001:{code}")).await?;
+    }
+    f.admin.set(false);
+    f.click(10, 10, "s:-1001:ex:ban:manual").await?;
+    assert!(f.requests("editMessageText").is_empty());
+    assert!(f.requests("sendMessage").is_empty());
+    Ok(())
+}

@@ -209,7 +209,11 @@ impl Menu<'_> {
             rows.push(vec![item]);
         }
         if !unavailable.is_empty() {
-            let _ = write!(body, "\n\nБез ключей недоступны эти варианты — {}.", unavailable.join(", "));
+            let _ = write!(
+                body,
+                "\n\nБез ключей недоступны эти варианты — {}.",
+                unavailable.join(", ")
+            );
         }
         body.push_str("\n\nНовая проба завершит предыдущую.");
         rows.push(self.back(parent));

@@ -109,6 +109,24 @@ pub(crate) fn apply(cfg: &Value, hit: &mut Value, kind: &str) {
     );
 }
 
+/// Return the effective duration, visibility and reason through the same
+/// override path as a real moderation decision. Never evaluate a live user.
+pub fn penalty_example(cfg: &Value, scope: &str, action: &str) -> Option<Value> {
+    info(scope, Lang(false))?;
+    if scope == "channel" || !matches!(action, "mute" | "ban" | "warn" | "kick") {
+        return None;
+    }
+    let (rule, variant) = scope.split_once(':').unwrap_or((scope, ""));
+    let reason = if rule == "length" && cfg["maxLength"] == 0 {
+        "Сообщение слишком короткое"
+    } else {
+        crate::engine::filter_reason(rule)
+    };
+    let mut hit = json!({"rule":rule,"action":action,"reason":reason});
+    apply(cfg, &mut hit, variant);
+    Some(hit)
+}
+
 pub(super) fn short(seconds: i64, l: Lang) -> String {
     if seconds == 0 {
         return l.pick("бессрочно", "forever").into();
@@ -165,6 +183,12 @@ pub(super) fn render(group: i64, cfg: &Value, page: &str) -> Option<Value> {
         "e",
         "reason",
     )]);
+    if scope != "channel" {
+        rows.push(vec![button(
+            l.pick("🧪 Посмотреть пример ответа", "🧪 Preview a reply"),
+            format!("s:{group}:ex:mute:{scope}"),
+        )]);
+    }
     rows.push(vec![btn(
         l.pick("↺ Вернуть общие настройки", "↺ Restore defaults"),
         "t",

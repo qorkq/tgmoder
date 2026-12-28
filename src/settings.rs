@@ -17,6 +17,7 @@ mod link_panels;
 mod night_panel;
 #[path = "penalties.rs"]
 pub(crate) mod penalties;
+pub use penalties::penalty_example;
 #[path = "report_panels.rs"]
 mod report_panels;
 #[path = "screens.rs"]

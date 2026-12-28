@@ -105,23 +105,23 @@ fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
         hit("entryInvites", "Ещё не выполнено условие по приглашениям");
     }
     if user["username"].as_str().unwrap_or("").trim().is_empty() {
-        hit("checks", "У участника нет имени пользователя");
+        hit("checks", filter_reason("checks"));
     }
     let surname = user["last_name"].as_str().unwrap_or("").trim();
     if surname.is_empty() {
-        hit("surname", "Не указана фамилия");
+        hit("surname", filter_reason("surname"));
     }
     if input["hasAvatar"] == false {
-        hit("avatar", "Нет фотографии профиля");
+        hit("avatar", filter_reason("avatar"));
     }
     if input["subscribed"] == false {
-        hit("subscription", "Нет обязательной подписки");
+        hit("subscription", filter_reason("subscription"));
     }
     if input["invited"]
         .as_u64()
         .is_some_and(|n| n < config["inviteCount"].as_u64().unwrap_or(1))
     {
-        hit("checkInvite", "Приглашено недостаточно участников");
+        hit("checkInvite", filter_reason("checkInvite"));
     }
     let profile_words = config["words2Profile"] == true
         && !items(&config["bannedWords2"]).is_empty()
@@ -152,7 +152,7 @@ fn profile_checks(input: &Value, mut hit: impl FnMut(&'static str, &'static str)
             && (blocked_word(&name, &config["bannedWords"])
                 || blocked_word(&name, &config["bannedWords2"]))
         {
-            hit("spamName", "Запрещённое слово в имени");
+            hit("spamName", filter_reason("spamName"));
         }
     }
 }
@@ -212,6 +212,34 @@ fn blocked_attachment(msg: &Value, config: &Value) -> bool {
     })
 }
 
+/// A representative rejection reason when a rule covers multiple cases.
+pub(crate) fn filter_reason(rule: &str) -> &'static str {
+    match rule {
+        "checks" => "У участника нет имени пользователя",
+        "surname" => "Не указана фамилия",
+        "avatar" => "Нет фотографии профиля",
+        "subscription" => "Нет обязательной подписки",
+        "checkInvite" => "Приглашено недостаточно участников",
+        "spamName" => "Запрещённое слово в имени",
+        "quote" => "Цитата из другого чата",
+        "repeated" => "Повтор сообщения",
+        "porn" => "Нежелательный контент 18+",
+        "flood" => "Слишком много сообщений подряд",
+        "forward" => "Пересылка из другого чата",
+        "telegram" => "Ссылка Telegram",
+        "mentions" => "Слишком много упоминаний",
+        "block" => "Команда другого бота",
+        "links" => "Ссылка на сайт",
+        "words" => "Запрещённое слово",
+        "words2" => "Запрещённое слово из второго списка",
+        "alphabet" => "Запрещённый алфавит",
+        "media" => "Запрещённый тип медиа",
+        "nameFilter" => "Запрещённый алфавит в имени",
+        "length" => "Превышена длина сообщения",
+        _ => "Нарушение правил группы",
+    }
+}
+
 fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, &'static str)) {
     let config = &input["config"];
     let raw = msg["text"]
@@ -264,7 +292,7 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
     }
     let external = forwarding::quote_source(msg).is_some();
     if external {
-        hit("quote", "Цитата из другого чата");
+        hit("quote", filter_reason("quote"));
     }
     if active("quote") {
         let local = !external
@@ -291,7 +319,7 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
         }
     }
     if input["duplicate"] == true {
-        hit("repeated", "Повтор сообщения");
+        hit("repeated", filter_reason("repeated"));
     }
     if active("porn")
         && (input["nsfw"] == true
@@ -303,13 +331,13 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
                     .any(|file| adult_label(&visible(file)))
             }))
     {
-        hit("porn", "Нежелательный контент 18+");
+        hit("porn", filter_reason("porn"));
     }
     if input["edited"] != true
         && input["floodCount"].as_u64().unwrap_or(0)
             >= config["floodLimit"].as_u64().unwrap_or(5).max(1)
     {
-        hit("flood", "Слишком много сообщений подряд");
+        hit("flood", filter_reason("flood"));
     }
     if active("night")
         && crate::night::Window::new(config).active(input["now"].as_i64().unwrap_or(0))
@@ -318,23 +346,19 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
         hit("night", "Действует ночной режим");
     }
     if forwarding::is_forwarded(msg) {
-        hit("forward", "Пересылка из другого чата");
+        hit("forward", filter_reason("forward"));
     }
     if !raw.is_empty() && (active("length") || config["lengthDelete"] == true) {
         let max = config["maxLength"].as_u64().unwrap_or(2000);
         if max != 0 && raw.chars().count() as u64 > max {
-            hit("length", "Превышена длина сообщения");
+            hit("length", filter_reason("length"));
         } else if (clean.chars().count() as u64) < config["minLength"].as_u64().unwrap_or(0) {
             hit("length", "Сообщение слишком короткое");
         }
     }
     for (rule, list, reason) in [
-        ("words", "bannedWords", "Запрещённое слово"),
-        (
-            "words2",
-            "bannedWords2",
-            "Запрещённое слово из второго списка",
-        ),
+        ("words", "bannedWords", filter_reason("words")),
+        ("words2", "bannedWords2", filter_reason("words2")),
     ] {
         if !items(&config[list]).is_empty()
             && (active(rule) || filter_action(config, rule).1)
@@ -355,23 +379,23 @@ fn message_checks(input: &Value, msg: &Value, mut hit: impl FnMut(&'static str, 
             hit("edited", "Поздняя правка сообщения со ссылкой");
         }
         if flags.telegram {
-            hit("telegram", "Ссылка Telegram");
+            hit("telegram", filter_reason("telegram"));
         }
         if flags.external || (config["linksAll"] == true && flags.telegram_url) {
             hit(
                 "links",
                 if flags.external {
-                    "Ссылка на сайт"
+                    filter_reason("links")
                 } else {
                     "Ссылки в этой группе запрещены"
                 },
             );
         }
         if flags.mentions > config["maxMentions"].as_u64().unwrap_or(3) {
-            hit("mentions", "Слишком много упоминаний");
+            hit("mentions", filter_reason("mentions"));
         }
         if flags.foreign_bot {
-            hit("block", "Команда другого бота");
+            hit("block", filter_reason("block"));
         }
     }
 }
@@ -595,7 +619,7 @@ impl<'a> Decision<'a> {
             self.add(
                 "nameFilter",
                 action,
-                "Запрещённый алфавит в имени",
+                filter_reason("nameFilter"),
                 profile_delete(cfg, action),
             );
             if self.weight > before {
@@ -609,7 +633,7 @@ impl<'a> Decision<'a> {
             media_kinds(msg, |kind| {
                 let (action, delete) = content_rule(cfg, "media", kind);
                 let previous = self.weight;
-                self.add("media", action, "Запрещённый тип медиа", delete);
+                self.add("media", action, filter_reason("media"), delete);
                 if self.weight > previous {
                     self.kind = kind;
                 }
@@ -623,7 +647,7 @@ impl<'a> Decision<'a> {
             for name in scripts(text) {
                 let (action, delete) = content_rule(cfg, "alphabet", name);
                 let previous = self.weight;
-                self.add("alphabet", action, "Запрещённый алфавит", delete);
+                self.add("alphabet", action, filter_reason("alphabet"), delete);
                 if self.weight > previous {
                     self.kind = name;
                 }
