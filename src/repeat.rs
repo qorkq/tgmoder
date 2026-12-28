@@ -18,6 +18,9 @@ pub(crate) mod poll;
 mod times;
 pub(crate) const SLOTS: std::ops::RangeInclusive<usize> = 1..=50;
 const PAGE: usize = 8;
+// Fifty posts spaced at least four seconds apart must fit in one queue.
+// Only an observed delay can extend a clock slot beyond its original minute.
+const CLOCK_QUEUE_SECS: i64 = 300;
 
 fn slot(s: &str) -> Option<usize> {
     s.parse::<usize>()
@@ -556,10 +559,16 @@ impl App {
                 continue;
             }
             let clock = mode(&cfg, n) == "clock";
-            // Do not publish a missed morning post in the afternoon after
-            // a restart. Count a currently scheduled minute if one is due.
-            if clock && now.div_euclid(60) != num(&job["next"]).div_euclid(60) {
+            let due = job["queuedFor"]
+                .as_i64()
+                .unwrap_or_else(|| num(&job["next"]));
+            let queued = !job["queuedFor"].is_null()
+                && (0..=CLOCK_QUEUE_SECS).contains(&now.saturating_sub(due));
+            // On restart skip old slots unless this post was actually queued
+            // during its minute. Never turn downtime into a backlog.
+            if clock && !queued && now.div_euclid(60) != due.div_euclid(60) {
                 let next = deadline(&cfg, n, now.div_euclid(60) * 60 - 1);
+                job["queuedFor"].take();
                 job["next"] = json!(next);
                 self.store.put(&key, &job, next)?;
                 if next == 0 || next > now {
@@ -572,6 +581,7 @@ impl App {
                 } else {
                     calendar::opening(&cfg, n, now).unwrap_or(0)
                 };
+                job["queuedFor"].take();
                 job["next"] = json!(next);
                 self.store.put(&key, &job, next)?;
                 continue;
@@ -579,6 +589,10 @@ impl App {
             // Stagger coinciding announcements instead of publishing a burst after restart.
             let cooldown = format!("post-delay:{chat}");
             if self.store.get(&cooldown, now)? == true {
+                if clock && !queued {
+                    job["queuedFor"] = job["next"].clone();
+                    self.store.put(&key, &job, num(&job["next"]))?;
+                }
                 continue;
             }
             let name = field(n);
@@ -657,14 +671,27 @@ impl App {
                     self.store.put(&cooldown, &json!(true), now + wait.max(4))?;
                 }
             }
+            let scheduled = job["queuedFor"]
+                .take()
+                .as_i64()
+                .unwrap_or_else(|| num(&job["next"]));
             let next = match outcome {
                 Err(err) if !partial => {
                     eprintln!("Не удалось отправить повторяющееся сообщение: {err}");
-                    if let Some(wait) = crate::api::retry_after(&err) {
+                    let retry = crate::api::retry_after(&err);
+                    if let Some(wait) = retry {
                         self.store.put(&cooldown, &json!(true), now + wait.max(4))?;
-                        now + wait
+                    }
+                    let at = now + retry.unwrap_or(60);
+                    if !clock {
+                        at
+                    } else if retry.is_some() && at.saturating_sub(scheduled) <= CLOCK_QUEUE_SECS {
+                        // Only an explicit rejection is safe to retry. Keep
+                        // the original limit even across consecutive 429s.
+                        job["queuedFor"] = json!(scheduled);
+                        at
                     } else {
-                        now + 60
+                        deadline(&cfg, n, at - 1)
                     }
                 }
                 // Retrying a multipart upload from the beginning would
@@ -677,16 +704,8 @@ impl App {
                 }
                 _ => deadline(&cfg, n, now),
             };
-            let next = if next == 0 {
-                0
-            } else if clock {
-                // A rate limit may extend beyond this minute. Skip to the
-                // next configured occurrence instead of posting at retry_after.
-                if next.div_euclid(60) == now.div_euclid(60) {
-                    next
-                } else {
-                    deadline(&cfg, n, next - 1)
-                }
+            let next = if next == 0 || clock {
+                next
             } else {
                 calendar::opening(&cfg, n, next).unwrap_or(0)
             };

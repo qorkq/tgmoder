@@ -9097,3 +9097,101 @@ async fn a_sample_requires_current_panel_access_and_recognized_filter_names() ->
     assert!(f.requests("sendMessage").is_empty());
     Ok(())
 }
+
+#[tokio::test]
+async fn clock_queue_keeps_all_fifty_posts_and_does_not_repeat_them() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut cfg = json!({"timezone":0});
+    for n in 1..=50 {
+        let field = if n == 1 {
+            "repeatText".to_owned()
+        } else {
+            format!("repeatText{n}")
+        };
+        cfg[field] = json!(format!("Публикация №{n}"));
+        cfg[format!("repeatEnabled{n}")] = json!(true);
+        cfg[format!("repeatMode{n}")] = json!("clock");
+        cfg[format!("repeatTimes{n}")] = json!([600]);
+    }
+    f.app.store.save(-1001, &cfg, 100)?;
+    f.app.schedule_repeats(-1001, &f.app.config(-1001)?, 100)?;
+    for tick in 0..=50 {
+        f.app.sweep_repeats(600 + tick * 4).await?;
+        assert_eq!(
+            f.requests("sendMessage").len(),
+            ((tick as usize) + 1).min(50)
+        );
+    }
+    let sent = f.requests("sendMessage");
+    for n in 1..=50 {
+        assert_eq!(
+            sent.iter()
+                .filter(|v| v["text"] == format!("Публикация №{n}"))
+                .count(),
+            1
+        );
+        let job = f.app.store.get(&format!("repeat:-1001:{n}"), 0)?;
+        assert_eq!(job["next"], 86400 + 600);
+        assert!(job["queuedFor"].is_null());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn clock_queue_expires_and_honours_the_end_of_the_window() -> Result<()> {
+    for (window, at, expected) in [
+        ("00:00–00:11", 660, 0),
+        ("00:00–00:20", 901, 0),
+        ("00:00–00:20", 899, 1),
+    ] {
+        let f = Fixture::new()?;
+        let cfg = json!({"timezone":0,"repeatText":"Анонс","repeatMode1":"clock",
+            "repeatEnabled1":true,"repeatTimes1":[600],"repeatWindow1":window});
+        f.app.store.save(-1001, &cfg, 100)?;
+        f.app.schedule_repeats(-1001, &f.app.config(-1001)?, 100)?;
+        f.app.store.put("post-delay:-1001", &json!(true), 660)?;
+        f.app.sweep_repeats(659).await?;
+        assert_eq!(f.app.store.get("repeat:-1001:1", 0)?["queuedFor"], 600);
+        f.app.sweep_repeats(at).await?;
+        assert_eq!(f.requests("sendMessage").len(), expected);
+        let job = f.app.store.get("repeat:-1001:1", 0)?;
+        assert_eq!(job["next"], 86400 + 600);
+        assert!(job["queuedFor"].is_null());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn clock_queue_retries_explicit_rate_limits_without_extending_the_slot() -> Result<()> {
+    for (wait, attempts, sent) in [(90, 1, 2), (301, 1, 1), (200, 2, 2)] {
+        let mut f = Fixture::new()?;
+        let base = f.app.api.mock.take().unwrap();
+        let remaining = Cell::new(attempts);
+        f.app.api.mock = Some(Box::new(move |method, body| {
+            let v = base(method, body)?;
+            if method == "sendMessage" && remaining.get() > 0 {
+                remaining.set(remaining.get() - 1);
+                Api::decode(
+                    method,
+                    json!({"ok":false,"error_code":429,"parameters":{"retry_after":wait}}),
+                )
+            } else {
+                Ok(v)
+            }
+        }));
+        let cfg = json!({"timezone":0,"repeatText":"Анонс","repeatMode1":"clock",
+            "repeatEnabled1":true,"repeatTimes1":[600]});
+        f.app.store.save(-1001, &cfg, 100)?;
+        f.app.schedule_repeats(-1001, &f.app.config(-1001)?, 100)?;
+        f.app.sweep_repeats(600).await?;
+        f.app.sweep_repeats(600 + wait - 1).await?;
+        assert_eq!(f.requests("sendMessage").len(), 1);
+        f.app.sweep_repeats(600 + wait).await?;
+        f.app.sweep_repeats(600 + 2 * wait).await?;
+        assert_eq!(f.requests("sendMessage").len(), sent);
+        let job = f.app.store.get("repeat:-1001:1", 0)?;
+        assert_eq!(job["next"], 86400 + 600);
+        assert!(job["queuedFor"].is_null());
+    }
+    Ok(())
+}
