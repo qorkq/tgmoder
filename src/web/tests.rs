@@ -891,3 +891,49 @@ async fn native_rules_require_readable_content_and_project_only_public_text_and_
     assert!(!reset["buttons"]["rules"].is_null());
     Ok(())
 }
+
+/// Continue the group onboarding fixture through the same submission path as
+/// the public API, with a deterministic provider in place of a network call.
+pub(crate) async fn complete_group_provider(app: &App, mode: &str, token: &str) -> Result<()> {
+    let identity = |actor| auth::Identity {
+        actor,
+        issued: 101,
+        query: None,
+        group: None,
+    };
+    assert!(session::inspect(app, token, &identity(MEMBER + 1), 102).is_err());
+    let public = session::inspect(app, token, &identity(MEMBER), 102)?;
+    assert_eq!(public["mode"], mode);
+    assert_eq!(public["siteKey"], "example-public");
+    assert!(!public.to_string().contains("example-private"));
+    let post = || session::Submission {
+        identity: identity(MEMBER),
+        token: token.to_owned(),
+        answer: json!({"token":"test-provider-response"}),
+        provider: None,
+        proof_fingerprint: None,
+    };
+    assert!(
+        session::process(app, post(), 103, async |_, _, _| {
+            provider::Verdict::Rejected
+        })
+        .await
+        .is_err()
+    );
+    let result = session::process(app, post(), 104, async |provider, response, session| {
+        assert_eq!(Some(provider), provider::Provider::parse(mode));
+        assert_eq!(response, "test-provider-response");
+        assert_eq!(session, token);
+        provider::Verdict::Accepted
+    })
+    .await?;
+    assert_eq!(result["passed"], true, "{result}");
+    assert!(
+        session::process(app, post(), 105, async |_, _, _| panic!(
+            "duplicate verification"
+        ))
+        .await
+        .is_err()
+    );
+    Ok(())
+}

@@ -285,4 +285,4 @@ pub async fn serve(app: &App, token: &str, stop: crate::Stop) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

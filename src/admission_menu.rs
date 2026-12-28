@@ -15,6 +15,16 @@ const MODES: &[(&str, &str, &str)] = &[
         "Чтобы начать писать, достаточно нажать одну кнопку.",
     ),
     (
+        "turnstile",
+        "Cloudflare Turnstile",
+        "Из группы новичок перейдёт в личный чат со мной и откроет проверку Cloudflare. Пройти её за другого участника нельзя.",
+    ),
+    (
+        "hcaptcha",
+        "hCaptcha",
+        "Новичок откроет задание в личном чате со мной. Сервис может попросить выбрать несколько изображений.",
+    ),
+    (
         "recaptcha",
         "reCAPTCHA",
         "Проверка Google откроется в мини-приложении через личный чат.",
@@ -103,7 +113,11 @@ fn option(cfg: &Value, guard: bool) -> (&'static str, &'static str, &'static str
     list.iter()
         .find(|(k, _, _)| *k == value(cfg, key, default))
         .copied()
-        .unwrap_or(list[0])
+        .unwrap_or_else(|| *list.iter().find(|(k, ..)| *k == default).unwrap())
+}
+
+pub(crate) fn selected_mode(cfg: &Value, guard: bool) -> &'static str {
+    option(cfg, guard).0
 }
 
 fn chosen(label: &str, active: bool) -> String {
@@ -160,7 +174,7 @@ impl Menu<'_> {
         let mut rows = vec![];
         let mut local = vec![];
         for &(mode, title, _) in list {
-            let provider = matches!(mode, "turnstile" | "hcaptcha" | "recaptcha");
+            let provider = crate::web::provider::Provider::parse(mode).is_some();
             let title = if crate::web_config::missing(mode).is_some() {
                 format!("🔒 {title}")
             } else {
@@ -638,7 +652,9 @@ fn text_fields(mode: &str, guard: bool) -> (&'static str, Option<&'static str>) 
         "quiz" => ("captchaQuestion", Some("captchaAnswers")),
         "presentation" => ("captchaPresentationText", None),
         "rules" => ("captchaRulesText", Some("captchaRulesButton")),
-        "recaptcha" => ("captchaWebText", Some("captchaWebButton")),
+        mode if crate::web::provider::Provider::parse(mode).is_some() => {
+            ("captchaWebText", Some("captchaWebButton"))
+        }
         _ => ("captchaText", Some("captchaButton")),
     }
 }
@@ -702,7 +718,7 @@ pub fn preview(group: &Value, user: &Value, cfg: &Value, guard: bool) -> Value {
         .map(|label| json!({"text":label,"callback_data":format!("demo:{id}:noop")}))
         .collect();
     let mut rows: Vec<Vec<Value>> = buttons.chunks(4).map(|row| row.to_vec()).collect();
-    if mode == "recaptcha" {
+    if crate::web::provider::Provider::parse(mode).is_some() {
         rows.push(vec![json!({"text":value(cfg,"captchaWebButton","Пройти проверку"),"callback_data":format!("demo:{id}:noop")})]);
     }
     let back = if guard { "guard_edit" } else { "cap_edit" };

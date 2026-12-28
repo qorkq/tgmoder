@@ -9195,3 +9195,122 @@ async fn clock_queue_retries_explicit_rate_limits_without_extending_the_slot() -
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn group_provider_links_only_open_for_the_newcomer_and_expire_with_the_task() -> Result<()> {
+    // Configure the three providers only in this test. Mutating the parent
+    // environment could change what other concurrently running menus show.
+    if std::env::var_os("TGMODER_TEST_GROUP_PROVIDERS").is_none() {
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command
+            .args([
+                "--exact",
+                "tests::group_provider_links_only_open_for_the_newcomer_and_expire_with_the_task",
+                "--nocapture",
+            ])
+            .env("TGMODER_TEST_GROUP_PROVIDERS", "1")
+            .env("TG_WEB_URL", "https://example.org/admit/");
+        for name in ["TURNSTILE", "RECAPTCHA", "HCAPTCHA"] {
+            command
+                .env(format!("{name}_SITE_KEY"), "example-public")
+                .env(format!("{name}_SECRET"), "example-private");
+        }
+        let output = command.output()?;
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+
+    for (mode, label) in [
+        ("turnstile", "Cloudflare Turnstile"),
+        ("hcaptcha", "hCaptcha"),
+        ("recaptcha", "reCAPTCHA"),
+    ] {
+        let mut f = Fixture::new()?;
+        f.track_target(42);
+        f.app.store.save(
+            -1001,
+            &json!({"checkJoin":false,"captchaTime":60,
+            "captchaWebText":"{MENTION}, пора пройти проверку.","captchaWebButton":"Проверить вход",
+            "guardMode":"quiz","guardCaptcha":false}),
+            90,
+        )?;
+        f.click(10, 10, "s:-1001:cap_modes").await?;
+        let menu = f.requests("editMessageText").pop().unwrap();
+        let data = callback_for(&menu, label);
+        assert_eq!(data, format!("t:-1001:captchaMode.{mode}"));
+        f.click(10, 10, &data).await?;
+        f.click(10, 10, "t:-1001:captcha.on").await?;
+        let cfg = f.app.config(-1001)?;
+        assert_eq!(cfg["captchaMode"], mode);
+        assert_eq!(cfg["guardMode"], "quiz");
+        assert_eq!(cfg["guardCaptcha"], false);
+        f.click(10, 10, "s:-1001:cap_edit").await?;
+        let editor = f.requests("editMessageText").pop().unwrap();
+        assert_eq!(
+            callback_for(&editor, "✏️ Изменить текст"),
+            "e:-1001:captchaWebText"
+        );
+        assert_eq!(
+            callback_for(&editor, "Изменить подпись кнопки"),
+            "e:-1001:captchaWebButton"
+        );
+        f.click(10, 10, "s:-1001:cap_preview").await?;
+        let preview = f.requests("editMessageText").pop().unwrap();
+        assert_eq!(callback_for(&preview, "Проверить вход"), "demo:-1001:noop");
+        f.click(10, 10, "try:-1001:captcha").await?;
+        let trial = f.app.store.get("trial:10", 100)?;
+        assert_eq!(trial["mode"], mode);
+        assert_eq!(trial["guard"], false);
+        assert_eq!(trial["expires"], 160);
+        assert!(f.requests("restrictChatMember").is_empty());
+        f.join(-1001, 42, 33).await?;
+        let state = f.app.store.get("captcha:-1001:42", 100)?;
+        assert_eq!(state["mode"], mode);
+        assert_ne!(trial["web"]["id"], state["web"]["id"]);
+        let token = text(&state["web"]["id"]);
+        assert_eq!(token.len(), 32);
+        let post = f.requests("sendMessage").pop().unwrap();
+        assert_eq!(post["chat_id"], -1001);
+        assert!(text(&post["text"]).contains("пора пройти проверку."));
+        assert_eq!(
+            post["reply_markup"]["inline_keyboard"][0][0],
+            json!({"text":"Проверить вход","url":format!("https://t.me/ExampleBot?start=verify_{token}")})
+        );
+        let start = format!("/start verify_{token}");
+        assert!(f.message(43, 43, 34, &start).await.is_err());
+        let denied = f.events_in("sendMessage", 43).pop().unwrap();
+        assert_eq!(
+            denied["text"],
+            "Эта проверка завершилась или предназначена другому участнику."
+        );
+        assert!(denied["reply_markup"].is_null());
+        assert!(!denied.to_string().contains(token));
+        f.message(42, 42, 35, &start).await?;
+        let dm = f.events_in("sendMessage", 42).pop().unwrap();
+        assert_eq!(
+            dm["reply_markup"]["inline_keyboard"][0][0]["web_app"]["url"],
+            format!("https://example.org/admit/?s={token}")
+        );
+        assert!(
+            f.app
+                .open_verification(&json!({"id":42}), token, 160)
+                .await
+                .is_err()
+        );
+        assert_eq!(f.requests("restrictChatMember").len(), 1);
+        crate::web::tests::complete_group_provider(&f.app, mode, token).await?;
+        let restrictions = f.requests("restrictChatMember");
+        assert_eq!(restrictions.len(), 2);
+        assert_eq!(restrictions[1]["user_id"], 42);
+        assert_eq!(restrictions[1]["permissions"]["can_send_messages"], true);
+        assert!(f.app.store.get("captcha:-1001:42", 0)?.is_null());
+        assert_eq!(f.app.store.get("trial:10", 100)?, trial);
+        assert!(!format!("{:?}", f.calls.borrow()).contains("example-private"));
+    }
+    Ok(())
+}

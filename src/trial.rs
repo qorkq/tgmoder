@@ -92,14 +92,7 @@ fn pick(cfg: &Value, scope: &str) -> Result<(&'static str, bool, bool)> {
     }
     let rules = scope == "guard" && cfg["guardRules"] == true;
     let mode = match scope {
-        "captcha" => match text(&cfg["captchaMode"]) {
-            "quiz" => "quiz",
-            "rules" => "rules",
-            "math" => "math",
-            "recaptcha" => "recaptcha",
-            "presentation" => "presentation",
-            _ => "button",
-        },
+        "captcha" => crate::admission_menu::selected_mode(cfg, false),
         "guard" if cfg["guardCaptcha"] != true => {
             if rules {
                 "rules"
@@ -107,13 +100,7 @@ fn pick(cfg: &Value, scope: &str) -> Result<(&'static str, bool, bool)> {
                 "guard_button"
             }
         }
-        "level" | "guard" => match text(&cfg["guardMode"]) {
-            "turnstile" => "turnstile",
-            "hcaptcha" => "hcaptcha",
-            "images" => "images",
-            "quiz" => "quiz",
-            _ => "math",
-        },
+        "level" | "guard" => crate::admission_menu::selected_mode(cfg, true),
         _ => anyhow::bail!("Откройте капчу или стража в настройках."),
     };
     Ok((mode, scope != "captcha", rules))
