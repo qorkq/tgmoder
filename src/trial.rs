@@ -158,7 +158,7 @@ impl App {
         let mut protected = false;
         let mut webdata = Value::Null;
         let (body, correct, count) = if web {
-            let token = session::new_id();
+            let token = session::new_id(&self.bot);
             let (task, correct) = ctx
                 .web_task(mode, rules, &token, timeout)
                 .context(crate::web::rules::MISSING)?;

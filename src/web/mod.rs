@@ -3,6 +3,7 @@
 //! or Telegram Bot API token is copied into a web handler.
 mod auth;
 pub(crate) mod provider;
+mod relay;
 pub(crate) mod rules;
 pub(crate) mod session;
 
@@ -42,6 +43,7 @@ struct Job {
 #[derive(Clone)]
 struct Web {
     key: Arc<hmac::Key>,
+    mirror: Option<relay::Relay>,
     jobs: mpsc::Sender<Job>,
     budget: Arc<Semaphore>,
 }
@@ -103,6 +105,11 @@ impl Web {
 }
 
 async fn inspect(State(web): State<Web>, Json(body): Json<Value>) -> Result<Json<Value>, Failure> {
+    if let Some(relay) = &web.mirror
+        && session::mirror_id(text(&body["session"]))
+    {
+        return relay.forward(relay::Endpoint::Check, &body).await;
+    }
     let auth = web.identity(&body)?;
     let token = text(&body["session"]).to_owned();
     web.dispatch(Operation::Read {
@@ -117,6 +124,11 @@ async fn submit(
     State(web): State<Web>,
     Json(mut body): Json<Value>,
 ) -> Result<Json<Value>, Failure> {
+    if let Some(relay) = &web.mirror
+        && session::mirror_id(text(&body["session"]))
+    {
+        return relay.forward(relay::Endpoint::Submit, &body).await;
+    }
     let _permit = web.budget.try_acquire().map_err(|_| unavailable())?;
     let token = text(&body["session"]).to_owned();
     let identity = web.identity(&body)?;
@@ -194,10 +206,11 @@ fn router(state: Web) -> Router {
         .with_state(state)
 }
 
-fn state(token: &str) -> (Web, mpsc::Receiver<Job>) {
+fn state(token: &str, mirror: Option<relay::Relay>) -> (Web, mpsc::Receiver<Job>) {
     let (jobs, receiver) = mpsc::channel(24);
     let web = Web {
         key: Arc::new(auth::key(token)),
+        mirror,
         jobs,
         budget: Arc::new(Semaphore::new(8)),
     };
@@ -208,9 +221,10 @@ async fn serve_on(
     app: &App,
     token: &str,
     listener: tokio::net::TcpListener,
+    mirror: Option<relay::Relay>,
     stop: crate::Stop,
 ) -> Result<()> {
-    let (web, mut jobs) = state(token);
+    let (web, mut jobs) = state(token, mirror);
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(Policy::none())
@@ -281,7 +295,13 @@ pub async fn serve(app: &App, token: &str, stop: crate::Stop) -> Result<()> {
         .await
         .context("Не удалось запустить сервер мини-приложения")?;
     eprintln!("Проверка заявок доступна на локальном адресе {addr}.");
-    serve_on(app, token, listener, stop).await
+    let mirror = match std::env::var("TG_WEB_MIRROR_BIND") {
+        Ok(target) if !app.bot["mirror_of"].is_string() => {
+            Some(relay::Relay::new(&target, listener.local_addr()?)?)
+        }
+        _ => None,
+    };
+    serve_on(app, token, listener, mirror, stop).await
 }
 
 #[cfg(test)]

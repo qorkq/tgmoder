@@ -927,7 +927,7 @@ impl Context<'_> {
             if let Some(error) = crate::web_config::missing(mode) {
                 anyhow::bail!(error);
             }
-            let session = crate::web::session::new_id();
+            let session = crate::web::session::new_id(self.bot);
             let button = crate::web::session::button(self, &session, request)?;
             payload["reply_markup"] = json!({"inline_keyboard":[[button]]});
             web = json!({"id":session,"created":self.now});

@@ -79,6 +79,9 @@ fn identity(query: &str, now: i64) -> auth::Identity {
     }
 }
 fn signed(query: &str, actor: i64, now: i64) -> String {
+    signed_by(TOKEN, query, actor, now)
+}
+fn signed_by(token: &str, query: &str, actor: i64, now: i64) -> String {
     let fields = [
         ("auth_date", now.to_string()),
         ("chat", format!(r#"{{"id":{GROUP}}}"#)),
@@ -90,7 +93,7 @@ fn signed(query: &str, actor: i64, now: i64) -> String {
         .map(|(k, v)| format!("{k}={v}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let sig = hmac::sign(&auth::key(TOKEN), raw.as_bytes());
+    let sig = hmac::sign(&auth::key(token), raw.as_bytes());
     let hash = sig
         .as_ref()
         .iter()
@@ -203,7 +206,7 @@ async fn native_guard_approval_requires_signed_identity_bound_to_the_actual_quer
         outcome
     };
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::try_join!(serve_on(&guard.app, TOKEN, server, stop), client)?;
+        tokio::try_join!(serve_on(&guard.app, TOKEN, server, None, stop), client)?;
         Ok::<(), anyhow::Error>(())
     })
     .await?
@@ -430,7 +433,7 @@ async fn administrator_web_trial_and_native_join_never_share_authority() -> Resu
     let user = &live["user"];
     let cfg = json!({"rules":"Правила для {NAME}","guardMode":"images"});
     let ctx = g.app.context(chat, user, &Value::Null, &cfg, "user", 100);
-    let token = session::new_id();
+    let token = session::new_id(ctx.bot);
     let (task, correct) = ctx.web_task("images", true, &token, 180).unwrap();
     let trial = json!({"chat":chat,"user":user,"trial":true,"guard":true,"mode":"images","message_id":77,"correct":correct,"web":task,"expires":280});
     g.app.store.put("trial:42", &trial, 280)?;
@@ -637,7 +640,7 @@ async fn only_verified_private_probes_appear_in_group_diagnostics() -> Result<()
     let ctx = g
         .app
         .context(&chat, &user, &Value::Null, &config, "user", 100);
-    let token = session::new_id();
+    let token = session::new_id(ctx.bot);
     let (web, _) = ctx.web_task("turnstile", false, &token, 180).unwrap();
     let trial = json!({"trial":true,"providerTest":true,"guard":true,"mode":"turnstile","web":web,
         "user":user,"chat":chat,"message_id":77,"expires":280});
@@ -935,5 +938,116 @@ pub(crate) async fn complete_group_provider(app: &App, mode: &str, token: &str) 
         .await
         .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn primary_and_mirror_verify_each_others_requests_independently() -> Result<()> {
+    const SECOND: &str = "888:BBBBBBBBBBBBBBBBBBBBBBBBB";
+    let main = Guard::new()?;
+    let mut mirror = Guard::new()?;
+    mirror.app.bot = json!({"username":"OtherBot","id":888});
+    crate::app::configure_mirror(&mut mirror.app.bot, "ExampleBot")?;
+    let now = Utc::now().timestamp();
+    let rules = |name| json!({"botGuard":true,"guardRules":true,"rules":name});
+    let primary = main.challenge(rules("Основной"), "same", now).await?;
+    let other = mirror.challenge(rules("Зеркало"), "same", now).await?;
+    let primary_id = text(&primary["web"]["id"]);
+    let mirror_id = text(&other["web"]["id"]);
+    assert!(!session::mirror_id(primary_id));
+    assert!(session::mirror_id(mirror_id));
+    assert!(format!("verify_{mirror_id}").len() <= 64);
+    assert!(!session::mirror_id("m_invalid"));
+    assert!(!session::mirror_id(&format!("m_{mirror_id}")));
+
+    let front = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let rear = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = front.local_addr()?;
+    let dest = rear.local_addr()?;
+    for target in [
+        "0.0.0.0:8788",
+        "192.0.2.1:80",
+        "127.0.0.1:0",
+        "https://example.org",
+        &addr.to_string(),
+    ] {
+        assert!(relay::Relay::new(target, addr).is_err());
+    }
+    let proxy = relay::Relay::new(&dest.to_string(), addr)?;
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let call = |path: &str, session: &str, token: &str| {
+        http.post(format!("http://{addr}/api/{path}"))
+            .json(
+                &json!({"session":session,"initData":signed_by(token,"same",MEMBER,now),
+                "answer":{"rules":true}}),
+            )
+            .send()
+    };
+    let (signal, stop) = crate::Stop::channel();
+    let check = async {
+        for (id, right, wrong, label) in [
+            (primary_id, TOKEN, SECOND, "Основной"),
+            (mirror_id, SECOND, TOKEN, "Зеркало"),
+        ] {
+            let view = call("check", id, right).await?.json::<Value>().await?;
+            assert_eq!(view["rules"], label);
+            for route in ["check", "submit"] {
+                let rejected = call(route, id, wrong).await?;
+                assert_eq!(rejected.status(), 401);
+                assert!(rejected.json::<Value>().await?["error"].is_string());
+            }
+        }
+        assert!(main.results().is_empty() && mirror.results().is_empty());
+        assert_eq!(
+            call("submit", mirror_id, SECOND)
+                .await?
+                .json::<Value>()
+                .await?["passed"],
+            true
+        );
+        assert!(main.results().is_empty());
+        assert_eq!(mirror.results(), vec!["approve"]);
+        assert_eq!(call("submit", mirror_id, SECOND).await?.status(), 410);
+        assert_eq!(
+            call("submit", primary_id, TOKEN)
+                .await?
+                .json::<Value>()
+                .await?["passed"],
+            true
+        );
+        assert_eq!(main.results(), vec!["approve"]);
+        assert_eq!(mirror.results(), vec!["approve"]);
+        let _ = signal.send(true);
+        Ok::<(), anyhow::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(8), async {
+        tokio::try_join!(
+            serve_on(&main.app, TOKEN, front, Some(proxy), stop.clone()),
+            serve_on(&mirror.app, SECOND, rear, None, stop),
+            check,
+        )?;
+        Ok::<(), anyhow::Error>(())
+    })
+    .await?
+}
+
+#[tokio::test]
+async fn an_offline_mirror_never_falls_back_to_the_main_bot() -> Result<()> {
+    let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let addr = closed.local_addr()?;
+    let proxy = relay::Relay::new(&addr.to_string(), "127.0.0.1:0".parse()?)?;
+    drop(closed);
+    let (web, mut jobs) = state(TOKEN, Some(proxy));
+    let body = json!({"session":format!("m_{}", "a".repeat(32)),
+        "initData":signed("direct",MEMBER,Utc::now().timestamp())});
+    assert_eq!(
+        inspect(State(web.clone()), Json(body.clone()))
+            .await
+            .unwrap_err()
+            .0,
+        503
+    );
+    assert_eq!(submit(State(web), Json(body)).await.unwrap_err().0, 503);
+    assert!(jobs.try_recv().is_err());
     Ok(())
 }

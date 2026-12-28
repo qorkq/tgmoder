@@ -10,9 +10,25 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tgmoderator::storage::AdmissionEvent as Metric;
 
-pub fn new_id() -> String {
-    format!("{:032x}", rand::random::<u128>())
+const MIRROR_PREFIX: &str = "m_";
+
+pub fn new_id(bot: &Value) -> String {
+    let prefix = if bot["mirror_of"].is_string() {
+        MIRROR_PREFIX
+    } else {
+        ""
+    };
+    format!("{prefix}{:032x}", rand::random::<u128>())
 }
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub(super) fn mirror_id(id: &str) -> bool {
+    id.strip_prefix(MIRROR_PREFIX).is_some_and(valid_id)
+}
+
 pub fn url(session: &str) -> Result<String> {
     let mut url =
         web_config::web_url().context("Укажите публичный HTTPS-адрес мини-приложения.")?;
@@ -57,7 +73,11 @@ pub fn forget(ctx: &Context<'_>, state: &Value) -> Result<()> {
 
 fn session_for(app: &App, token: &str, uid: i64, now: i64) -> Result<Value> {
     ensure!(
-        token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()),
+        if app.bot["mirror_of"].is_string() {
+            mirror_id(token)
+        } else {
+            valid_id(token)
+        },
         "Недействительная проверка."
     );
     let link = app.store.get(&pointer(token), now)?;
@@ -412,7 +432,7 @@ impl Context<'_> {
             return Ok(true);
         }
         let key = challenge_key(self.group(), self.actor());
-        let session = new_id();
+        let session = new_id(self.bot);
         let mut endpoint = base.unwrap();
         endpoint.query_pairs_mut().append_pair("s", &session);
         let timeout = challenges::guard_timeout(cfg);
