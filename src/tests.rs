@@ -8865,3 +8865,41 @@ fn post_timers_survive_settings_updates_but_cancel_per_slot_and_respect_manual_p
     assert!(repeat::change(&cfg, "repeatDeleteAfter1", Some("1с")).is_ok());
     Ok(())
 }
+
+#[tokio::test]
+async fn partially_delivered_post_never_replays_pins_or_replaces_the_last_complete_post()
+-> Result<()> {
+    let mut f = Fixture::new()?;
+    let base = f.app.api.mock.take().unwrap();
+    f.app.api.mock = Some(Box::new(move |method, body| {
+        let original = base(method, body)?;
+        match method {
+            "sendPhoto" => Ok(json!({"message_id":317})),
+            "sendMessage" if body["chat_id"] == -1001 => anyhow::bail!("second part rejected"),
+            _ => Ok(original),
+        }
+    }));
+    f.app.store.save(-1001,&json!({
+        "repeatText":"а".repeat(1450),"attachments":{"repeatText":{"type":"photo","file_id":"internal"}},
+        "repeatEnabled1":true,"repeatPin1":true,"repeatPinBy1":10,"repeatReplace1":true,
+        "repeatDeleteAfter1":9,"repeatInterval1":20
+    }),90)?;
+    f.app.schedule_repeats(-1001, &f.app.config(-1001)?, 100)?;
+    let key = "repeat:-1001:1";
+    let mut job = f.app.store.get(key, 0)?;
+    job["last"] = json!([201, 202]);
+    f.app.store.put(key, &job, 1300)?;
+    f.app.sweep_repeats(1300).await?;
+    f.app.sweep_repeats(1380).await?;
+    let state = f.app.store.get(key, 0)?;
+    assert_eq!(state["next"], 2500);
+    assert_eq!(state["last"], json!([201, 202]));
+    assert_eq!(state["partial"], true);
+    assert_eq!(f.requests("sendPhoto").len(), 1);
+    assert!(f.requests("pinChatMessage").is_empty());
+    assert!(f.requests("deleteMessages").is_empty());
+    assert_eq!(f.app.store.due_deletions(1309)?, [(-1001, 317)]);
+    f.click(10, 10, "s:-1001:repeat_1").await?;
+    assert!(text(&f.requests("editMessageText").pop().unwrap()["text"]).contains("только часть"));
+    Ok(())
+}

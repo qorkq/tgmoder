@@ -545,17 +545,18 @@ impl App {
             let thread = cfg[format!("repeatTopic{n}")]
                 .as_i64()
                 .or_else(|| cfg["defaultTopic"].as_i64());
+            let mut observed = vec![];
             let outcome = if poll::source(&cfg, n).is_object() {
                 self.post_poll(chat, &cfg, n, now, thread).await
             } else {
-                templates::send(
+                templates::send_observed(
                     &self.api,
-                    chat,
+                    (chat, thread),
                     &cfg,
                     &name,
                     crate::rich_text::configured(&cfg, &name, &Value::Null, &context),
                     "all",
-                    thread,
+                    |sent| observed.push(num(&sent["message_id"])),
                 )
                 .await
             };
@@ -567,7 +568,11 @@ impl App {
             }
             job = saved;
             let mut replace = vec![];
-            let mut posted = vec![];
+            let partial = outcome.is_err() && !observed.is_empty();
+            if partial || outcome.is_ok() {
+                job["partial"] = json!(partial);
+            }
+            let mut posted = observed;
             if let Ok(ids) = &outcome
                 && !ids.is_empty()
             {
@@ -585,8 +590,16 @@ impl App {
                 job["last"] = json!(ids);
                 posted.clone_from(ids);
             }
+            if let Err(err) = &outcome
+                && partial
+            {
+                eprintln!("Telegram принял только часть публикации №{n}: {err}");
+                if let Some(wait) = crate::api::retry_after(err) {
+                    self.store.put(&cooldown, &json!(true), now + wait.max(4))?;
+                }
+            }
             let next = match outcome {
-                Err(err) => {
+                Err(err) if !partial => {
                     eprintln!("Не удалось отправить повторяющееся сообщение: {err}");
                     if let Some(wait) = crate::api::retry_after(&err) {
                         self.store.put(&cooldown, &json!(true), now + wait.max(4))?;
@@ -595,13 +608,15 @@ impl App {
                         now + 60
                     }
                 }
-                Ok(_) if mode(&cfg, n) == "messages" => {
+                // Retrying a multipart upload from the beginning would
+                // duplicate the part already visible in Telegram.
+                _ if mode(&cfg, n) == "messages" => {
                     let step = interval(&cfg, n);
                     let count = (num(&job["count"]) - step).max(0);
                     job["count"] = json!(count);
                     if count >= step { now + 1 } else { 0 }
                 }
-                Ok(_) => deadline(&cfg, n, now),
+                _ => deadline(&cfg, n, now),
             };
             let next = if next == 0 {
                 0
@@ -624,7 +639,7 @@ impl App {
                         thread.unwrap_or_default(),
                     )?;
                 }
-                if cfg[format!("repeatPin{n}")] == true {
+                if !partial && cfg[format!("repeatPin{n}")] == true {
                     let result = self.pin_scheduled(chat, n, first, &cfg).await;
                     let mut current = self.store.get(&key, 0)?;
                     if current["last"] == job["last"] {

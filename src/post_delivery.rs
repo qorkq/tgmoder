@@ -101,7 +101,9 @@ impl App {
         };
         let job = self.store.get(&job_key(chat, n), 0)?;
         let mut body = text(&card["text"]).to_owned();
-        if job["pinFailed"] == true && cfg[format!("repeatPin{n}")] == true {
+        if job["partial"] == true {
+            body.push_str("\n\n⚠️ Telegram принял только часть последнего поста. Предыдущий пост сохранён. Проверьте вложения и текст перед следующей отправкой.");
+        } else if job["pinFailed"] == true && cfg[format!("repeatPin{n}")] == true {
             body.push_str("\n\n⚠️ Последний пост опубликован без закрепления. Проверьте права бота и администратора, который включил закрепление.");
         }
         if let Some(due) = job["next"].as_i64().filter(|t| *t > 0) {
