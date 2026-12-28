@@ -11,7 +11,8 @@ use tgmoderator::{
 
 const DAY: i64 = 86400;
 const DAYS: [&str; 7] = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-pub(super) const KEYS: [&str; 10] = [
+pub(super) const KEYS: [&str; 11] = [
+    "repeatTimes",
     "repeatPin",
     "repeatDeleteAfter",
     "repeatMonthDays",
@@ -34,6 +35,9 @@ pub(super) fn handles(key: &str) -> bool {
 }
 
 pub(super) fn prompt(key: &str) -> Option<String> {
+    if field(key)?.0 == "repeatTimes" {
+        return Some("Пришлите время отправки в часовом поясе группы, например «09:30, 13:15, 21:00». Можно указать до 12 отметок. Новый список заменит старый и включит отправку по часам. Состояние самой публикации не изменится. Для отмены — /cancel.".into());
+    }
     let instruction = match field(key)?.0 {
         "repeatDeleteAfter" => {
             "Через сколько удалить каждую новую публикацию? Укажите от 1 секунды до 47 часов 59 минут, например «10м» или «2ч 15м». Таймер касается всех частей сообщения, даже если бот его закрепил. Чтобы отменить и уже запущенные таймеры этой публикации, отправьте «0»."
@@ -118,6 +122,7 @@ pub(super) fn change(
     let (prefix, n) = field(base).filter(|(_, n)| exists(cfg, *n)).ok_or(stale)?;
     let mut next = cfg.clone();
     match (prefix, arg, value.map(str::trim)) {
+        ("repeatTimes", action, raw) => return super::times::change(cfg, n, action, raw),
         ("repeatMonthDays", action, raw) => {
             let mask = dates::update(dates::mask(cfg, n), action, raw)?;
             if mask == dates::ALL {
@@ -192,6 +197,17 @@ pub(super) fn signature(cfg: &Value, n: usize) -> Value {
     let start = &cfg[format!("repeatStart{n}")];
     let until = &cfg[format!("repeatUntil{n}")];
     let dates = dates::mask(cfg, n);
+    if super::mode(cfg, n) == "clock" {
+        return json!([
+            days,
+            window,
+            start,
+            until,
+            Zone::from(cfg).signature(),
+            dates,
+            cfg[format!("repeatTimes{n}")]
+        ]);
+    }
     if dates != dates::ALL {
         return json!([
             days,
@@ -208,7 +224,7 @@ pub(super) fn signature(cfg: &Value, n: usize) -> Value {
     json!([days, window, start, until, Zone::from(cfg).signature()])
 }
 
-fn hours(cfg: &Value, n: usize) -> Window {
+pub(super) fn hours(cfg: &Value, n: usize) -> Window {
     let (start, end) = window(text(&cfg[format!("repeatWindow{n}")])).unwrap_or((0, DAY));
     Window {
         start,

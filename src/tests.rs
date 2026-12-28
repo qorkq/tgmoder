@@ -5179,6 +5179,7 @@ async fn recurring_poll_preserves_the_vote_and_never_retries_a_deleted_source() 
     }));
     f.click(-1001, 10, "v:-1001:repeatText.all").await?;
     assert_eq!(f.requests("forwardMessage")[0]["chat_id"], 10);
+    f.click(10, 10, "t:-1001:repeatMode1.minutes").await?;
     f.click(10, 10, "e:-1001:repeatInterval1").await?;
     f.message(10, 10, 303, "1").await?;
     f.click(10, 10, "t:-1001:repeatSilent1").await?;
@@ -8901,5 +8902,45 @@ async fn partially_delivered_post_never_replays_pins_or_replaces_the_last_comple
     assert_eq!(f.app.store.due_deletions(1309)?, [(-1001, 317)]);
     f.click(10, 10, "s:-1001:repeat_1").await?;
     assert!(text(&f.requests("editMessageText").pop().unwrap()["text"]).contains("только часть"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn clock_schedules_recover_on_time_without_sending_a_backlog() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(
+        -1001,
+        &json!({"timezone":0,"repeatText":"Анонс","repeatEnabled1":false}),
+        50,
+    )?;
+    f.click(10, 10, "s:-1001:repeat_clock_1").await?;
+    let card = f.requests("editMessageText").pop().unwrap();
+    let hour = callback_for(&card, "09");
+    f.click(10, 10, &hour).await?;
+    let card = f.requests("editMessageText").pop().unwrap();
+    let minute = callback_for(&card, "09:30");
+    f.click(10, 10, &minute).await?;
+    assert_eq!(f.app.config(-1001)?["repeatTimes1"], json!([34200]));
+    f.click(10, 10, "e:-1001:repeatTimes1").await?;
+    f.message(10, 10, 101, "09:30, 12:00, 18:00").await?;
+    f.click(10, 10, "t:-1001:repeatEnabled1").await?;
+    let count = f.requests("sendMessage").len();
+    let key = "repeat:-1001:1";
+    assert_eq!(f.app.store.get(key, 0)?["next"], 34200);
+    f.app.sweep_repeats(11 * 3600).await?;
+    assert_eq!(f.requests("sendMessage").len(), count);
+    assert_eq!(f.app.store.get(key, 0)?["next"], 12 * 3600);
+    f.app.sweep_repeats(12 * 3600 + 2).await?;
+    f.app.sweep_repeats(12 * 3600 + 10).await?;
+    assert_eq!(f.requests("sendMessage").len(), count + 1);
+    assert_eq!(f.app.store.get(key, 0)?["next"], 18 * 3600);
+    f.app.sweep_repeats(86400 + 12 * 3600 + 10).await?;
+    assert_eq!(f.requests("sendMessage").len(), count + 2);
+    assert_eq!(f.app.store.get(key, 0)?["next"], 86400 + 18 * 3600);
+    let mut cfg = f.app.config(-1001)?;
+    cfg["timezone"] = json!(3);
+    f.app
+        .schedule_repeats(-1001, &cfg, 86400 + 12 * 3600 + 10)?;
+    assert_eq!(f.app.store.get(key, 0)?["next"], 86400 + 15 * 3600);
     Ok(())
 }

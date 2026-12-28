@@ -14,6 +14,8 @@ mod dates;
 mod delivery;
 #[path = "recurring_poll.rs"]
 pub(crate) mod poll;
+#[path = "post_times.rs"]
+mod times;
 pub(crate) const SLOTS: std::ops::RangeInclusive<usize> = 1..=50;
 const PAGE: usize = 8;
 
@@ -39,6 +41,7 @@ pub fn handles(key: &str) -> bool {
     is_text_key(key)
         || calendar::handles(key)
         || key == "repeatAdd"
+        || key.starts_with("repeatPreset")
         || [
             "repeatEnabled",
             "repeatMode",
@@ -86,6 +89,7 @@ fn active(cfg: &Value, n: usize) -> bool {
 
 fn mode(cfg: &Value, n: usize) -> &'static str {
     match text(&cfg[format!("repeatMode{n}")]) {
+        "clock" => "clock",
         "hours" => "hours",
         "messages" => "messages",
         _ => "minutes",
@@ -149,6 +153,8 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
             .ok_or("Можно добавить до 50 сообщений.")?;
         clear(&mut cfg, n);
         cfg[format!("repeatEnabled{n}")] = json!(false);
+        cfg[format!("repeatMode{n}")] = json!("hours");
+        cfg[format!("repeatInterval{n}")] = json!(24);
         return Ok((cfg, format!("repeat_{n}")));
     }
     if is_text_key(key) {
@@ -172,6 +178,7 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
     let (base, param) = key.split_once('.').unwrap_or((key, ""));
     let (prefix, n) = [
         "repeatEnabled",
+        "repeatPreset",
         "repeatInterval",
         "repeatMode",
         "repeatRemove",
@@ -192,6 +199,10 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
                 cfg[format!("repeatPoll{n}")]["pause"] = Value::Null;
             }
         }
+        ("repeatPreset", arg, None) => cfg = times::preset(config, n, arg)?,
+        ("repeatInterval", "", Some(_)) if mode(config, n) == "clock" => {
+            return Err("Сначала выберите единицу интервала или измените точное время.".into());
+        }
         ("repeatInterval", "", Some(raw)) => {
             let max = maximum(mode(config, n));
             let v = raw
@@ -210,6 +221,9 @@ pub fn change(config: &Value, key: &str, value: Option<&str>) -> Result<(Value, 
                 cfg[base] = json!(param);
                 let old = interval(config, n);
                 let next = match (mode(config, n), param) {
+                    ("clock", "hours") => 24,
+                    ("clock", "minutes") => 60,
+                    ("clock", "messages") => 50,
                     ("minutes", "hours") => (old + 59) / 60,
                     ("hours", "minutes") => old * 60,
                     _ => old,
@@ -244,6 +258,9 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
     let go = |name: &str, dest: &str| vec![button(name, format!("s:{chat}:{dest}"))];
     let set = |name: &str, key: &str| button(name, format!("t:{chat}:{key}"));
     let back = |dest: &str| go("🔙 Назад", dest);
+    if let Some(view) = times::render(chat, cfg, page) {
+        return Some(view);
+    }
     if let Some(n) = page.strip_prefix("repeat_dates_").and_then(slot) {
         if !exists(cfg, n) {
             return render(chat, cfg, "repeat");
@@ -289,7 +306,19 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
                 title.chars().take(36).collect::<String>()
             };
             let mark = if active(cfg, n) { "✅" } else { "❌" };
-            rows.push(go(&format!("{mark} {n}. {title}"), &format!("repeat_{n}")));
+            let target = format!("s:{chat}:repeat_{n}");
+            rows.push(vec![button(&format!("{mark} {n}. {title}"), target)]);
+            rows.push(vec![
+                set(
+                    if active(cfg, n) {
+                        "⏸ Остановить"
+                    } else {
+                        "▶️ Включить"
+                    },
+                    &format!("repeatEnabled{n}"),
+                ),
+                button("🗑 Удалить", format!("s:{chat}:repeat_delete_{n}")),
+            ]);
         }
         if entries.len() < SLOTS.count() {
             rows.insert(0, vec![set("➕ Добавить сообщение", "repeatAdd")]);
@@ -312,7 +341,12 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
         }
         rows.push(back("more"));
         return Some(screen(
-            "🕑 <b>Публикации по расписанию</b>\n\nНастройте до 50 публикаций. Для каждой можно выбрать интервал, дни недели и время отправки.",
+            &format!(
+                "🕑 <b>Публикации по расписанию</b>\n\nВ группе сейчас {}. Занято мест — {} из 50.\n\nВыберите сообщение, чтобы изменить текст, интервал или точное время отправки.",
+                tgmoderator::zone::Zone::from(cfg)
+                    .format(chrono::Utc::now().timestamp(), "%d.%m.%Y %H:%M"),
+                entries.len()
+            ),
             rows,
         ));
     }
@@ -381,15 +415,24 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
             "👀 Полный предпросмотр",
             format!("v:{chat}:{key}.all"),
         )],
+        vec![
+            button("🕒 Время", format!("s:{chat}:repeat_clock_{n}")),
+            button("🔁 Повторение", format!("s:{chat}:repeat_presets_{n}")),
+        ],
         choices.to_vec(),
-        vec![button(
+    ]);
+    if unit != "clock" {
+        rows.push(vec![button(
             &format!("🕑 Интервал · {amount} {suffix}"),
             format!("e:{chat}:repeatInterval{n}"),
-        )],
+        )]);
+    }
+    rows.extend([
         go("🗓 Расписание и параметры", &format!("repeat_calendar_{n}")),
         go("🗑 Удалить сообщение", &format!("repeat_delete_{n}")),
         back("repeat"),
     ]);
+    let frequency = times::description(cfg, n);
     let mut details = poll::description(p);
     if cfg[format!("repeatPin{n}")] == true {
         details.push_str("\n📌 Закрепление включено");
@@ -399,7 +442,7 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
     }
     Some(screen(
         &format!(
-            "🕑 <b>Сообщение №{n}</b>\n\n<b>Статус:</b> {status}\n<b>Интервал:</b> {amount} {suffix}{details}\n\nВыберите единицы и задайте интервал публикации."
+            "🕑 <b>Сообщение №{n}</b>\n\n<b>Статус:</b> {status}\n<b>Отправка:</b> {frequency}{details}\n\nВыберите точное время, интервал или число сообщений в группе."
         ),
         rows,
     ))
@@ -407,6 +450,7 @@ pub fn render(chat: i64, cfg: &Value, page: &str) -> Option<Value> {
 
 fn deadline(cfg: &Value, n: usize, now: i64) -> i64 {
     match mode(cfg, n) {
+        "clock" => times::next(cfg, n, now).unwrap_or(0),
         "hours" => calendar::next(cfg, n, now, interval(cfg, n) * 3600),
         "messages" => 0,
         _ => calendar::next(cfg, n, now, interval(cfg, n) * 60),
@@ -511,8 +555,23 @@ impl App {
                 self.schedule_repeats(chat, &cfg, now)?;
                 continue;
             }
+            let clock = mode(&cfg, n) == "clock";
+            // Do not publish a missed morning post in the afternoon after
+            // a restart. Count a currently scheduled minute if one is due.
+            if clock && now.div_euclid(60) != num(&job["next"]).div_euclid(60) {
+                let next = deadline(&cfg, n, now.div_euclid(60) * 60 - 1);
+                job["next"] = json!(next);
+                self.store.put(&key, &job, next)?;
+                if next == 0 || next > now {
+                    continue;
+                }
+            }
             if !calendar::active_at(&cfg, n, now) {
-                let next = calendar::opening(&cfg, n, now).unwrap_or(0);
+                let next = if clock {
+                    deadline(&cfg, n, now)
+                } else {
+                    calendar::opening(&cfg, n, now).unwrap_or(0)
+                };
                 job["next"] = json!(next);
                 self.store.put(&key, &job, next)?;
                 continue;
@@ -620,6 +679,14 @@ impl App {
             };
             let next = if next == 0 {
                 0
+            } else if clock {
+                // A rate limit may extend beyond this minute. Skip to the
+                // next configured occurrence instead of posting at retry_after.
+                if next.div_euclid(60) == now.div_euclid(60) {
+                    next
+                } else {
+                    deadline(&cfg, n, next - 1)
+                }
             } else {
                 calendar::opening(&cfg, n, next).unwrap_or(0)
             };
