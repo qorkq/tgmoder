@@ -30,6 +30,24 @@ pub struct Context<'a> {
     pub now: i64,
 }
 
+/// Keep the Telegram identity intact. Only the private welcome screen needs
+/// the public username of the original bot.
+pub(crate) fn configure_mirror(bot: &mut Value, original: &str) -> Result<()> {
+    let source = original.trim();
+    let source = source.strip_prefix('@').unwrap_or(source);
+    ensure!(
+        (5..=32).contains(&source.len())
+            && source.as_bytes()[0].is_ascii_alphabetic()
+            && source
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            && !source.eq_ignore_ascii_case(text(&bot["username"])),
+        "В TG_MIRROR_OF укажите имя основного бота, отличное от имени зеркала."
+    );
+    bot["mirror_of"] = json!(source);
+    Ok(())
+}
+
 pub fn num(v: &Value) -> i64 {
     v.as_i64().unwrap_or(0)
 }

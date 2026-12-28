@@ -612,7 +612,11 @@ impl App {
                 }
                 return Ok(String::new());
             }
-            if id == uid && m["chat"]["type"] == "private" && matches!(page, "home" | "home_en") {
+            if matches!(page, "home" | "home_en") {
+                ensure!(
+                    id == uid && m["chat"]["type"] == "private",
+                    "Откройте главное меню в личном чате."
+                );
                 self.store.put(
                     &format!("language:{uid}"),
                     &json!(if page == "home_en" { "en" } else { "ru" }),

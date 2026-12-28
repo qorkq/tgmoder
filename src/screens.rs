@@ -40,13 +40,21 @@ pub fn home(bot: &Value, en: bool) -> Value {
     let username = bot["username"].as_str().unwrap_or_default();
     let name = escape(bot["first_name"].as_str().unwrap_or(username));
     let url = format!("https://t.me/{username}");
+    let title = match bot["mirror_of"].as_str() {
+        Some(original) => {
+            let label = l.pick("Официальное зеркало", "Official mirror of");
+            let original = escape(original);
+            format!("<b>{name}</b>\n{label} @{original}")
+        }
+        None => format!("<b>{name}</b>"),
+    };
     let text = if en {
         format!(
-            "<b>{name}</b>\n\nI can screen new members, remove spam and send reports to your moderators.\n\n<b>Connect a group</b>\nAdd me as an administrator, then send /settings in the group. You can manage each group separately here.\n\nUse /help for commands and examples."
+            "{title}\n\nI can screen new members, remove spam and send reports to your moderators.\n\n<b>Connect a group</b>\nAdd me as an administrator, then send /settings in the group. You can manage each group separately here.\n\nUse /help for commands and examples."
         )
     } else {
         format!(
-            "<b>{name}</b>\n\nЯ помогаю проверять новичков, удалять спам и передавать жалобы модераторам.\n\n<b>Как подключить группу</b>\nДобавьте меня в чат, назначьте администратором и отправьте там /settings.\n\nЕсли я уже в группе, откройте её настройки ниже. Примеры команд есть в /help."
+            "{title}\n\nЯ помогаю проверять новичков, удалять спам и передавать жалобы модераторам.\n\n<b>Как подключить группу</b>\nДобавьте меня в чат, назначьте администратором и отправьте там /settings.\n\nЕсли я уже в группе, откройте её настройки ниже. Примеры команд есть в /help."
         )
     };
     screen(

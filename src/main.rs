@@ -284,13 +284,16 @@ async fn main() -> Result<()> {
     };
     let enable =
         std::env::var("TG_GUARD_QUERIES").is_ok_and(|v| matches!(v.trim(), "true" | "1" | "yes"));
-    let bot = match guard_status::enable(&api, &bot, enable).await {
+    let mut bot = match guard_status::enable(&api, &bot, enable).await {
         Ok(me) => me,
         Err(e) => {
             eprintln!("Не удалось включить поддержку стража: {e}");
             bot
         }
     };
+    if let Some(source) = std::env::var_os("TG_MIRROR_OF") {
+        app::configure_mirror(&mut bot, &source.to_string_lossy())?;
+    }
     let db = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "moderator.sqlite3".into());
     let path = local_models::configured();
     let (queue, rx) = tokio::sync::mpsc::channel(10);

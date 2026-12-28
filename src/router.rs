@@ -561,6 +561,12 @@ impl App {
                 "umh" | "pro" | "unpro" => {
                     crate::group_status::free_access(self.my_groups(uid, 0, now).await?, en)
                 }
+                "start" => settings::home(&self.bot, en),
+                _ if self.bot["mirror_of"].is_string()
+                    && text(&m["text"]).trim_start().starts_with('/') =>
+                {
+                    return Ok(());
+                }
                 _ => settings::home(&self.bot, en),
             };
             self.api.send(id, payload).await?;

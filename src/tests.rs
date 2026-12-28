@@ -9314,3 +9314,56 @@ async fn group_provider_links_only_open_for_the_newcomer_and_expire_with_the_tas
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn mirror_start_names_the_original_only_in_private_and_keeps_its_own_links() -> Result<()> {
+    let mut mirror = Fixture::new()?;
+    let primary = Fixture::new()?;
+    for bad in [
+        "",
+        "@@SourceBot",
+        "Source Bot",
+        "ExampleBot",
+        "@examplebot",
+        "bot<code>",
+        "https://t.me/SourceBot",
+    ] {
+        assert!(app::configure_mirror(&mut mirror.app.bot, bad).is_err());
+    }
+    app::configure_mirror(&mut mirror.app.bot, " @SourceBot ")?;
+    assert_eq!(mirror.app.bot["username"], "ExampleBot");
+    let banner = "Официальное зеркало @SourceBot";
+    for cmd in ["/start", "/start@ExampleBot"] {
+        mirror.message(10, 10, 1, cmd).await?;
+        let menu = mirror.requests("sendMessage").pop().unwrap();
+        assert_eq!(text(&menu["text"]).matches(banner).count(), 1);
+        assert!(text(&menu["text"]).contains("Test &amp; demo"));
+        assert!(
+            menu["reply_markup"]
+                .to_string()
+                .contains("https://t.me/ExampleBot?startgroup")
+        );
+        assert!(!menu["reply_markup"].to_string().contains("SourceBot"));
+    }
+    let count = mirror.requests("sendMessage").len();
+    for cmd in ["/starte", "/start@OtherBot"] {
+        mirror.message(10, 10, 2, cmd).await?;
+    }
+    assert_eq!(mirror.requests("sendMessage").len(), count);
+    mirror.message(-1001, 10, 3, "/start").await?;
+    mirror.message(10, 10, 4, "/start help").await?;
+    mirror.message(10, 10, 5, "/start settings_-1001").await?;
+    assert_eq!(mirror.requests("sendMessage").len(), count + 3);
+    for msg in &mirror.requests("sendMessage")[count..] {
+        assert!(!msg.to_string().contains("SourceBot"));
+    }
+    mirror.click(10, 10, "h:home_en").await?;
+    mirror.message(10, 10, 6, "/start").await?;
+    let latest = mirror.requests("sendMessage").pop().unwrap();
+    assert!(text(&latest["text"]).contains("Official mirror of @SourceBot"));
+    primary.message(10, 10, 1, "/start").await?;
+    let original = primary.requests("sendMessage").pop().unwrap();
+    assert!(!text(&original["text"]).contains("зеркало"));
+    assert!(!text(&original["text"]).contains("SourceBot"));
+    Ok(())
+}
