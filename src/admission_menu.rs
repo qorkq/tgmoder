@@ -80,6 +80,19 @@ const TIMES: &[(i64, &str)] = &[
     (1800, "30 мин"),
 ];
 
+/// Both the live menu and the private trial picker use the same allow-list.
+pub(crate) fn trial_option(scope: &str) -> Option<(&'static str, bool, &'static str)> {
+    let (parent, name) = scope.split_once('.')?;
+    let (list, guard) = match parent {
+        "try_cap" => (MODES, false),
+        "try_guard" => (LEVELS, true),
+        _ => return None,
+    };
+    list.iter()
+        .find(|(key, _, _)| *key == name)
+        .map(|(key, title, _)| (*key, guard, *title))
+}
+
 fn option(cfg: &Value, guard: bool) -> (&'static str, &'static str, &'static str) {
     let (key, list) = if guard {
         ("guardMode", LEVELS)
@@ -163,6 +176,44 @@ impl Menu<'_> {
         let mut paired = local.chunks(2).map(<[Value]>::to_vec).collect::<Vec<_>>();
         paired.extend(rows);
         paired
+    }
+
+    fn trials(&self, guard: bool) -> Value {
+        let (choices, prefix, parent) = if guard {
+            (LEVELS, "try_guard", "guard_captcha")
+        } else {
+            (MODES, "try_cap", "captcha")
+        };
+        let mut body = if guard {
+            "🧪 <b>Задания стража</b>\n\nВыберите задание для пробы в личном чате. Настройки группы и заявки останутся без изменений. Если хотите проверить весь путь с принятием правил, вернитесь к стражу и нажмите «Проверить на себе».".to_owned()
+        } else {
+            "🧪 <b>Капча для новичков</b>\n\nВыберите задание для пробы в личном чате. Права участников и способ проверки в группе останутся без изменений.".to_owned()
+        };
+        let mut rows = vec![];
+        let mut unavailable = vec![];
+        for &(mode, label, _) in choices {
+            if crate::web_config::missing(mode).is_some() {
+                unavailable.push(label);
+                continue;
+            }
+            if mode == "rules" && !crate::web::rules::telegram_ready(self.cfg) {
+                body.push_str(
+                    "\n\nЧтобы попробовать принятие правил, добавьте их в разделе «Правила».",
+                );
+                continue;
+            }
+            let mut item = self.button("try", &format!("{prefix}.{mode}"), label);
+            if option(self.cfg, guard).0 == mode {
+                item["style"] = json!("primary");
+            }
+            rows.push(vec![item]);
+        }
+        if !unavailable.is_empty() {
+            let _ = write!(body, "\n\nБез ключей недоступны эти варианты — {}.", unavailable.join(", "));
+        }
+        body.push_str("\n\nНовая проба завершит предыдущую.");
+        rows.push(self.back(parent));
+        page(&body, rows)
     }
 
     fn explain_web(&self, body: &mut String, guard: bool) {
@@ -255,6 +306,7 @@ impl Menu<'_> {
             )]);
         }
         rows.push(vec![self.button("try", "captcha", "🧪 Проверить на себе")]);
+        rows.push(vec![self.go("cap_try", "Попробовать другие задания")]);
         rows.push(vec![self.go("cap_topic", "🗂 Тема для проверки")]);
         rows.push(vec![self.set(
             "captchaDeleteService",
@@ -500,6 +552,7 @@ impl Menu<'_> {
         }
         if !rules {
             rows.push(vec![self.button("try", "level", "🧪 Проверить на себе")]);
+            rows.push(vec![self.go("guard_try", "Попробовать другие задания")]);
         }
         rows.push(self.back("guard"));
         page(&body, rows)
@@ -603,6 +656,7 @@ pub fn render(group: i64, cfg: &Value, open: &str) -> Option<Value> {
         open,
     };
     Some(match open {
+        "cap_try" | "guard_try" => m.trials(open == "guard_try"),
         "captcha" | "cap_modes" | "cap_time" | "cap_penalty" => m.captcha(),
         "cap_topic" => page(
             "<b>Тема для проверки</b>\n\nОтправьте /topic_captcha в нужной теме группы. Чтобы вернуть капчу в общий чат, отправьте <code>/topic_captcha reset</code>.",

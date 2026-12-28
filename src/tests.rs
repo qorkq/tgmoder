@@ -8944,3 +8944,62 @@ async fn clock_schedules_recover_on_time_without_sending_a_backlog() -> Result<(
     assert_eq!(f.app.store.get(key, 0)?["next"], 86400 + 15 * 3600);
     Ok(())
 }
+
+#[tokio::test]
+async fn trial_picker_compares_modes_without_switching_active_captcha_or_guard() -> Result<()> {
+    let f = Fixture::new()?;
+    f.app.store.save(-1001,&json!({"captcha":false,"guardMode":"images","guardRules":true,"botGuard":true,
+        "captchaMode":"button","captchaQuestion":"Есть ли в слове чай буква а?","captchaAnswers":["Да","Нет"],
+        "guardQuestion":"Сколько будет 2 + 3?","guardAnswers":["5","6"]}),90)?;
+    let cfg = f.app.config(-1001)?;
+    let live = json!({"trial":false,"nonce":"actual-check","expires":400});
+    f.app.store.put("captcha:-1001:10", &live, 400)?;
+    for (page, mode, answer, guard) in [
+        ("cap_try", "try_cap.quiz", "Да", false),
+        ("guard_try", "try_guard.quiz", "5", true),
+    ] {
+        f.click(10, 10, &format!("s:-1001:{page}")).await?;
+        let card = f.requests("editMessageText").pop().unwrap();
+        let chosen = callback_for(&card, "Викторина");
+        assert_eq!(chosen, format!("try:-1001:{mode}"));
+        f.click(10, 10, &chosen).await?;
+        let trial = f.app.store.get("trial:10", 100)?;
+        assert_eq!(trial["mode"], "quiz");
+        assert_eq!(trial["guard"], guard);
+        assert_eq!(trial["sample"], mode);
+        assert_eq!(trial["next"], false);
+        let sample = f.requests("sendMessage").pop().unwrap();
+        assert_eq!(sample["chat_id"], 10);
+        let cb = callback_for(&sample, answer);
+        f.click(10, 10, &cb).await?;
+        let result = f.requests("sendMessage").pop().unwrap();
+        assert!(text(&result["text"]).contains("Проверка пройдена"));
+        assert_eq!(
+            callback_for(&result, "🔙 К настройкам"),
+            format!("s:-1001:{page}")
+        );
+        assert_eq!(f.app.config(-1001)?, cfg);
+        assert_eq!(f.app.store.get("captcha:-1001:10", 100)?, live);
+        assert!(f.app.store.get("trial:10", 100)?.is_null());
+    }
+    for invalid in [
+        "try_guard.presentation",
+        "try_guard.recaptcha",
+        "try_cap.images",
+        "try_cap.quiz.extra",
+        "try_guard.none",
+    ] {
+        f.click(10, 10, &format!("try:-1001:{invalid}")).await?;
+        assert!(f.app.store.get("trial:10", 100)?.is_null());
+    }
+    for method in [
+        "banChatMember",
+        "restrictChatMember",
+        "approveChatJoinRequest",
+        "declineChatJoinRequest",
+        "answerChatJoinRequestQuery",
+    ] {
+        assert!(f.requests(method).is_empty(), "{method}");
+    }
+    Ok(())
+}

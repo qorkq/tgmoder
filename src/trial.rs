@@ -42,6 +42,16 @@ fn summary(state: &Value, passed: bool) -> String {
             "{outcome} · {service}\n\nЭто была проба. Настройки группы, права и заявки остались без изменений."
         );
     }
+    if let Some((_, _, label)) = crate::admission_menu::trial_option(text(&state["sample"])) {
+        let outcome = if passed {
+            "✅ Проверка пройдена"
+        } else {
+            "❌ Проверка не пройдена"
+        };
+        return format!(
+            "{outcome} · {label}\n\nЭто была проба. Способ проверки в группе, права и заявки остались без изменений."
+        );
+    }
     let result = if state["guard"] == true && state["declineAll"] == true {
         "В группе включено отклонение всех заявок. При таком режиме задание увидите только вы."
     } else if state["guard"] == true && state["manual"] == true {
@@ -69,6 +79,9 @@ fn summary(state: &Value, passed: bool) -> String {
 }
 
 fn pick(cfg: &Value, scope: &str) -> Result<(&'static str, bool, bool)> {
+    if let Some((mode, guard, _)) = crate::admission_menu::trial_option(scope) {
+        return Ok((mode, guard, false));
+    }
     // A provider probe never borrows the group's rules or current decision.
     match scope {
         "probe_turnstile" => return Ok(("turnstile", true, false)),
@@ -122,7 +135,9 @@ impl App {
         if let Some(reason) = web_config::missing(mode) {
             anyhow::bail!(reason);
         }
-        let provider_test = scope.starts_with("probe_");
+        let sample = crate::admission_menu::trial_option(scope);
+        let provider_test =
+            scope.starts_with("probe_") || (sample.is_some() && Provider::parse(mode).is_some());
         let web = Provider::parse(mode).is_some() || (guard && web_config::web_url().is_some());
         let next = rules && mode != "rules" && !web;
         let mode = if next { "rules" } else { mode };
@@ -137,14 +152,14 @@ impl App {
         ensure!(end > now, OLD);
         let timeout = end - now;
         let ctx = self.context(chat, user, &Value::Null, cfg, "user", now);
-        let title = match scope {
+        let title = sample.map(|(_, _, label)| label).unwrap_or(match scope {
             "probe_turnstile" => "Cloudflare Turnstile",
             "probe_hcaptcha" => "hCaptcha",
             "probe_recaptcha" => "Google reCAPTCHA",
             "guard_rules" => "Правила перед вступлением",
             _ if guard => "Бот-страж",
             _ => "Капча",
-        };
+        });
         let label = escape(text(&chat["title"]));
         let header = format!(
             "🧪 <b>{title} · {label}</b>\n<i>Пробная проверка. Права и заявки не изменятся.</i>"
@@ -231,7 +246,7 @@ impl App {
         } else {
             challenges::value(cfg, "captchaAction", "mute")
         };
-        let state = json!({"trial":true,"providerTest":provider_test,"rulesTest":scope=="guard_rules","nonce":nonce,"message_id":mid,"chat":chat,"user":user,
+        let state = json!({"trial":true,"sample":sample.map(|_| scope),"providerTest":provider_test,"rulesTest":scope=="guard_rules","nonce":nonce,"message_id":mid,"chat":chat,"user":user,
             "guard":guard,"mode":mode,"manual":cfg["approval"]=="manual","declineAll":cfg["approval"]=="decline","penalty":penalty,
             "correct":correct,"count":count,"web":webdata,"expires":end,"next":next});
         let previous = self.store.get(&slot, 0)?;
@@ -292,7 +307,11 @@ impl App {
         self.take_trial(state, now).await?;
         let answer = summary(state, passed);
         let group = num(&state["chat"]["id"]);
-        let parent = if state["rulesTest"] == true {
+        let parent = if let Some((_, guard, _)) =
+            crate::admission_menu::trial_option(text(&state["sample"]))
+        {
+            if guard { "guard_try" } else { "cap_try" }
+        } else if state["rulesTest"] == true {
             "guard_rules"
         } else if state["providerTest"] == true {
             "guard_diagnostics"
