@@ -3,6 +3,7 @@ name = "tgmoderator"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license-file = "LICENSE"
 
 [features]
 account-check = ["dep:grammers-client", "dep:grammers-session", "dep:grammers-mtsender", "dep:tempfile"]
